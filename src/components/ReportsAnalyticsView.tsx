@@ -30,6 +30,40 @@ interface ReportsAnalyticsViewProps {
 
 type AnalyticsTab = 'list' | 'daily' | 'weekly' | 'monthly' | 'supervisors';
 
+function normalizeAnalytics(raw: any, fallbackDate: string) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const dailySrc = src.daily && typeof src.daily === 'object' ? src.daily : {};
+  const weeklySrc = src.weekly && typeof src.weekly === 'object' ? src.weekly : {};
+  const monthlySrc = src.monthly && typeof src.monthly === 'object' ? src.monthly : {};
+
+  return {
+    targetDate: src.targetDate || fallbackDate,
+    daily: {
+      date: dailySrc.date || fallbackDate,
+      averageScore:
+        typeof dailySrc.averageScore === 'number' ? dailySrc.averageScore : null,
+      reports: Array.isArray(dailySrc.reports) ? dailySrc.reports : [],
+    },
+    weekly: {
+      startDate: weeklySrc.startDate || fallbackDate,
+      totalEvaluations:
+        typeof weeklySrc.totalEvaluations === 'number' ? weeklySrc.totalEvaluations : 0,
+      departments: Array.isArray(weeklySrc.departments) ? weeklySrc.departments : [],
+      recurringIssues: Array.isArray(weeklySrc.recurringIssues) ? weeklySrc.recurringIssues : [],
+    },
+    monthly: {
+      startDate: monthlySrc.startDate || fallbackDate,
+      totalEvaluations:
+        typeof monthlySrc.totalEvaluations === 'number' ? monthlySrc.totalEvaluations : 0,
+      departments: Array.isArray(monthlySrc.departments) ? monthlySrc.departments : [],
+      recommendations: Array.isArray(monthlySrc.recommendations)
+        ? monthlySrc.recommendations
+        : [],
+    },
+    supervisors: Array.isArray(src.supervisors) ? src.supervisors : [],
+  };
+}
+
 export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   user,
   onEditReport,
@@ -40,7 +74,9 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const [departments, setDepartments] = useState<Department[]>([]);
   const [supervisors, setSupervisors] = useState<SupervisorSummary[]>([]);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
-  const [analytics, setAnalytics] = useState<any>(null);
+  const [analytics, setAnalytics] = useState<any>(() =>
+    normalizeAnalytics(null, new Date().toISOString().slice(0, 10))
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -63,13 +99,13 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const loadMetadata = async () => {
     try {
       const [deptRes, supRes, setRes] = await Promise.all([
-        apiRequest<{ departments: Department[] }>('/api/departments'),
-        apiRequest<{ supervisors: SupervisorSummary[] }>('/api/supervisors'),
-        apiRequest<{ settings: SystemSettings }>('/api/settings'),
+        apiRequest<{ departments?: Department[] }>('/api/departments'),
+        apiRequest<{ supervisors?: SupervisorSummary[] }>('/api/supervisors'),
+        apiRequest<{ settings?: SystemSettings | null }>('/api/settings'),
       ]);
-      setDepartments(deptRes.departments);
-      setSupervisors(supRes.supervisors);
-      setSettings(setRes.settings);
+      setDepartments(Array.isArray(deptRes?.departments) ? deptRes.departments : []);
+      setSupervisors(Array.isArray(supRes?.supervisors) ? supRes.supervisors : []);
+      setSettings(setRes?.settings ?? null);
     } catch {
       // handled on main queries
     }
@@ -89,10 +125,12 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       if (toDate) qs.set('to', toDate);
       if (search.trim()) qs.set('search', search.trim());
 
-      const res = await apiRequest<{ reports: EvaluationReport[] }>(`/api/reports?${qs.toString()}`);
-      setReports(res.reports);
+      const res = await apiRequest<{ reports?: EvaluationReport[] }>(
+        `/api/reports?${qs.toString()}`
+      );
+      setReports(Array.isArray(res?.reports) ? res.reports : []);
     } catch (err: any) {
-      setError(err.message || 'تعذر تحميل التقارير');
+      setError(err?.message || 'تعذر تحميل التقارير');
     } finally {
       setLoading(false);
     }
@@ -101,9 +139,10 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const loadAnalytics = async () => {
     try {
       const res = await apiRequest<any>(`/api/analytics/summary?date=${analyticsDate}`);
-      setAnalytics(res);
+      setAnalytics(normalizeAnalytics(res, analyticsDate));
     } catch (err: any) {
-      setError(err.message || 'تعذر تحميل التحليلات');
+      setAnalytics(normalizeAnalytics(null, analyticsDate));
+      setError(err?.message || 'تعذر تحميل التحليلات');
     }
   };
 
@@ -121,10 +160,12 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
 
   const openReportDetails = async (id: number) => {
     try {
-      const res = await apiRequest<{ report: EvaluationReport }>(`/api/reports/${id}`);
-      setSelectedReport(res.report);
+      const res = await apiRequest<{ report?: EvaluationReport }>(`/api/reports/${id}`);
+      if (res?.report) {
+        setSelectedReport(res.report);
+      }
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'تعذر فتح تفاصيل التقرير');
     }
   };
 
@@ -139,7 +180,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       await loadReports();
       await loadAnalytics();
     } catch (err: any) {
-      setError(err.message || 'تعذر تحديث حالة التقرير');
+      setError(err?.message || 'تعذر تحديث حالة التقرير');
     } finally {
       setStatusUpdating(false);
     }
@@ -156,6 +197,8 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
     }
     return false;
   };
+
+  const safeAnalytics = normalizeAnalytics(analytics, analyticsDate);
 
   return (
     <div className="space-y-6">
@@ -301,11 +344,13 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
               >
                 <option value="">جميع مستويات الأداء</option>
-                {(settings?.ratingThresholds || []).map((t) => (
-                  <option key={t.id} value={t.label}>
-                    {t.label}
-                  </option>
-                ))}
+                {(Array.isArray(settings?.ratingThresholds) ? settings.ratingThresholds : []).map(
+                  (t) => (
+                    <option key={t.id} value={t.label}>
+                      {t.label}
+                    </option>
+                  )
+                )}
               </select>
 
               <div className="flex items-center gap-2">
@@ -402,8 +447,10 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                           {r.supervisorName}
                         </td>
                         <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10] whitespace-nowrap">
-                          {r.overallScore !== null
-                            ? `${r.overallScore.toFixed(2)} / 10 (${r.overallPercentage?.toFixed(0)}%)`
+                          {r.overallScore !== null && r.overallScore !== undefined
+                            ? `${Number(r.overallScore).toFixed(2)} / 10 (${Number(
+                                r.overallPercentage ?? 0
+                              ).toFixed(0)}%)`
                             : '—'}
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
@@ -445,13 +492,22 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       )}
 
       {/* TAB 2: Daily Report */}
-      {activeTab === 'daily' && analytics && (
+      {activeTab === 'daily' && (
         <div className="space-y-4">
           <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
             <div>
               <h2 className="text-sm font-bold text-[#3B1E10]">التقرير اليومي للتشغيل</h2>
               <p className="text-xs text-[#6B4B3A]">
-                متوسط اليوم: <strong className="font-mono-num text-[#9E1B2B]">{analytics.daily.averageScore !== null ? `${analytics.daily.averageScore.toFixed(2)} / 10` : '—'}</strong> · عدد التقييمات: <strong className="font-mono-num text-[#3B1E10]">{analytics.daily.reports.length}</strong>
+                متوسط اليوم:{' '}
+                <strong className="font-mono-num text-[#9E1B2B]">
+                  {safeAnalytics.daily.averageScore !== null
+                    ? `${safeAnalytics.daily.averageScore.toFixed(2)} / 10`
+                    : '—'}
+                </strong>{' '}
+                · عدد التقييمات:{' '}
+                <strong className="font-mono-num text-[#3B1E10]">
+                  {safeAnalytics.daily.reports.length}
+                </strong>
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -466,26 +522,37 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
           </div>
 
           <div className="bg-white rounded-xl border border-[#E6DCC8] overflow-hidden shadow-xs">
-            {analytics.daily.reports.length === 0 ? (
+            {safeAnalytics.daily.reports.length === 0 ? (
               <div className="p-8 text-center text-xs text-[#6B4B3A]">
-                لا توجد تقييمات مرسلة بتاريخ {analytics.daily.date}.
+                لا توجد تقييمات مرسلة بتاريخ {safeAnalytics.daily.date}.
               </div>
             ) : (
               <div className="divide-y divide-[#F2ECE0]">
-                {analytics.daily.reports.map((r: EvaluationReport) => (
-                  <div key={r.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                {safeAnalytics.daily.reports.map((r: EvaluationReport) => (
+                  <div
+                    key={r.id}
+                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                  >
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono-num font-bold text-[#3B1E10]">{r.reportNumber}</span>
+                        <span className="font-mono-num font-bold text-[#3B1E10]">
+                          {r.reportNumber}
+                        </span>
                         <span className="font-bold text-[#9E1B2B]">{r.departmentName}</span>
                         <span className="text-[#D8CBB3]">·</span>
-                        <span className="text-[#6B4B3A]">{r.supervisorName} ({SHIFT_AR[r.shift]})</span>
+                        <span className="text-[#6B4B3A]">
+                          {r.supervisorName} ({SHIFT_AR[r.shift] || r.shift})
+                        </span>
                       </div>
                       {r.notes && <p className="text-[#4A200D]">{r.notes}</p>}
                     </div>
                     <div className="flex items-center gap-3">
                       <span className="font-mono-num font-bold text-sm text-[#3B1E10]">
-                        {r.overallScore?.toFixed(2)} / 10 ({r.overallPercentage?.toFixed(0)}%)
+                        {r.overallScore !== null && r.overallScore !== undefined
+                          ? `${Number(r.overallScore).toFixed(2)} / 10 (${Number(
+                              r.overallPercentage ?? 0
+                            ).toFixed(0)}%)`
+                          : '—'}
                       </span>
                       <RatingLabel label={r.ratingLabel} color={r.ratingColor} />
                       <button
@@ -505,14 +572,15 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       )}
 
       {/* TAB 3: Weekly Report */}
-      {activeTab === 'weekly' && analytics && (
+      {activeTab === 'weekly' && (
         <div className="space-y-4">
           <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 shadow-xs">
             <h2 className="text-sm font-bold text-[#3B1E10]">
-              التقرير الأسبوعي ({analytics.weekly.startDate} إلى {analytics.targetDate})
+              التقرير الأسبوعي ({safeAnalytics.weekly.startDate} إلى {safeAnalytics.targetDate})
             </h2>
             <p className="text-xs text-[#6B4B3A] mt-0.5">
-              مقارنة أداء الأقسام خلال الأسبوع الحالي مقارنة بالأسبوع السابق ({analytics.weekly.totalEvaluations} تقييم)
+              مقارنة أداء الأقسام خلال الأسبوع الحالي مقارنة بالأسبوع السابق (
+              {safeAnalytics.weekly.totalEvaluations} تقييم)
             </p>
           </div>
 
@@ -528,20 +596,26 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F2ECE0]">
-                {analytics.weekly.departments.map((d: any) => (
+                {safeAnalytics.weekly.departments.map((d: any) => (
                   <tr key={d.departmentId} className="hover:bg-[#FAF7F0]/60">
                     <td className="py-3 px-4 font-semibold text-[#2A150B]">{d.departmentName}</td>
                     <td className="py-3 px-4 text-center font-mono-num">{d.evaluationsCount}</td>
                     <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10]">
-                      {d.currentAverage !== null ? `${d.currentAverage.toFixed(2)} / 10` : '—'}
+                      {d.currentAverage !== null && d.currentAverage !== undefined
+                        ? `${Number(d.currentAverage).toFixed(2)} / 10`
+                        : '—'}
                     </td>
                     <td className="py-3 px-4 text-center font-mono-num text-[#6B4B3A]">
-                      {d.previousAverage !== null ? `${d.previousAverage.toFixed(2)} / 10` : '—'}
+                      {d.previousAverage !== null && d.previousAverage !== undefined
+                        ? `${Number(d.previousAverage).toFixed(2)} / 10`
+                        : '—'}
                     </td>
                     <td className="py-3 px-4 text-center font-mono-num font-bold">
-                      {d.delta !== null ? (
+                      {d.delta !== null && d.delta !== undefined ? (
                         <span className={d.delta >= 0 ? 'text-emerald-700' : 'text-[#9E1B2B]'}>
-                          {d.delta >= 0 ? `+${d.delta.toFixed(2)}` : d.delta.toFixed(2)}
+                          {d.delta >= 0
+                            ? `+${Number(d.delta).toFixed(2)}`
+                            : Number(d.delta).toFixed(2)}
                         </span>
                       ) : (
                         '—'
@@ -553,12 +627,17 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
             </table>
           </div>
 
-          {analytics.weekly.recurringIssues.length > 0 && (
+          {safeAnalytics.weekly.recurringIssues.length > 0 && (
             <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 space-y-2 shadow-xs">
-              <h3 className="text-sm font-bold text-[#3B1E10]">المشكلات والملاحظات المسجلة خلال الأسبوع</h3>
+              <h3 className="text-sm font-bold text-[#3B1E10]">
+                المشكلات والملاحظات المسجلة خلال الأسبوع
+              </h3>
               <div className="divide-y divide-[#F2ECE0] text-xs">
-                {analytics.weekly.recurringIssues.map((issue: any, idx: number) => (
-                  <div key={idx} className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                {safeAnalytics.weekly.recurringIssues.map((issue: any, idx: number) => (
+                  <div
+                    key={idx}
+                    className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+                  >
                     <div>
                       <strong className="text-[#3B1E10] ml-2">{issue.departmentName}:</strong>
                       <span className="text-[#4A200D]">{issue.note}</span>
@@ -575,14 +654,18 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       )}
 
       {/* TAB 4: Monthly Report */}
-      {activeTab === 'monthly' && analytics && (
+      {activeTab === 'monthly' && (
         <div className="space-y-4">
           <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 shadow-xs">
             <h2 className="text-sm font-bold text-[#3B1E10]">
-              التقرير الشهري الشامل ({analytics.monthly.startDate} إلى {analytics.targetDate})
+              التقرير الشهري الشامل ({safeAnalytics.monthly.startDate} إلى{' '}
+              {safeAnalytics.targetDate})
             </h2>
             <p className="text-xs text-[#6B4B3A] mt-0.5">
-              إجمالي التقييمات خلال 30 يومًا: <strong className="font-mono-num text-[#3B1E10]">{analytics.monthly.totalEvaluations}</strong>
+              إجمالي التقييمات خلال 30 يومًا:{' '}
+              <strong className="font-mono-num text-[#3B1E10]">
+                {safeAnalytics.monthly.totalEvaluations}
+              </strong>
             </p>
           </div>
 
@@ -599,19 +682,27 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F2ECE0]">
-                {analytics.monthly.departments.map((d: any) => (
+                {safeAnalytics.monthly.departments.map((d: any) => (
                   <tr key={d.departmentId} className="hover:bg-[#FAF7F0]/60">
                     <td className="py-3 px-4 font-semibold text-[#2A150B]">{d.departmentName}</td>
                     <td className="py-3 px-4 text-center font-mono-num">{d.evaluationsCount}</td>
-                    <td className="py-3 px-4 text-center font-mono-num text-emerald-700 font-semibold">{d.approvedCount}</td>
+                    <td className="py-3 px-4 text-center font-mono-num text-emerald-700 font-semibold">
+                      {d.approvedCount}
+                    </td>
                     <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10]">
-                      {d.averageScore !== null ? `${d.averageScore.toFixed(2)} / 10` : '—'}
+                      {d.averageScore !== null && d.averageScore !== undefined
+                        ? `${Number(d.averageScore).toFixed(2)} / 10`
+                        : '—'}
                     </td>
                     <td className="py-3 px-4 text-center font-mono-num">
-                      {d.averagePercentage !== null ? `${d.averagePercentage.toFixed(1)}%` : '—'}
+                      {d.averagePercentage !== null && d.averagePercentage !== undefined
+                        ? `${Number(d.averagePercentage).toFixed(1)}%`
+                        : '—'}
                     </td>
                     <td className="py-3 px-4 text-center font-mono-num">
-                      {d.disciplineAverage !== null ? `${d.disciplineAverage.toFixed(2)} / 10` : '—'}
+                      {d.disciplineAverage !== null && d.disciplineAverage !== undefined
+                        ? `${Number(d.disciplineAverage).toFixed(2)} / 10`
+                        : '—'}
                     </td>
                   </tr>
                 ))}
@@ -619,12 +710,17 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
             </table>
           </div>
 
-          {analytics.monthly.recommendations.length > 0 && (
+          {safeAnalytics.monthly.recommendations.length > 0 && (
             <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 space-y-2 shadow-xs">
-              <h3 className="text-sm font-bold text-[#3B1E10]">التوصيات والمقترحات التطويرية الشهرية</h3>
+              <h3 className="text-sm font-bold text-[#3B1E10]">
+                التوصيات والمقترحات التطويرية الشهرية
+              </h3>
               <div className="divide-y divide-[#F2ECE0] text-xs">
-                {analytics.monthly.recommendations.map((rec: any, idx: number) => (
-                  <div key={idx} className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                {safeAnalytics.monthly.recommendations.map((rec: any, idx: number) => (
+                  <div
+                    key={idx}
+                    className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+                  >
                     <div>
                       <strong className="text-[#3B1E10] ml-2">{rec.departmentName}:</strong>
                       <span className="text-[#4A200D]">{rec.suggestion}</span>
@@ -639,11 +735,12 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       )}
 
       {/* TAB 5: Supervisor Performance Report */}
-      {activeTab === 'supervisors' && analytics && (
+      {activeTab === 'supervisors' && (
         <div className="space-y-4">
           <div className="bg-[#FDF6E7] border border-[#C88A1E]/40 rounded-xl p-4 text-xs text-[#4A200D]">
-            <strong className="text-[#9E1B2B]">ملاحظة منهجية:</strong> يُعرض عدد التقييمات المنفذة وأيام المتابعة كمؤشر التزام
-            ومتُابعة مستقل للمشرف، ولا يُدمج مع متوسط نتائج جودة الأقسام التابعة له.
+            <strong className="text-[#9E1B2B]">ملاحظة منهجية:</strong> يُعرض عدد التقييمات المنفذة
+            وأيام المتابعة كمؤشر التزام ومتُابعة مستقل للمشرف، ولا يُدمج مع متوسط نتائج جودة الأقسام
+            التابعة له.
           </div>
 
           <div className="bg-white rounded-xl border border-[#E6DCC8] overflow-x-auto shadow-xs">
@@ -652,34 +749,46 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 <tr>
                   <th className="py-3 px-4 font-semibold">اسم المشرف</th>
                   <th className="py-3 px-4 font-semibold">الأقسام المسندة</th>
-                  <th className="py-3 px-4 font-semibold text-center">مؤشر المتابعة (عدد التقييمات)</th>
-                  <th className="py-3 px-4 font-semibold text-center">انتظام المتابعة (أيام نشطة)</th>
+                  <th className="py-3 px-4 font-semibold text-center">
+                    مؤشر المتابعة (عدد التقييمات)
+                  </th>
+                  <th className="py-3 px-4 font-semibold text-center">
+                    انتظام المتابعة (أيام نشطة)
+                  </th>
                   <th className="py-3 px-4 font-semibold text-center">التقارير المعتمدة</th>
-                  <th className="py-3 px-4 font-semibold text-center">نتيجة جودة الأقسام التابعة</th>
+                  <th className="py-3 px-4 font-semibold text-center">
+                    نتيجة جودة الأقسام التابعة
+                  </th>
                   <th className="py-3 px-4 font-semibold">آخر إرسال</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F2ECE0]">
-                {analytics.supervisors.map((s: any) => (
-                  <tr key={s.supervisorId} className="hover:bg-[#FAF7F0]/60">
+                {safeAnalytics.supervisors.map((s: any) => (
+                  <tr key={s.supervisorId || s.id} className="hover:bg-[#FAF7F0]/60">
                     <td className="py-3 px-4 font-bold text-[#3B1E10] whitespace-nowrap">
-                      {s.supervisorName}
+                      {s.supervisorName || s.displayName}
                     </td>
                     <td className="py-3 px-4 text-[#6B4B3A] max-w-xs">
-                      {s.assignedDepartmentNames.join('، ') || '—'}
+                      {(Array.isArray(s.assignedDepartmentNames)
+                        ? s.assignedDepartmentNames
+                        : []
+                      ).join('، ') || '—'}
                     </td>
                     <td className="py-3 px-4 text-center font-mono-num font-bold text-[#9E1B2B]">
-                      {s.evaluationsSubmittedCount}
+                      {s.evaluationsSubmittedCount ?? 0}
                     </td>
                     <td className="py-3 px-4 text-center font-mono-num text-[#4A200D]">
-                      {s.activeMonitoringDaysCount} يوم
+                      {s.activeMonitoringDaysCount ?? 0} يوم
                     </td>
                     <td className="py-3 px-4 text-center font-mono-num text-emerald-700 font-semibold">
-                      {s.approvedReportsCount}
+                      {s.approvedReportsCount ?? 0}
                     </td>
                     <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10]">
-                      {s.departmentsAverageScore !== null
-                        ? `${s.departmentsAverageScore.toFixed(2)} / 10 (${s.departmentsAveragePercentage?.toFixed(0)}%)`
+                      {s.departmentsAverageScore !== null &&
+                      s.departmentsAverageScore !== undefined
+                        ? `${Number(s.departmentsAverageScore).toFixed(2)} / 10 (${Number(
+                            s.departmentsAveragePercentage ?? 0
+                          ).toFixed(0)}%)`
                         : '—'}
                     </td>
                     <td className="py-3 px-4 font-mono-num text-[#6B4B3A]">
@@ -748,69 +857,89 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 <div className="border border-[#E6DCC8] rounded-xl p-3">
                   <div className="text-[11px] text-[#6B4B3A]">متوسط المعايير</div>
                   <div className="font-mono-num text-lg font-bold text-[#3B1E10]">
-                    {selectedReport.criteriaAverage?.toFixed(2) ?? '—'} / 10
+                    {selectedReport.criteriaAverage !== null &&
+                    selectedReport.criteriaAverage !== undefined
+                      ? `${Number(selectedReport.criteriaAverage).toFixed(2)} / 10`
+                      : '—'}
                   </div>
                 </div>
                 <div className="border border-[#E6DCC8] rounded-xl p-3">
                   <div className="text-[11px] text-[#6B4B3A]">درجة الانضباط</div>
                   <div className="font-mono-num text-lg font-bold text-[#3B1E10]">
-                    {selectedReport.disciplineScore?.toFixed(2) ?? '—'} / 10
+                    {selectedReport.disciplineScore !== null &&
+                    selectedReport.disciplineScore !== undefined
+                      ? `${Number(selectedReport.disciplineScore).toFixed(2)} / 10`
+                      : '—'}
                   </div>
                 </div>
                 <div className="border border-[#C88A1E]/50 bg-[#FDF6E7] rounded-xl p-3">
                   <div className="text-[11px] text-[#4A200D]">الأداء العام</div>
                   <div className="font-mono-num text-lg font-bold text-[#9E1B2B]">
-                    {selectedReport.overallScore !== null
-                      ? `${selectedReport.overallScore.toFixed(2)} (${selectedReport.overallPercentage?.toFixed(1)}%)`
+                    {selectedReport.overallScore !== null && selectedReport.overallScore !== undefined
+                      ? `${Number(selectedReport.overallScore).toFixed(2)} (${Number(
+                          selectedReport.overallPercentage ?? 0
+                        ).toFixed(1)}%)`
                       : '—'}
                   </div>
                 </div>
               </div>
 
               <div className="divide-y divide-[#F2ECE0] border border-[#E6DCC8] rounded-xl overflow-hidden text-xs">
-                {(selectedReport.scores || []).map((s, idx) => (
-                  <div key={s.snapshotCriterionId} className="px-4 py-2.5 flex items-start justify-between gap-4">
-                    <div>
-                      <div className="font-semibold text-[#2A150B]">
-                        <span className="font-mono-num text-[#8E6A52] ml-1.5">{idx + 1}.</span>
-                        {s.title}
+                {(Array.isArray(selectedReport.scores) ? selectedReport.scores : []).map(
+                  (s, idx) => (
+                    <div
+                      key={s.snapshotCriterionId || idx}
+                      className="px-4 py-2.5 flex items-start justify-between gap-4"
+                    >
+                      <div>
+                        <div className="font-semibold text-[#2A150B]">
+                          <span className="font-mono-num text-[#8E6A52] ml-1.5">{idx + 1}.</span>
+                          {s.title}
+                        </div>
+                        {s.criterionNote && (
+                          <div className="text-[11px] text-[#6B4B3A] mt-0.5">
+                            ملاحظة: {s.criterionNote}
+                          </div>
+                        )}
                       </div>
-                      {s.criterionNote && (
-                        <div className="text-[11px] text-[#6B4B3A] mt-0.5">ملاحظة: {s.criterionNote}</div>
-                      )}
+                      <span className="font-mono-num font-bold text-[#3B1E10] shrink-0">
+                        {s.score !== null && s.score !== undefined ? `${s.score} / 10` : '—'}
+                      </span>
                     </div>
-                    <span className="font-mono-num font-bold text-[#3B1E10] shrink-0">
-                      {s.score !== null ? `${s.score} / 10` : '—'}
-                    </span>
-                  </div>
-                ))}
+                  )
+                )}
               </div>
 
               {(selectedReport.notes || selectedReport.improvementSuggestions) && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div className="border border-[#E6DCC8] rounded-xl p-3 bg-[#FAF7F0]/50">
-                    <span className="font-bold text-[#4A200D] block mb-1">الملاحظات والمشكلات</span>
+                    <span className="font-bold text-[#4A200D] block mb-1">
+                      الملاحظات والمشكلات
+                    </span>
                     <p className="text-[#2A150B]">{selectedReport.notes || '—'}</p>
                   </div>
                   <div className="border border-[#E6DCC8] rounded-xl p-3 bg-[#FAF7F0]/50">
-                    <span className="font-bold text-[#4A200D] block mb-1">المقترحات التطويرية</span>
+                    <span className="font-bold text-[#4A200D] block mb-1">
+                      المقترحات التطويرية
+                    </span>
                     <p className="text-[#2A150B]">{selectedReport.improvementSuggestions || '—'}</p>
                   </div>
                 </div>
               )}
 
-              {selectedReport.attachments && selectedReport.attachments.length > 0 && (
-                <div className="grid grid-cols-3 gap-2">
-                  {selectedReport.attachments.map((att, idx) => (
-                    <img
-                      key={idx}
-                      src={att.fileDataUrl}
-                      alt={att.fileName}
-                      className="w-full h-24 object-cover rounded-lg border border-[#E6DCC8]"
-                    />
-                  ))}
-                </div>
-              )}
+              {Array.isArray(selectedReport.attachments) &&
+                selectedReport.attachments.length > 0 && (
+                  <div className="grid grid-cols-3 gap-2">
+                    {selectedReport.attachments.map((att, idx) => (
+                      <img
+                        key={idx}
+                        src={att.fileDataUrl}
+                        alt={att.fileName}
+                        className="w-full h-24 object-cover rounded-lg border border-[#E6DCC8]"
+                      />
+                    ))}
+                  </div>
+                )}
 
               {/* Workflow Actions for Production Manager & Admin */}
               {canManageStatus && selectedReport.status !== 'draft' && (
@@ -836,7 +965,9 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                     <button
                       type="button"
                       disabled={statusUpdating}
-                      onClick={() => handleStatusChange(selectedReport.id, 'needs_corrective_action')}
+                      onClick={() =>
+                        handleStatusChange(selectedReport.id, 'needs_corrective_action')
+                      }
                       className="rounded-lg border border-[#9E1B2B]/40 bg-[#FDEEEF] px-3 py-2 text-xs font-semibold text-[#9E1B2B] hover:bg-[#FADADD]"
                     >
                       يحتاج إلى إجراء تصحيحي
