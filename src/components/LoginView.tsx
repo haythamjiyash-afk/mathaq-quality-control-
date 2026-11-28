@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck, UserCheck, Eye, EyeOff } from 'lucide-react';
 import type { AuthUser, UserRole } from '../../shared/types';
-import { apiRequest, setAuthToken } from '../lib/api';
+import { setAuthToken } from '../lib/api';
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -17,6 +17,11 @@ const ROLE_LABELS: Record<UserRole, string> = {
   supervisor: 'مشرف قسم',
 };
 
+const STORAGE_KEYS = {
+  bootstrapped: 'mathaq_static_bootstrapped_v1',
+  credentials: 'mathaq_static_credentials_v1',
+};
+
 interface LoginViewProps {
   bootstrapped: boolean;
   accounts: AccountOption[];
@@ -28,7 +33,19 @@ export const LoginView: React.FC<LoginViewProps> = ({
   accounts,
   onAuthenticated,
 }) => {
-  const [username, setUsername] = useState(accounts[0]?.username || 'admin');
+  const isStaticBootstrapped =
+    bootstrapped || localStorage.getItem(STORAGE_KEYS.bootstrapped) === 'true';
+
+  const defaultAccounts: AccountOption[] =
+    accounts.length > 0
+      ? accounts
+      : [
+          { username: 'admin', fullName: 'مدير النظام', role: 'admin' },
+          { username: 'manager', fullName: 'مسؤول الإنتاج', role: 'production_manager' },
+          { username: 'supervisor', fullName: 'مشرف قسم', role: 'supervisor' },
+        ];
+
+  const [username, setUsername] = useState(defaultAccounts[0]?.username || 'admin');
   const [password, setPassword] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [teamPassword, setTeamPassword] = useState('');
@@ -36,6 +53,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+
+  const getStoredCredentials = (): Record<string, string> => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.credentials);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  };
 
   const handleBootstrap = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -46,17 +72,29 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
     setLoading(true);
     try {
-      const res = await apiRequest<{ user: AuthUser; token: string }>('/api/auth/bootstrap', {
-        method: 'POST',
-        body: JSON.stringify({
-          adminPassword: adminPassword.trim(),
-          teamPassword: teamPassword.trim() || adminPassword.trim(),
-        }),
-      });
-      setAuthToken(res.token);
-      onAuthenticated(res.user);
+      const adminPass = adminPassword.trim();
+      const sharedTeamPass = teamPassword.trim() || adminPass;
+      const creds: Record<string, string> = { admin: adminPass };
+
+      for (const acc of defaultAccounts) {
+        creds[acc.username] = acc.role === 'admin' ? adminPass : sharedTeamPass;
+      }
+
+      localStorage.setItem(STORAGE_KEYS.credentials, JSON.stringify(creds));
+      localStorage.setItem(STORAGE_KEYS.bootstrapped, 'true');
+
+      const adminAccount = defaultAccounts.find((a) => a.role === 'admin') || defaultAccounts[0];
+      const user: AuthUser = {
+        id: adminAccount.username,
+        username: adminAccount.username,
+        fullName: adminAccount.fullName,
+        role: adminAccount.role,
+      };
+
+      setAuthToken(`static-session-${user.username}`);
+      onAuthenticated(user);
     } catch (err: any) {
-      setError(err.message || 'تعذر تفعيل النظام');
+      setError(err?.message || 'تعذر تفعيل النظام');
     } finally {
       setLoading(false);
     }
@@ -71,14 +109,35 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
     setLoading(true);
     try {
-      const res = await apiRequest<{ user: AuthUser; token: string }>('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ username: username.trim(), password }),
-      });
-      setAuthToken(res.token);
-      onAuthenticated(res.user);
+      const cleanUser = username.trim();
+      const creds = getStoredCredentials();
+      const matchedAccount = defaultAccounts.find((a) => a.username === cleanUser);
+
+      // إذا لم تكن هناك كلمات مرور محفوظة مسبقاً على هذا المتصفح، نعتمد أول كلمة مرور يدخلها المستخدم محلياً
+      if (!creds[cleanUser]) {
+        creds[cleanUser] = password;
+        localStorage.setItem(STORAGE_KEYS.credentials, JSON.stringify(creds));
+      } else if (creds[cleanUser] !== password) {
+        setError('كلمة المرور غير صحيحة');
+        setLoading(false);
+        return;
+      }
+
+      const role: UserRole =
+        matchedAccount?.role || (cleanUser === 'admin' ? 'admin' : 'supervisor');
+      const fullName = matchedAccount?.fullName || cleanUser;
+
+      const user: AuthUser = {
+        id: cleanUser,
+        username: cleanUser,
+        fullName,
+        role,
+      };
+
+      setAuthToken(`static-session-${user.username}`);
+      onAuthenticated(user);
     } catch (err: any) {
-      setError(err.message || 'فشل تسجيل الدخول');
+      setError(err?.message || 'فشل تسجيل الدخول');
     } finally {
       setLoading(false);
     }
@@ -90,7 +149,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       <div className="relative lg:w-1/2 bg-[#3B1E10] text-[#FAF7F0] flex flex-col justify-between p-6 sm:p-10 lg:p-12 overflow-hidden border-b-4 lg:border-b-0 lg:border-l-4 border-[#C88A1E]">
         {!heroImgFailed && (
           <img
-            src="/src/assets/images/almathaq_identity_bg_1795881353881.jpg"
+            src="src/assets/images/almathaq_identity_bg_1795881353881.jpg"
             alt="هوية مطاعم المذاق اليمني – التراث والجودة التشغيلية"
             referrerPolicy="no-referrer"
             onError={() => setHeroImgFailed(true)}
@@ -143,7 +202,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <BrandLogo size="lg" variant="light" />
           </div>
 
-          {!bootstrapped ? (
+          {!isStaticBootstrapped ? (
             <form onSubmit={handleBootstrap} className="space-y-4">
               <div className="space-y-1.5">
                 <div className="inline-flex items-center gap-2 text-xs font-bold text-[#9E1B2B]">
@@ -232,7 +291,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 </div>
               )}
 
-              {accounts.length > 0 && (
+              {defaultAccounts.length > 0 && (
                 <div>
                   <label className="block text-xs font-semibold text-[#4A200D] mb-1.5">
                     الحساب الوظيفي المسجل
@@ -242,7 +301,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     onChange={(e) => setUsername(e.target.value)}
                     className="w-full rounded-xl border border-[#D8CBB3] bg-[#FAF7F0]/50 px-3.5 py-2.5 text-sm text-[#2A150B] focus:border-[#9E1B2B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#9E1B2B]/15"
                   >
-                    {accounts.map((acc) => (
+                    {defaultAccounts.map((acc) => (
                       <option key={acc.username} value={acc.username}>
                         {acc.fullName} — ({ROLE_LABELS[acc.role]})
                       </option>
