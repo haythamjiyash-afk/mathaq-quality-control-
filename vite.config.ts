@@ -7,6 +7,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    base: '/mathaq-quality-control-/',
     plugins: [
       react(),
       tailwindcss(),
@@ -21,7 +22,7 @@ export default defineConfig(() => {
           'assets/aistudio/IMG_2026-07-04-13-50-14-125_c0c8994b.jpg',
         ],
         manifest: {
-          id: '/',
+          id: '/mathaq-quality-control-/',
           name: 'نظام الرقابة والتقييم التشغيلي – مطاعم المذاق اليمني',
           short_name: 'رقابة المذاق',
           description:
@@ -32,23 +33,23 @@ export default defineConfig(() => {
           background_color: '#FAF7F0',
           display: 'standalone',
           orientation: 'any',
-          start_url: '/',
-          scope: '/',
+          start_url: '/mathaq-quality-control-/',
+          scope: '/mathaq-quality-control-/',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: '/mathaq-quality-control-/pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: '/mathaq-quality-control-/pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: '/mathaq-quality-control-/pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
