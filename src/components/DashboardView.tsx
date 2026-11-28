@@ -22,6 +22,41 @@ interface DashboardViewProps {
   onOpenReports: () => void;
 }
 
+function normalizeDashboardData(raw: any): DashboardData {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const rawKpis = source.kpis && typeof source.kpis === 'object' ? source.kpis : {};
+
+  return {
+    kpis: {
+      facilityAverageScore:
+        typeof rawKpis.facilityAverageScore === 'number' ? rawKpis.facilityAverageScore : null,
+      facilityAveragePercentage:
+        typeof rawKpis.facilityAveragePercentage === 'number'
+          ? rawKpis.facilityAveragePercentage
+          : null,
+      totalActiveDepartments:
+        typeof rawKpis.totalActiveDepartments === 'number' ? rawKpis.totalActiveDepartments : 0,
+      submittedReportsCount:
+        typeof rawKpis.submittedReportsCount === 'number' ? rawKpis.submittedReportsCount : 0,
+      approvedReportsCount:
+        typeof rawKpis.approvedReportsCount === 'number' ? rawKpis.approvedReportsCount : 0,
+      dailyReportsCount:
+        typeof rawKpis.dailyReportsCount === 'number' ? rawKpis.dailyReportsCount : 0,
+      weeklyReportsCount:
+        typeof rawKpis.weeklyReportsCount === 'number' ? rawKpis.weeklyReportsCount : 0,
+      monthlyReportsCount:
+        typeof rawKpis.monthlyReportsCount === 'number' ? rawKpis.monthlyReportsCount : 0,
+    },
+    topDepartments: Array.isArray(source.topDepartments) ? source.topDepartments : [],
+    needsImprovementDepartments: Array.isArray(source.needsImprovementDepartments)
+      ? source.needsImprovementDepartments
+      : [],
+    departmentRows: Array.isArray(source.departmentRows) ? source.departmentRows : [],
+    trendSeries: Array.isArray(source.trendSeries) ? source.trendSeries : [],
+    overdueActions: Array.isArray(source.overdueActions) ? source.overdueActions : [],
+  };
+}
+
 export const DashboardView: React.FC<DashboardViewProps> = ({
   user,
   onStartEvaluation,
@@ -38,9 +73,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setError(null);
     try {
       const res = await apiRequest<DashboardData>(`/api/dashboard?scope=${selectedScope}`);
-      setData(res);
+      setData(normalizeDashboardData(res));
     } catch (err: any) {
-      setError(err.message || 'تعذر تحميل بيانات لوحة التحكم');
+      setError(err?.message || 'تعذر تحميل بيانات لوحة التحكم');
     } finally {
       setLoading(false);
     }
@@ -80,8 +115,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   if (!data) return null;
 
-  const { kpis, topDepartments, needsImprovementDepartments, departmentRows, trendSeries, overdueActions } =
-    data;
+  const {
+    kpis,
+    topDepartments,
+    needsImprovementDepartments,
+    departmentRows,
+    trendSeries,
+    overdueActions,
+  } = data;
 
   return (
     <div className="space-y-6">
