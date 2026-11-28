@@ -28,6 +28,57 @@ const ROLE_AR: Record<UserRole, string> = {
   supervisor: 'مشرف قسم',
 };
 
+interface ErrorBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  ErrorBoundaryState
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error: any): ErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMessage: error?.message || 'حدث خطأ غير متوقع أثناء عرض الصفحة',
+    };
+  }
+
+  componentDidCatch(error: any) {
+    console.error('App render error:', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#FAF7F0] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white rounded-2xl border border-[#E6DCC8] p-6 text-center space-y-4 shadow-sm">
+            <h2 className="text-lg font-bold text-[#9E1B2B]">تعذر عرض هذه الشاشة</h2>
+            <p className="text-xs text-[#6B4B3A] break-words">{this.state.errorMessage}</p>
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ hasError: false, errorMessage: '' });
+                window.location.reload();
+              }}
+              className="w-full rounded-xl bg-[#9E1B2B] py-2.5 text-sm font-semibold text-white hover:bg-[#7F1422] transition"
+            >
+              إعادة تحميل النظام
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const [initializing, setInitializing] = useState(true);
   const [bootstrapped, setBootstrapped] = useState(true);
@@ -48,12 +99,12 @@ export default function App() {
         bootstrapped: boolean;
         accounts: Array<{ username: string; fullName: string; role: UserRole }>;
       }>('/api/auth/status');
-      setBootstrapped(statusRes.bootstrapped);
-      setAccounts(statusRes.accounts);
+      setBootstrapped(statusRes?.bootstrapped ?? true);
+      setAccounts(Array.isArray(statusRes?.accounts) ? statusRes.accounts : []);
 
       try {
-        const meRes = await apiRequest<{ user: AuthUser }>('/api/auth/me');
-        setUser(meRes.user);
+        const meRes = await apiRequest<{ user?: AuthUser }>('/api/auth/me');
+        setUser(meRes?.user ?? null);
       } catch {
         setUser(null);
       }
@@ -97,7 +148,7 @@ export default function App() {
   }
 
   return (
-    <>
+    <AppErrorBoundary>
       <SplashScreen />
       <OfflineIndicator />
 
@@ -308,6 +359,6 @@ export default function App() {
           </nav>
         </div>
       )}
-    </>
+    </AppErrorBoundary>
   );
 }
