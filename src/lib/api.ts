@@ -3,123 +3,120 @@ let inMemoryToken: string | null = null;
 const TOKEN_STORAGE_KEY = 'mathaq_auth_token_v1';
 const LOCAL_API_CACHE_KEY = 'mathaq_local_api_store_v1';
 
-const DEFAULT_ACCOUNTS = [
-  {
-    id: 1,
-    username: 'admin',
-    fullName: 'مدير النظام',
-    role: 'admin',
-    active: true,
-    assignedDepartmentIds: [] as number[],
-  },
-  {
-    id: 2,
-    username: 'production_manager',
-    fullName: 'مسؤول الإنتاج',
-    role: 'production_manager',
-    active: true,
-    assignedDepartmentIds: [] as number[],
-  },
-  {
-    id: 3,
-    username: 'supervisor',
-    fullName: 'مشرف قسم',
-    role: 'supervisor',
-    active: true,
-    assignedDepartmentIds: [1, 2, 3],
-  },
-];
-
 const DEFAULT_DEPARTMENTS = [
+  { id: 1, name: 'المضغوط والشواية', supervisorName: 'هيثم جياش', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 2, name: 'الفحم والمضبي', supervisorName: 'هيثم جياش', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 3, name: 'البروست والبيتزا', supervisorName: 'هيثم جياش', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 4, name: 'تجميع الأرز', supervisorName: 'هيثم جياش', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 5, name: 'السفري', supervisorName: 'أكرم الجرادي', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 6, name: 'المحروقات', supervisorName: 'أكرم الجرادي', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 7, name: 'العصائر', supervisorName: 'أكرم الجرادي', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 8, name: 'التجميع الحار المحلي', supervisorName: 'حسام المحيا', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 9, name: 'التجميع البارد المحلي', supervisorName: 'حسام المحيا', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 10, name: 'تجميع العوائل', supervisorName: 'حسام المحيا', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 11, name: 'الحلويات', supervisorName: 'حسام المحيا', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 12, name: 'الأرز والدجاج والسخان', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 13, name: 'اللحوم', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 14, name: 'فرن الخبز', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 15, name: 'تقطيع الدجاج', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 16, name: 'تقطيع الخضار', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 17, name: 'الإدامات', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 18, name: 'تغذية الموظفين', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 19, name: 'المطبخ المركزي', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+];
+
+const DEFAULT_SUPERVISORS = [
   {
-    id: 1,
-    name: 'قسم المضغوط',
-    supervisorName: 'مشرف المضغوط',
-    active: true,
-    criteriaCount: 9,
+    id: 101,
+    displayName: 'هيثم جياش',
+    assignedDepartmentIds: [1, 2, 3, 4],
+    assignedDepartmentNames: ['المضغوط والشواية', 'الفحم والمضبي', 'البروست والبيتزا', 'تجميع الأرز'],
+    evaluationsSubmittedCount: 0,
+    activeMonitoringDaysCount: 0,
+    approvedReportsCount: 0,
+    departmentsAverageScore: null,
+    departmentsAveragePercentage: null,
+    lastSubmissionDate: null,
   },
   {
-    id: 2,
-    name: 'قسم الشواية',
-    supervisorName: 'مشرف الشواية',
-    active: true,
-    criteriaCount: 9,
+    id: 102,
+    displayName: 'أكرم الجرادي',
+    assignedDepartmentIds: [5, 6, 7],
+    assignedDepartmentNames: ['السفري', 'المحروقات', 'العصائر'],
+    evaluationsSubmittedCount: 0,
+    activeMonitoringDaysCount: 0,
+    approvedReportsCount: 0,
+    departmentsAverageScore: null,
+    departmentsAveragePercentage: null,
+    lastSubmissionDate: null,
   },
   {
-    id: 3,
-    name: 'قسم تجميع الأرز',
-    supervisorName: 'مشرف تجميع الأرز',
-    active: true,
-    criteriaCount: 9,
+    id: 103,
+    displayName: 'حسام المحيا',
+    assignedDepartmentIds: [8, 9, 10, 11],
+    assignedDepartmentNames: ['التجميع الحار المحلي', 'التجميع البارد المحلي', 'تجميع العوائل', 'الحلويات'],
+    evaluationsSubmittedCount: 0,
+    activeMonitoringDaysCount: 0,
+    approvedReportsCount: 0,
+    departmentsAverageScore: null,
+    departmentsAveragePercentage: null,
+    lastSubmissionDate: null,
   },
   {
-    id: 4,
-    name: 'قسم السفري',
-    supervisorName: 'مشرف السفري',
-    active: true,
-    criteriaCount: 9,
-  },
-  {
-    id: 5,
-    name: 'المطبخ المركزي',
-    supervisorName: 'مشرف المطبخ المركزي',
-    active: true,
-    criteriaCount: 9,
-  },
-  {
-    id: 6,
-    name: 'قسم الفحم والمضبي',
-    supervisorName: 'مشرف الفحم والمضبي',
-    active: true,
-    criteriaCount: 9,
+    id: 104,
+    displayName: 'هيثم عيسى',
+    assignedDepartmentIds: [12, 13, 14, 15, 16, 17, 18, 19],
+    assignedDepartmentNames: [
+      'الأرز والدجاج والسخان',
+      'اللحوم',
+      'فرن الخبز',
+      'تقطيع الدجاج',
+      'تقطيع الخضار',
+      'الإدامات',
+      'تغذية الموظفين',
+      'المطبخ المركزي',
+    ],
+    evaluationsSubmittedCount: 0,
+    activeMonitoringDaysCount: 0,
+    approvedReportsCount: 0,
+    departmentsAverageScore: null,
+    departmentsAveragePercentage: null,
+    lastSubmissionDate: null,
   },
 ];
 
-const DEFAULT_CRITERIA_TEMPLATES = [
-  { id: 1, title: 'الالتزام بالنظافة الشخصية والزي الرسمي', weight: 1, maxScore: 10 },
-  { id: 2, title: 'سلامة وجودة المواد الخام واللحوم والأرز', weight: 1, maxScore: 10 },
-  { id: 3, title: 'التزام درجات حرارة الطهي والحفظ الساخن', weight: 1, maxScore: 10 },
-  { id: 4, title: 'معايير النكهة والكمية والمظهر النهائي', weight: 1, maxScore: 10 },
-  { id: 5, title: 'سرعة التجهيز وانسيابية الطلبات', weight: 1, maxScore: 10 },
-  { id: 6, title: 'نظافة المعدات والأرضيات وأسطح العمل', weight: 1, maxScore: 10 },
-  { id: 7, title: 'الانضباط بالحضور والالتزام بالورديات', weight: 1, maxScore: 10 },
-  { id: 8, title: 'تقليل الهدر والفاقد التشغيلي', weight: 1, maxScore: 10 },
-  { id: 9, title: 'تطبيق اشتراطات السلامة المهنية والوقاية', weight: 1, maxScore: 10 },
+const DEFAULT_ACCOUNTS = [
+  { id: 1, username: 'admin', fullName: 'مدير النظام', role: 'admin', isActive: true, active: true, departmentIds: [], departmentNames: [] },
+  { id: 2, username: 'production_manager', fullName: 'مسؤول الإنتاج', role: 'production_manager', isActive: true, active: true, departmentIds: [], departmentNames: [] },
+  { id: 3, username: 'haytham_jayash', fullName: 'هيثم جياش', role: 'supervisor', isActive: true, active: true, departmentIds: [1, 2, 3, 4], departmentNames: ['المضغوط والشواية', 'الفحم والمضبي', 'البروست والبيتزا', 'تجميع الأرز'] },
+  { id: 4, username: 'akram_aljaradi', fullName: 'أكرم الجرادي', role: 'supervisor', isActive: true, active: true, departmentIds: [5, 6, 7], departmentNames: ['السفري', 'المحروقات', 'العصائر'] },
+  { id: 5, username: 'hussam_almahya', fullName: 'حسام المحيا', role: 'supervisor', isActive: true, active: true, departmentIds: [8, 9, 10, 11], departmentNames: ['التجميع الحار المحلي', 'التجميع البارد المحلي', 'تجميع العوائل', 'الحلويات'] },
+  { id: 6, username: 'haytham_essa', fullName: 'هيثم عيسى', role: 'supervisor', isActive: true, active: true, departmentIds: [12, 13, 14, 15, 16, 17, 18, 19], departmentNames: ['الأرز والدجاج والسخان', 'اللحوم', 'فرن الخبز', 'تقطيع الدجاج', 'تقطيع الخضار', 'الإدامات', 'تغذية الموظفين', 'المطبخ المركزي'] },
 ];
 
-function buildDefaultDashboard() {
-  const departmentRows = DEFAULT_DEPARTMENTS.map((dept) => ({
-    departmentId: dept.id,
-    departmentName: dept.name,
-    supervisorName: dept.supervisorName,
-    evaluationsCount: 0,
-    averageScore: null,
-    averagePercentage: null,
-    ratingLabel: 'غير مقيّم',
-    ratingColor: '#8E6A52',
-    lastEvaluationDate: null,
-    topHighlightNote: 'بانتظار تسجيل أول تقييم',
-    openCorrectiveActions: 0,
-    overdueCorrectiveActions: 0,
+const DEFAULT_SETTINGS = {
+  facilityName: 'مطاعم المذاق اليمني',
+  allowSupervisorEditReturned: true,
+  allowSupervisorEditApproved: false,
+  ratingThresholds: [
+    { id: 1, label: 'ممتاز', minScore: 9, color: '#15803D' },
+    { id: 2, label: 'جيد جدًا', minScore: 8, color: '#1D4ED8' },
+    { id: 3, label: 'جيد', minScore: 7, color: '#0F766E' },
+    { id: 4, label: 'مقبول', minScore: 6, color: '#B45309' },
+    { id: 5, label: 'يحتاج إلى تحسين', minScore: 0, color: '#9E1B2B' },
+  ],
+};
+
+function buildDepartmentCriteria(deptId: number, deptName: string) {
+  return Array.from({ length: 9 }, (_, i) => ({
+    id: deptId * 100 + (i + 1),
+    departmentId: deptId,
+    sortOrder: i + 1,
+    title: `معيار ${i + 1} — ${deptName}`,
+    description: `تقييم الالتزام التشغيلي والجودة للمعيار رقم ${i + 1} في قسم ${deptName}`,
+    isRequired: true,
+    maxScore: 10,
   }));
-
-  return {
-    kpis: {
-      facilityAverageScore: null,
-      facilityAveragePercentage: null,
-      totalActiveDepartments: DEFAULT_DEPARTMENTS.length,
-      submittedReportsCount: 0,
-      approvedReportsCount: 0,
-      dailyReportsCount: 0,
-      weeklyReportsCount: 0,
-      monthlyReportsCount: 0,
-    },
-    topDepartments: [],
-    needsImprovementDepartments: [],
-    departmentRows,
-    trendSeries: [],
-    overdueActions: [],
-  };
 }
 
 function readLocalStore(): Record<string, any> {
@@ -141,15 +138,22 @@ function writeLocalStore(store: Record<string, any>): void {
   }
 }
 
+export function clearLocalApiCache(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(LOCAL_API_CACHE_KEY);
+    }
+  } catch {
+    // تجاهل أخطاء التخزين
+  }
+}
+
 export function setAuthToken(token: string | null): void {
   inMemoryToken = token;
   try {
     if (typeof localStorage !== 'undefined') {
-      if (token) {
-        localStorage.setItem(TOKEN_STORAGE_KEY, token);
-      } else {
-        localStorage.removeItem(TOKEN_STORAGE_KEY);
-      }
+      if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
+      else localStorage.removeItem(TOKEN_STORAGE_KEY);
     }
   } catch {
     // تجاهل أخطاء التخزين
@@ -177,117 +181,182 @@ function parseBodySafely(body: BodyInit | null | undefined): any {
   }
 }
 
-function getFallbackForGet(cleanPath: string, store: Record<string, any>): any {
-  if (cleanPath in store) {
-    return store[cleanPath];
-  }
+function buildDashboardPayload(store: Record<string, any>) {
+  const departments = Array.isArray(store['/api/departments']) ? store['/api/departments'] : DEFAULT_DEPARTMENTS;
+  const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
+  const actions = Array.isArray(store['/api/corrective-actions']) ? store['/api/corrective-actions'] : [];
+  const submittedReports = reports.filter((r: any) => r?.status && r.status !== 'draft');
+  const approvedReports = reports.filter((r: any) => r?.status === 'approved');
 
-  if (cleanPath.startsWith('/api/dashboard')) {
-    const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
-    const actions = Array.isArray(store['/api/corrective-actions'])
-      ? store['/api/corrective-actions']
-      : [];
-    const departments = Array.isArray(store['/api/departments'])
-      ? store['/api/departments']
-      : DEFAULT_DEPARTMENTS;
+  const validScores = submittedReports
+    .map((r: any) => Number(r?.overallScore))
+    .filter((n: number) => !Number.isNaN(n) && n >= 0 && n <= 10);
 
-    const base = buildDefaultDashboard();
-    base.kpis.totalActiveDepartments = departments.length;
-    base.kpis.submittedReportsCount = reports.length;
-    base.kpis.approvedReportsCount = reports.filter(
-      (r: any) => r?.status === 'approved'
-    ).length;
+  const facilityAvg =
+    validScores.length > 0
+      ? Number((validScores.reduce((a: number, b: number) => a + b, 0) / validScores.length).toFixed(2))
+      : null;
 
-    if (reports.length > 0) {
-      const scores = reports
-        .map((r: any) => Number(r?.averageScore ?? r?.score ?? 0))
-        .filter((n: number) => !Number.isNaN(n) && n > 0);
-      if (scores.length > 0) {
-        const avg = scores.reduce((a: number, b: number) => a + b, 0) / scores.length;
-        base.kpis.facilityAverageScore = Number(avg.toFixed(2));
-        base.kpis.facilityAveragePercentage = Number(((avg / 10) * 100).toFixed(1));
-      }
-    }
+  const departmentRows = departments.map((dept: any) => {
+    const deptReports = submittedReports.filter((r: any) => Number(r?.departmentId) === Number(dept.id));
+    const count = deptReports.length;
+    const avg =
+      count > 0
+        ? Number(
+            (
+              deptReports.reduce((sum: number, r: any) => sum + Number(r?.overallScore ?? 0), 0) / count
+            ).toFixed(2)
+          )
+        : null;
 
-    base.departmentRows = departments.map((dept: any) => {
-      const deptReports = reports.filter(
-        (r: any) => Number(r?.departmentId) === Number(dept.id)
-      );
-      const count = deptReports.length;
-      const avgScore =
-        count > 0
-          ? deptReports.reduce(
-              (sum: number, r: any) => sum + Number(r?.averageScore ?? r?.score ?? 8),
-              0
-            ) / count
-          : null;
+    const ratingLabel =
+      avg === null
+        ? 'غير مقيّم'
+        : avg >= 9
+        ? 'ممتاز'
+        : avg >= 8
+        ? 'جيد جدًا'
+        : avg >= 7
+        ? 'جيد'
+        : avg >= 6
+        ? 'مقبول'
+        : 'يحتاج إلى تحسين';
 
-      return {
-        departmentId: dept.id,
-        departmentName: dept.name,
-        supervisorName: dept.supervisorName || 'مشرف القسم',
-        evaluationsCount: count,
-        averageScore: avgScore !== null ? Number(avgScore.toFixed(2)) : null,
-        averagePercentage: avgScore !== null ? Number(((avgScore / 10) * 100).toFixed(1)) : null,
-        ratingLabel: avgScore === null ? 'غير مقيّم' : avgScore >= 7 ? 'جيد' : 'يحتاج تحسين',
-        ratingColor: avgScore === null ? '#8E6A52' : avgScore >= 7 ? '#15803D' : '#9E1B2B',
-        lastEvaluationDate:
-          count > 0 ? deptReports[deptReports.length - 1]?.evaluationDate || null : null,
-        topHighlightNote:
-          count > 0
-            ? deptReports[deptReports.length - 1]?.notes || 'تم تسجيل التقييم'
-            : 'بانتظار تسجيل أول تقييم',
-        openCorrectiveActions: actions.filter(
-          (a: any) => Number(a?.departmentId) === Number(dept.id) && a?.status !== 'closed'
-        ).length,
-        overdueCorrectiveActions: 0,
-      };
-    });
+    const ratingColor =
+      avg === null
+        ? '#8E6A52'
+        : avg >= 9
+        ? '#15803D'
+        : avg >= 7
+        ? '#0F766E'
+        : avg >= 6
+        ? '#B45309'
+        : '#9E1B2B';
 
-    return base;
-  }
+    const lastRep = count > 0 ? deptReports[deptReports.length - 1] : null;
+    const openActions = actions.filter(
+      (a: any) => Number(a?.departmentId) === Number(dept.id) && a?.status !== 'مكتمل' && a?.status !== 'closed'
+    );
 
-  if (cleanPath === '/api/auth/status' || cleanPath === '/api/bootstrap/status') {
-    const users = Array.isArray(store['/api/users']) ? store['/api/users'] : DEFAULT_ACCOUNTS;
     return {
-      bootstrapped: true,
-      accounts: users.map((u: any) => ({
-        username: u.username,
-        fullName: u.fullName,
-        role: u.role,
-      })),
+      departmentId: dept.id,
+      departmentName: dept.name,
+      supervisorName: dept.supervisorName || 'غير معيّن',
+      evaluationsCount: count,
+      averageScore: avg,
+      averagePercentage: avg !== null ? Number(((avg / 10) * 100).toFixed(1)) : null,
+      ratingLabel,
+      ratingColor,
+      lastEvaluationDate: lastRep?.evaluationDate || null,
+      topHighlightNote: lastRep?.notes || 'بانتظار تسجيل أول تقييم',
+      openCorrectiveActions: openActions.length,
+      overdueCorrectiveActions: 0,
     };
-  }
+  });
+
+  const evaluatedRows = departmentRows.filter((r: any) => r.averageScore !== null);
+  const topDepartments = [...evaluatedRows].sort((a: any, b: any) => b.averageScore - a.averageScore).slice(0, 5);
+  const needsImprovementDepartments = [...evaluatedRows]
+    .filter((r: any) => r.averageScore < 7)
+    .sort((a: any, b: any) => a.averageScore - b.averageScore);
+
+  return {
+    kpis: {
+      facilityAverageScore: facilityAvg,
+      facilityAveragePercentage: facilityAvg !== null ? Number(((facilityAvg / 10) * 100).toFixed(1)) : null,
+      totalActiveDepartments: departments.filter((d: any) => (d.isActive ?? d.active ?? true) !== false).length,
+      submittedReportsCount: submittedReports.length,
+      approvedReportsCount: approvedReports.length,
+      dailyReportsCount: submittedReports.length,
+      weeklyReportsCount: submittedReports.length,
+      monthlyReportsCount: submittedReports.length,
+    },
+    topDepartments,
+    needsImprovementDepartments,
+    departmentRows,
+    trendSeries: [],
+    overdueActions: [],
+  };
+}
+
+function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<string, any>): any {
+  if (cleanPath in store) return store[cleanPath];
+
+  if (cleanPath.startsWith('/api/dashboard')) return buildDashboardPayload(store);
 
   if (cleanPath === '/api/departments') {
     return { departments: DEFAULT_DEPARTMENTS, items: DEFAULT_DEPARTMENTS };
   }
 
-  if (cleanPath === '/api/criteria' || cleanPath.startsWith('/api/criteria/')) {
-    return {
-      criteria: DEFAULT_CRITERIA_TEMPLATES,
-      items: DEFAULT_CRITERIA_TEMPLATES,
-    };
+  const critMatch = cleanPath.match(/^\/api\/departments\/(\d+)\/criteria$/);
+  if (critMatch) {
+    const deptId = Number(critMatch[1]);
+    const dept = DEFAULT_DEPARTMENTS.find((d) => d.id === deptId);
+    const list = buildDepartmentCriteria(deptId, dept?.name || `قسم ${deptId}`);
+    return { criteria: list, items: list };
   }
 
-  if (cleanPath === '/api/reports' || cleanPath.startsWith('/api/reports/')) {
-    return { reports: [], items: [], evaluations: [] };
+  if (cleanPath === '/api/supervisors') {
+    return { supervisors: DEFAULT_SUPERVISORS, items: DEFAULT_SUPERVISORS };
   }
 
-  if (cleanPath === '/api/corrective-actions') {
-    return { actions: [], items: [] };
-  }
-
-  if (cleanPath === '/api/users' || cleanPath === '/api/accounts') {
+  if (cleanPath === '/api/admin/users' || cleanPath === '/api/users' || cleanPath === '/api/accounts') {
     return { users: DEFAULT_ACCOUNTS, accounts: DEFAULT_ACCOUNTS, items: DEFAULT_ACCOUNTS };
   }
 
   if (cleanPath === '/api/settings') {
+    return { settings: DEFAULT_SETTINGS };
+  }
+
+  if (cleanPath === '/api/admin/audit-logs') {
+    return { logs: [] };
+  }
+
+  if (cleanPath === '/api/reports' || cleanPath.startsWith('/api/reports/')) {
+    const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
+    return { reports, items: reports, evaluations: reports };
+  }
+
+  if (cleanPath === '/api/corrective-actions') {
+    const actions = Array.isArray(store['/api/corrective-actions']) ? store['/api/corrective-actions'] : [];
+    return { actions, items: actions };
+  }
+
+  if (cleanPath === '/api/analytics/summary') {
+    const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
+    const targetDate = new URLSearchParams(queryPart).get('date') || new Date().toISOString().slice(0, 10);
+    const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
     return {
-      settings: {
-        facilityName: 'مطاعم المذاق اليمني',
-        passScore: 7,
+      targetDate,
+      daily: { date: targetDate, averageScore: null, reports },
+      weekly: {
+        startDate: targetDate,
+        totalEvaluations: reports.length,
+        departments: DEFAULT_DEPARTMENTS.map((d) => ({
+          departmentId: d.id,
+          departmentName: d.name,
+          evaluationsCount: 0,
+          currentAverage: null,
+          previousAverage: null,
+          delta: null,
+        })),
+        recurringIssues: [],
       },
+      monthly: {
+        startDate: targetDate,
+        totalEvaluations: reports.length,
+        departments: DEFAULT_DEPARTMENTS.map((d) => ({
+          departmentId: d.id,
+          departmentName: d.name,
+          evaluationsCount: 0,
+          approvedCount: 0,
+          averageScore: null,
+          averagePercentage: null,
+          disciplineAverage: null,
+        })),
+        recommendations: [],
+      },
+      supervisors: DEFAULT_SUPERVISORS,
     };
   }
 
@@ -301,20 +370,21 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
   const parsedBody = parseBodySafely(options.body);
 
   if (method === 'GET') {
-    return getFallbackForGet(cleanPath, store) as T;
+    return getFallbackForGet(cleanPath, path, store) as T;
   }
 
-  if (method === 'DELETE') {
-    delete store[cleanPath];
+  if (cleanPath === '/api/settings' && parsedBody && typeof parsedBody === 'object') {
+    const updated = { ...DEFAULT_SETTINGS, ...(store['/api/settings']?.settings || {}), ...parsedBody };
+    store['/api/settings'] = { settings: updated };
     writeLocalStore(store);
-    return { ok: true, deleted: true } as unknown as T;
+    return { ok: true, settings: updated } as unknown as T;
   }
 
   const listKey =
-    cleanPath === '/api/users' || cleanPath === '/api/accounts'
-      ? '/api/users'
-      : cleanPath === '/api/departments'
+    cleanPath === '/api/departments'
       ? '/api/departments'
+      : cleanPath === '/api/admin/users' || cleanPath === '/api/users'
+      ? '/api/admin/users'
       : cleanPath === '/api/reports'
       ? '/api/reports'
       : cleanPath === '/api/corrective-actions'
@@ -322,35 +392,18 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
       : null;
 
   if (listKey && parsedBody && typeof parsedBody === 'object') {
-    const existingList = Array.isArray(store[listKey])
-      ? store[listKey]
-      : listKey === '/api/users'
-      ? [...DEFAULT_ACCOUNTS]
-      : listKey === '/api/departments'
-      ? [...DEFAULT_DEPARTMENTS]
-      : [];
-
-    const newItem = {
-      id: parsedBody.id || Date.now(),
-      ...parsedBody,
-      createdAt: new Date().toISOString(),
-    };
-    const updatedList = [...existingList, newItem];
-    store[listKey] = updatedList;
+    const baseList =
+      listKey === '/api/departments'
+        ? [...DEFAULT_DEPARTMENTS]
+        : listKey === '/api/admin/users'
+        ? [...DEFAULT_ACCOUNTS]
+        : [];
+    const current = Array.isArray(store[listKey]) ? store[listKey] : baseList;
+    const newItem = { id: parsedBody.id || Date.now(), ...parsedBody, createdAt: new Date().toISOString() };
+    const nextList = [...current, newItem];
+    store[listKey] = nextList;
     writeLocalStore(store);
-    return { ok: true, item: newItem, ...newItem, items: updatedList } as unknown as T;
-  }
-
-  const existing = store[cleanPath];
-  if (parsedBody && typeof parsedBody === 'object') {
-    const merged = {
-      ...(existing && typeof existing === 'object' ? existing : {}),
-      ...parsedBody,
-      updatedAt: new Date().toISOString(),
-    };
-    store[cleanPath] = merged;
-    writeLocalStore(store);
-    return { ok: true, ...merged } as unknown as T;
+    return { ok: true, item: newItem, ...newItem, items: nextList } as unknown as T;
   }
 
   store[cleanPath] = parsedBody ?? { ok: true };
@@ -358,16 +411,11 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
   return { ok: true, data: store[cleanPath] } as unknown as T;
 }
 
-export async function apiRequest<T>(
-  path: string,
-  options: RequestInit = {}
-): Promise<T> {
+export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
 
   if (typeof navigator !== 'undefined' && !navigator.onLine && method !== 'GET') {
-    throw new Error(
-      'أنت غير متصل بالإنترنت حاليًا. لا يمكن إرسال التعديلات حتى تعود الشبكة.'
-    );
+    throw new Error('أنت غير متصل بالإنترنت حاليًا. لا يمكن إرسال التعديلات حتى تعود الشبكة.');
   }
 
   if (path.startsWith('/api/')) {
@@ -385,12 +433,7 @@ export async function apiRequest<T>(
   }
 
   try {
-    const response = await fetch(path, {
-      ...options,
-      headers,
-      credentials: 'include',
-    });
-
+    const response = await fetch(path, { ...options, headers, credentials: 'include' });
     if (response.status === 404 || response.status === 405) {
       return handleStaticFallback<T>(path, options);
     }
@@ -402,8 +445,7 @@ export async function apiRequest<T>(
     }
 
     if (!response.ok) {
-      const message = data?.error || `حدث خطأ غير متوقع (رمز ${response.status})`;
-      throw new Error(message);
+      throw new Error(data?.error || `حدث خطأ غير متوقع (رمز ${response.status})`);
     }
 
     return data as T;
