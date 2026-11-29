@@ -58,34 +58,45 @@ export const AdminSettingsView: React.FC = () => {
   const loadAll = async () => {
     try {
       const [deptRes, supRes, usrRes, setRes, logRes] = await Promise.all([
-        apiRequest<{ departments: Department[] }>('/api/departments?includeInactive=true'),
-        apiRequest<{ supervisors: SupervisorSummary[] }>('/api/supervisors'),
-        apiRequest<{ users: any[] }>('/api/admin/users'),
-        apiRequest<{ settings: SystemSettings }>('/api/settings'),
-        apiRequest<{ logs: AuditLogEntry[] }>('/api/admin/audit-logs'),
+        apiRequest<{ departments?: Department[] }>('/api/departments?includeInactive=true'),
+        apiRequest<{ supervisors?: SupervisorSummary[] }>('/api/supervisors'),
+        apiRequest<{ users?: any[]; accounts?: any[] }>('/api/admin/users'),
+        apiRequest<{ settings?: SystemSettings | null }>('/api/settings'),
+        apiRequest<{ logs?: AuditLogEntry[] }>('/api/admin/audit-logs'),
       ]);
-      setDepartments(deptRes.departments);
-      setSupervisors(supRes.supervisors);
-      setUsers(usrRes.users);
-      setSettings(setRes.settings);
-      setAuditLogs(logRes.logs);
 
-      if (!selectedDeptId && deptRes.departments.length > 0) {
-        setSelectedDeptId(deptRes.departments[0].id);
+      const safeDepts = Array.isArray(deptRes?.departments) ? deptRes.departments : [];
+      const safeSups = Array.isArray(supRes?.supervisors) ? supRes.supervisors : [];
+      const rawUsers = Array.isArray(usrRes?.users)
+        ? usrRes.users
+        : Array.isArray(usrRes?.accounts)
+        ? usrRes.accounts
+        : [];
+      const safeLogs = Array.isArray(logRes?.logs) ? logRes.logs : [];
+
+      setDepartments(safeDepts);
+      setSupervisors(safeSups);
+      setUsers(rawUsers);
+      setSettings(setRes?.settings ?? null);
+      setAuditLogs(safeLogs);
+
+      if (!selectedDeptId && safeDepts.length > 0) {
+        setSelectedDeptId(safeDepts[0].id);
       }
     } catch (err: any) {
-      setError(err.message || 'تعذر تحميل بيانات الإدارة');
+      setError(err?.message || 'تعذر تحميل بيانات الإدارة');
     }
   };
 
   const loadCriteria = async (deptId: number) => {
     try {
-      const res = await apiRequest<{ criteria: EvaluationCriterion[] }>(
+      const res = await apiRequest<{ criteria?: EvaluationCriterion[] }>(
         `/api/departments/${deptId}/criteria`
       );
-      setCriteria(res.criteria);
+      setCriteria(Array.isArray(res?.criteria) ? res.criteria : []);
     } catch (err: any) {
-      setError(err.message);
+      setCriteria([]);
+      setError(err?.message || 'تعذر تحميل المعايير');
     }
   };
 
@@ -119,7 +130,7 @@ export const AdminSettingsView: React.FC = () => {
       await loadAll();
       notifySuccess('تم إضافة القسم الجديد بنجاح');
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'تعذر إضافة القسم');
     }
   };
 
@@ -137,7 +148,7 @@ export const AdminSettingsView: React.FC = () => {
       await loadAll();
       notifySuccess(`تم تحديث قسم ${dept.name}`);
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'تعذر تحديث القسم');
     }
   };
 
@@ -159,7 +170,7 @@ export const AdminSettingsView: React.FC = () => {
       await loadAll();
       notifySuccess('تمت إضافة المعيار الجديد');
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'تعذر إضافة المعيار');
     }
   };
 
@@ -178,7 +189,7 @@ export const AdminSettingsView: React.FC = () => {
       await loadCriteria(selectedDeptId);
       notifySuccess('تم تحديث المعيار دون التأثير على التقارير التاريخية');
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'تعذر حفظ تعديل المعيار');
     }
   };
 
@@ -190,7 +201,7 @@ export const AdminSettingsView: React.FC = () => {
       await loadAll();
       notifySuccess('تم إزالة المعيار من القالب الحالي مع حفظ نسخه في التقارير القديمة');
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'تعذر حذف المعيار');
     }
   };
 
@@ -208,7 +219,7 @@ export const AdminSettingsView: React.FC = () => {
         body: JSON.stringify({ orderedIds: reordered.map((c) => c.id) }),
       });
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'تعذر إعادة ترتيب المعايير');
     }
   };
 
@@ -232,7 +243,7 @@ export const AdminSettingsView: React.FC = () => {
       await loadAll();
       notifySuccess('تم إنشاء الحساب الوظيفي بنجاح');
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'تعذر إنشاء الحساب');
     }
   };
 
@@ -255,7 +266,7 @@ export const AdminSettingsView: React.FC = () => {
       await loadAll();
       notifySuccess('تم تحديث بيانات المستخدم وتوزيع الأقسام');
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'تعذر تحديث بيانات المستخدم');
     }
   };
 
@@ -263,14 +274,16 @@ export const AdminSettingsView: React.FC = () => {
     e.preventDefault();
     if (!settings) return;
     try {
-      const res = await apiRequest<{ settings: SystemSettings }>('/api/settings', {
+      const res = await apiRequest<{ settings?: SystemSettings }>('/api/settings', {
         method: 'PUT',
         body: JSON.stringify(settings),
       });
-      setSettings(res.settings);
+      if (res?.settings) {
+        setSettings(res.settings);
+      }
       notifySuccess('تم حفظ إعدادات النظام وتصنيفات الأداء');
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'تعذر حفظ الإعدادات');
     }
   };
 
@@ -286,7 +299,7 @@ export const AdminSettingsView: React.FC = () => {
       URL.revokeObjectURL(url);
       notifySuccess('تم تنزيل ملف النسخة الاحتياطية الكاملة');
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'تعذر تنزيل النسخة الاحتياطية');
     }
   };
 
@@ -303,13 +316,22 @@ export const AdminSettingsView: React.FC = () => {
       await loadAll();
       notifySuccess('تمت استعادة البيانات من النسخة الاحتياطية بنجاح');
     } catch (err: any) {
-      setError(err.message || 'تعذر استعادة النسخة الاحتياطية');
+      setError(err?.message || 'تعذر استعادة النسخة الاحتياطية');
     } finally {
       e.target.value = '';
     }
   };
 
-  const selectedDept = departments.find((d) => d.id === selectedDeptId);
+  const safeDepartments = Array.isArray(departments) ? departments : [];
+  const safeSupervisors = Array.isArray(supervisors) ? supervisors : [];
+  const safeUsers = Array.isArray(users) ? users : [];
+  const safeCriteria = Array.isArray(criteria) ? criteria : [];
+  const safeAuditLogs = Array.isArray(auditLogs) ? auditLogs : [];
+  const safeThresholds = Array.isArray(settings?.ratingThresholds)
+    ? settings.ratingThresholds
+    : [];
+
+  const selectedDept = safeDepartments.find((d) => d.id === selectedDeptId);
 
   return (
     <div className="space-y-6">
@@ -383,9 +405,9 @@ export const AdminSettingsView: React.FC = () => {
                   className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
                 >
                   <option value="">-- تعيين مشرف --</option>
-                  {supervisors.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.displayName}
+                  {safeSupervisors.map((s: any, idx: number) => (
+                    <option key={s.id || s.supervisorId || idx} value={s.id || s.supervisorId || ''}>
+                      {s.displayName || s.supervisorName}
                     </option>
                   ))}
                 </select>
@@ -409,55 +431,64 @@ export const AdminSettingsView: React.FC = () => {
             </form>
 
             <div className="bg-white rounded-xl border border-[#E6DCC8] divide-y divide-[#F2ECE0] max-h-[600px] overflow-y-auto shadow-xs">
-              {departments.map((d) => (
-                <div
-                  key={d.id}
-                  className={`p-3.5 space-y-2 cursor-pointer transition ${
-                    selectedDeptId === d.id
-                      ? 'bg-[#FDF6E7] border-r-2 border-r-[#9E1B2B]'
-                      : 'hover:bg-[#FAF7F0]'
-                  }`}
-                  onClick={() => setSelectedDeptId(d.id)}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#3B1E10]">{d.name}</span>
-                    <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        onClick={() => handleUpdateDept(d, { isActive: !d.isActive })}
-                        className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
-                          d.isActive
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : 'bg-[#FAF7F0] text-[#6B4B3A] border-[#D8CBB3]'
-                        }`}
+              {safeDepartments.map((d) => {
+                const isActive = d.isActive ?? d.active ?? true;
+                return (
+                  <div
+                    key={d.id}
+                    className={`p-3.5 space-y-2 cursor-pointer transition ${
+                      selectedDeptId === d.id
+                        ? 'bg-[#FDF6E7] border-r-2 border-r-[#9E1B2B]'
+                        : 'hover:bg-[#FAF7F0]'
+                    }`}
+                    onClick={() => setSelectedDeptId(d.id)}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#3B1E10]">{d.name}</span>
+                      <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateDept(d, { isActive: !isActive })}
+                          className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
+                            isActive
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-[#FAF7F0] text-[#6B4B3A] border-[#D8CBB3]'
+                          }`}
+                        >
+                          {isActive ? 'مفعل' : 'موقوف'}
+                        </button>
+                      </div>
+                    </div>
+                    <div
+                      className="flex items-center justify-between text-[11px] text-[#6B4B3A]"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <select
+                        value={d.supervisorId || ''}
+                        onChange={(e) =>
+                          handleUpdateDept(d, {
+                            supervisorId: e.target.value ? Number(e.target.value) : null,
+                          })
+                        }
+                        className="rounded border border-[#D8CBB3] bg-white px-2 py-1 text-[11px] text-[#3B1E10]"
                       >
-                        {d.isActive ? 'مفعل' : 'موقوف'}
-                      </button>
+                        <option value="">بدون مشرف</option>
+                        {safeSupervisors.map((s: any, idx: number) => (
+                          <option
+                            key={s.id || s.supervisorId || idx}
+                            value={s.id || s.supervisorId || ''}
+                          >
+                            {s.displayName || s.supervisorName}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="font-mono-num">
+                        {d.criteriaCount ?? safeCriteria.length} / {d.targetCriteriaCount ?? 9} معيار
+                      </span>
                     </div>
                   </div>
-                  <div className="flex items-center justify-between text-[11px] text-[#6B4B3A]" onClick={(e) => e.stopPropagation()}>
-                    <select
-                      value={d.supervisorId || ''}
-                      onChange={(e) =>
-                        handleUpdateDept(d, {
-                          supervisorId: e.target.value ? Number(e.target.value) : null,
-                        })
-                      }
-                      className="rounded border border-[#D8CBB3] bg-white px-2 py-1 text-[11px] text-[#3B1E10]"
-                    >
-                      <option value="">بدون مشرف</option>
-                      {supervisors.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.displayName}
-                        </option>
-                      ))}
-                    </select>
-                    <span className="font-mono-num">
-                      {d.criteriaCount} / {d.targetCriteriaCount} معيار
-                    </span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -480,7 +511,7 @@ export const AdminSettingsView: React.FC = () => {
                       type="number"
                       min={1}
                       max={30}
-                      value={selectedDept.targetCriteriaCount}
+                      value={selectedDept.targetCriteriaCount ?? 9}
                       onChange={(e) =>
                         handleUpdateDept(selectedDept, {
                           targetCriteriaCount: Number(e.target.value) || 9,
@@ -493,7 +524,7 @@ export const AdminSettingsView: React.FC = () => {
 
                 {/* Criteria List */}
                 <div className="divide-y divide-[#F2ECE0] border border-[#E6DCC8] rounded-xl overflow-hidden">
-                  {criteria.map((c, idx) => (
+                  {safeCriteria.map((c, idx) => (
                     <div key={c.id} className="p-3 bg-white space-y-2">
                       {editingCrit?.id === c.id ? (
                         <div className="space-y-2">
@@ -507,7 +538,7 @@ export const AdminSettingsView: React.FC = () => {
                           />
                           <textarea
                             rows={2}
-                            value={editingCrit.description}
+                            value={editingCrit.description || ''}
                             onChange={(e) =>
                               setEditingCrit({ ...editingCrit, description: e.target.value })
                             }
@@ -517,7 +548,7 @@ export const AdminSettingsView: React.FC = () => {
                             <label className="inline-flex items-center gap-1.5 text-xs text-[#4A200D]">
                               <input
                                 type="checkbox"
-                                checked={editingCrit.isRequired}
+                                checked={Boolean(editingCrit.isRequired)}
                                 onChange={(e) =>
                                   setEditingCrit({ ...editingCrit, isRequired: e.target.checked })
                                 }
@@ -551,10 +582,14 @@ export const AdminSettingsView: React.FC = () => {
                               </span>
                               <span className="font-bold text-[#3B1E10]">{c.title}</span>
                               {c.isRequired && (
-                                <span className="text-[10px] text-[#9E1B2B] font-semibold">إلزامي</span>
+                                <span className="text-[10px] text-[#9E1B2B] font-semibold">
+                                  إلزامي
+                                </span>
                               )}
                             </div>
-                            <p className="text-[11px] text-[#6B4B3A]">{c.description}</p>
+                            {c.description && (
+                              <p className="text-[11px] text-[#6B4B3A]">{c.description}</p>
+                            )}
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
                             <button
@@ -569,7 +604,7 @@ export const AdminSettingsView: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => handleMoveCriterion(idx, 1)}
-                              disabled={idx === criteria.length - 1}
+                              disabled={idx === safeCriteria.length - 1}
                               className="p-1.5 rounded hover:bg-[#FAF7F0] text-[#6B4B3A] disabled:opacity-30"
                               title="تحريك لأسفل"
                             >
@@ -598,7 +633,10 @@ export const AdminSettingsView: React.FC = () => {
                 </div>
 
                 {/* Add Criterion Form */}
-                <form onSubmit={handleAddCriterion} className="bg-[#FAF7F0] rounded-xl p-4 space-y-2.5 border border-[#E6DCC8]">
+                <form
+                  onSubmit={handleAddCriterion}
+                  className="bg-[#FAF7F0] rounded-xl p-4 space-y-2.5 border border-[#E6DCC8]"
+                >
                   <h3 className="text-xs font-bold text-[#3B1E10]">إضافة معيار جديد للقسم</h3>
                   <input
                     type="text"
@@ -695,7 +733,7 @@ export const AdminSettingsView: React.FC = () => {
                   تعيين الأقسام التابعة للمشرف:
                 </span>
                 <div className="flex flex-wrap gap-2">
-                  {departments.map((d) => {
+                  {safeDepartments.map((d) => {
                     const checked = newUserDeptIds.includes(d.id);
                     return (
                       <label
@@ -745,43 +783,49 @@ export const AdminSettingsView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F2ECE0]">
-                {users.map((u) => (
-                  <tr key={u.id} className="hover:bg-[#FAF7F0]/60">
-                    <td className="py-3 px-4 font-bold text-[#3B1E10]">{u.fullName}</td>
-                    <td className="py-3 px-4 font-mono-num text-[#6B4B3A]">{u.username}</td>
-                    <td className="py-3 px-4 text-[#4A200D]">
-                      {u.role === 'admin'
-                        ? 'مدير النظام'
-                        : u.role === 'production_manager'
+                {safeUsers.map((u: any, idx: number) => {
+                  const deptNames = Array.isArray(u?.departmentNames) ? u.departmentNames : [];
+                  const isActive = u?.isActive ?? u?.active ?? true;
+                  return (
+                    <tr key={u?.id ?? idx} className="hover:bg-[#FAF7F0]/60">
+                      <td className="py-3 px-4 font-bold text-[#3B1E10]">
+                        {u?.fullName || u?.displayName || '—'}
+                      </td>
+                      <td className="py-3 px-4 font-mono-num text-[#6B4B3A]">{u?.username}</td>
+                      <td className="py-3 px-4 text-[#4A200D]">
+                        {u?.role === 'admin'
+                          ? 'مدير النظام'
+                          : u?.role === 'production_manager'
                           ? 'مسؤول الإنتاج'
                           : 'مشرف قسم'}
-                    </td>
-                    <td className="py-3 px-4 text-[#6B4B3A] max-w-sm">
-                      {u.departmentNames?.length > 0 ? u.departmentNames.join('، ') : 'جميع الأقسام / إداري'}
-                    </td>
-                    <td className="py-3 px-4">
-                      <span
-                        className={`text-xs font-semibold ${
-                          u.isActive ? 'text-emerald-700' : 'text-[#9E1B2B]'
-                        }`}
-                      >
-                        {u.isActive ? 'نشط' : 'موقوف'}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingUser({ ...u });
-                          setEditUserPassword('');
-                        }}
-                        className="rounded-md border border-[#D8CBB3] px-3 py-1 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0]"
-                      >
-                        تعديل
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="py-3 px-4 text-[#6B4B3A] max-w-sm">
+                        {deptNames.length > 0 ? deptNames.join('، ') : 'جميع الأقسام / إداري'}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`text-xs font-semibold ${
+                            isActive ? 'text-emerald-700' : 'text-[#9E1B2B]'
+                          }`}
+                        >
+                          {isActive ? 'نشط' : 'موقوف'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingUser({ ...u, isActive });
+                            setEditUserPassword('');
+                          }}
+                          className="rounded-md border border-[#D8CBB3] px-3 py-1 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0]"
+                        >
+                          تعديل
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -797,11 +841,13 @@ export const AdminSettingsView: React.FC = () => {
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-xs font-semibold text-[#4A200D] mb-1">الاسم الكامل</label>
+                    <label className="block text-xs font-semibold text-[#4A200D] mb-1">
+                      الاسم الكامل
+                    </label>
                     <input
                       type="text"
                       required
-                      value={editingUser.fullName}
+                      value={editingUser.fullName || ''}
                       onChange={(e) =>
                         setEditingUser({ ...editingUser, fullName: e.target.value })
                       }
@@ -809,7 +855,9 @@ export const AdminSettingsView: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#4A200D] mb-1">كلمة مرور جديدة (اختياري)</label>
+                    <label className="block text-xs font-semibold text-[#4A200D] mb-1">
+                      كلمة مرور جديدة (اختياري)
+                    </label>
                     <input
                       type="password"
                       minLength={6}
@@ -823,7 +871,7 @@ export const AdminSettingsView: React.FC = () => {
                     <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#4A200D] pb-2">
                       <input
                         type="checkbox"
-                        checked={editingUser.isActive}
+                        checked={Boolean(editingUser.isActive)}
                         onChange={(e) =>
                           setEditingUser({ ...editingUser, isActive: e.target.checked })
                         }
@@ -839,8 +887,11 @@ export const AdminSettingsView: React.FC = () => {
                       الأقسام المسندة لهذا المشرف:
                     </span>
                     <div className="flex flex-wrap gap-2">
-                      {departments.map((d) => {
-                        const checked = (editingUser.departmentIds || []).includes(d.id);
+                      {safeDepartments.map((d) => {
+                        const curIds: number[] = Array.isArray(editingUser.departmentIds)
+                          ? editingUser.departmentIds
+                          : [];
+                        const checked = curIds.includes(d.id);
                         return (
                           <label
                             key={d.id}
@@ -854,10 +905,9 @@ export const AdminSettingsView: React.FC = () => {
                               type="checkbox"
                               checked={checked}
                               onChange={(e) => {
-                                const cur: number[] = editingUser.departmentIds || [];
                                 const next = e.target.checked
-                                  ? [...cur, d.id]
-                                  : cur.filter((id) => id !== d.id);
+                                  ? [...curIds, d.id]
+                                  : curIds.filter((id) => id !== d.id);
                                 setEditingUser({ ...editingUser, departmentIds: next });
                               }}
                             />
@@ -900,7 +950,7 @@ export const AdminSettingsView: React.FC = () => {
             <label className="block text-xs font-semibold text-[#4A200D] mb-1">اسم المنشأة</label>
             <input
               type="text"
-              value={settings.facilityName}
+              value={settings.facilityName || ''}
               onChange={(e) => setSettings({ ...settings, facilityName: e.target.value })}
               className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2 text-sm focus:border-[#9E1B2B] focus:outline-none"
             />
@@ -909,13 +959,13 @@ export const AdminSettingsView: React.FC = () => {
           <div className="space-y-2 border-t border-[#F2ECE0] pt-4">
             <h3 className="text-sm font-bold text-[#3B1E10]">حدود تصنيف مستويات الأداء</h3>
             <div className="space-y-2">
-              {settings.ratingThresholds.map((t, idx) => (
-                <div key={t.id} className="grid grid-cols-3 gap-3 items-center text-xs">
+              {safeThresholds.map((t: any, idx: number) => (
+                <div key={t.id ?? idx} className="grid grid-cols-3 gap-3 items-center text-xs">
                   <input
                     type="text"
-                    value={t.label}
+                    value={t.label || ''}
                     onChange={(e) => {
-                      const next = [...settings.ratingThresholds];
+                      const next = [...safeThresholds];
                       next[idx] = { ...t, label: e.target.value };
                       setSettings({ ...settings, ratingThresholds: next });
                     }}
@@ -928,16 +978,16 @@ export const AdminSettingsView: React.FC = () => {
                       step={0.5}
                       min={0}
                       max={10}
-                      value={t.minScore}
+                      value={t.minScore ?? 0}
                       onChange={(e) => {
-                        const next = [...settings.ratingThresholds];
+                        const next = [...safeThresholds];
                         next[idx] = { ...t, minScore: Number(e.target.value) };
                         setSettings({ ...settings, ratingThresholds: next });
                       }}
                       className="w-20 rounded-lg border border-[#D8CBB3] px-2 py-2 font-mono-num text-center"
                     />
                   </div>
-                  <span className="text-[#6B4B3A]">اللون: {t.color}</span>
+                  <span className="text-[#6B4B3A]">اللون: {t.color || '#8E6A52'}</span>
                 </div>
               ))}
             </div>
@@ -947,7 +997,7 @@ export const AdminSettingsView: React.FC = () => {
             <label className="flex items-center gap-2">
               <input
                 type="checkbox"
-                checked={settings.allowSupervisorEditReturned}
+                checked={Boolean(settings.allowSupervisorEditReturned)}
                 onChange={(e) =>
                   setSettings({ ...settings, allowSupervisorEditReturned: e.target.checked })
                 }
@@ -957,7 +1007,7 @@ export const AdminSettingsView: React.FC = () => {
             <label className="flex items-center gap-2">
               <input
                 type="checkbox"
-                checked={settings.allowSupervisorEditApproved}
+                checked={Boolean(settings.allowSupervisorEditApproved)}
                 onChange={(e) =>
                   setSettings({ ...settings, allowSupervisorEditApproved: e.target.checked })
                 }
@@ -1010,7 +1060,9 @@ export const AdminSettingsView: React.FC = () => {
 
           <div className="bg-white rounded-xl border border-[#E6DCC8] overflow-hidden shadow-xs">
             <div className="px-5 py-3.5 border-b border-[#E6DCC8]">
-              <h3 className="text-sm font-bold text-[#3B1E10]">سجل التعديلات والعمليات (Audit Log)</h3>
+              <h3 className="text-sm font-bold text-[#3B1E10]">
+                سجل التعديلات والعمليات (Audit Log)
+              </h3>
             </div>
             <div className="overflow-x-auto max-h-96">
               <table className="w-full text-right text-xs">
@@ -1023,18 +1075,18 @@ export const AdminSettingsView: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F2ECE0]">
-                  {auditLogs.map((log) => (
-                    <tr key={log.id} className="hover:bg-[#FAF7F0]/60">
+                  {safeAuditLogs.map((log: any, idx: number) => (
+                    <tr key={log?.id ?? idx} className="hover:bg-[#FAF7F0]/60">
                       <td className="py-2.5 px-4 font-mono-num text-[#6B4B3A] whitespace-nowrap">
-                        {log.createdAt}
+                        {log?.createdAt || '—'}
                       </td>
                       <td className="py-2.5 px-4 font-semibold text-[#3B1E10] whitespace-nowrap">
-                        {log.userName}
+                        {log?.userName || '—'}
                       </td>
                       <td className="py-2.5 px-4 font-mono-num text-[#9E1B2B] whitespace-nowrap">
-                        {log.action}
+                        {log?.action || '—'}
                       </td>
-                      <td className="py-2.5 px-4 text-[#4A200D]">{log.details}</td>
+                      <td className="py-2.5 px-4 text-[#4A200D]">{log?.details || '—'}</td>
                     </tr>
                   ))}
                 </tbody>
