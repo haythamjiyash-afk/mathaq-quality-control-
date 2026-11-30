@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Eye,
@@ -22,13 +22,40 @@ import { exportReportsToExcel, SHIFT_AR } from '../lib/exportUtils';
 import { PrintReportModal } from './PrintReportModal';
 import { RatingLabel, ReportStatusLabel } from './ScoreBadge';
 
+interface ScopedReportsUser extends AuthUser {
+  assignedSections?: string[];
+}
+
 interface ReportsAnalyticsViewProps {
-  user: AuthUser;
+  user: ScopedReportsUser;
   onEditReport: (reportId: number) => void;
   onCreateCorrectiveActionFromReport: (report: EvaluationReport) => void;
 }
 
 type AnalyticsTab = 'list' | 'daily' | 'weekly' | 'monthly' | 'supervisors';
+
+function isDepartmentAllowed(
+  user: ScopedReportsUser,
+  deptName?: string,
+  deptId?: number
+): boolean {
+  if (user.role === 'admin') return true;
+  const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
+  if (assigned.length === 0) return false;
+
+  const cleanName = (deptName || '').trim();
+  const cleanId = deptId !== undefined ? String(deptId) : '';
+
+  return assigned.some((item) => {
+    const token = item.trim();
+    if (!token) return false;
+    return (
+      (cleanName &&
+        (cleanName === token || cleanName.includes(token) || token.includes(cleanName))) ||
+      (cleanId && cleanId === token)
+    );
+  });
+}
 
 function normalizeAnalytics(raw: any, fallbackDate: string) {
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -96,6 +123,28 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const [printReport, setPrintReport] = useState<EvaluationReport | null>(null);
   const [statusUpdating, setStatusUpdating] = useState(false);
 
+  const allowedDepartments = useMemo(() => {
+    if (user.role === 'admin') return departments;
+    return departments.filter((d) => isDepartmentAllowed(user, d.name, d.id));
+  }, [departments, user]);
+
+  const scopedReports = useMemo(() => {
+    const baseList =
+      user.role === 'admin'
+        ? reports
+        : reports.filter((r) => isDepartmentAllowed(user, r.departmentName, r.departmentId));
+
+    if (!search.trim()) return baseList;
+    const q = search.trim().toLowerCase();
+    return baseList.filter(
+      (r) =>
+        (r.reportNumber || '').toLowerCase().includes(q) ||
+        (r.departmentName || '').toLowerCase().includes(q) ||
+        (r.supervisorName || '').toLowerCase().includes(q) ||
+        (r.notes || '').toLowerCase().includes(q)
+    );
+  }, [reports, user, search]);
+
   const loadMetadata = async () => {
     try {
       const [deptRes, supRes, setRes] = await Promise.all([
@@ -117,7 +166,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
     try {
       const qs = new URLSearchParams();
       if (departmentId) qs.set('departmentId', departmentId);
-      if (supervisorId) qs.set('supervisorId', supervisorId);
+      if (user.role === 'admin' && supervisorId) qs.set('supervisorId', supervisorId);
       if (shift) qs.set('shift', shift);
       if (status) qs.set('status', status);
       if (ratingLabel) qs.set('ratingLabel', ratingLabel);
@@ -151,8 +200,14 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   }, []);
 
   useEffect(() => {
+    if (user.role !== 'admin' && activeTab === 'supervisors') {
+      setActiveTab('list');
+    }
+  }, [user.role, activeTab]);
+
+  useEffect(() => {
     loadReports();
-  }, [departmentId, supervisorId, shift, status, ratingLabel, fromDate, toDate]);
+  }, [departmentId, supervisorId, shift, status, ratingLabel, fromDate, toDate, user.role]);
 
   useEffect(() => {
     loadAnalytics();
@@ -162,6 +217,13 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
     try {
       const res = await apiRequest<{ report?: EvaluationReport }>(`/api/reports/${id}`);
       if (res?.report) {
+        if (
+          user.role !== 'admin' &&
+          !isDepartmentAllowed(user, res.report.departmentName, res.report.departmentId)
+        ) {
+          setError('لا تملك صلاحية الاطلاع على تقرير هذا القسم.');
+          return;
+        }
         setSelectedReport(res.report);
       }
     } catch (err: any) {
@@ -170,6 +232,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   };
 
   const handleStatusChange = async (reportId: number, nextStatus: ReportStatus) => {
+    if (user.role !== 'admin') return;
     setStatusUpdating(true);
     try {
       await apiRequest(`/api/reports/${reportId}/status`, {
@@ -186,19 +249,90 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
     }
   };
 
-  const canManageStatus = user.role === 'admin' || user.role === 'production_manager';
+  const canManageStatus = user.role === 'admin';
 
   const canSupervisorEdit = (r: EvaluationReport) => {
     if (user.role === 'admin') return true;
-    if (user.role === 'supervisor' && r.createdByUserId === user.id) {
+    if (!isDepartmentAllowed(user, r.departmentName, r.departmentId)) return false;
+    if (r.createdByUserId === user.id) {
       if (r.status === 'draft') return true;
-      if (r.status === 'needs_corrective_action' && settings?.allowSupervisorEditReturned) return true;
+      if (r.status === 'needs_corrective_action' && settings?.allowSupervisorEditReturned) {
+        return true;
+      }
       if (r.status === 'approved' && settings?.allowSupervisorEditApproved) return true;
     }
     return false;
   };
 
-  const safeAnalytics = normalizeAnalytics(analytics, analyticsDate);
+  const safeAnalytics = useMemo(() => {
+    const norm = normalizeAnalytics(analytics, analyticsDate);
+    if (user.role === 'admin') return norm;
+
+    const dailyReports = norm.daily.reports.filter((r: EvaluationReport) =>
+      isDepartmentAllowed(user, r.departmentName, r.departmentId)
+    );
+    const validDailyScores = dailyReports
+      .map((r: EvaluationReport) => r.overallScore)
+      .filter((s: any): s is number => typeof s === 'number');
+    const dailyAvg =
+      validDailyScores.length > 0
+        ? validDailyScores.reduce((a: number, b: number) => a + b, 0) / validDailyScores.length
+        : null;
+
+    const weeklyDepts = norm.weekly.departments.filter((d: any) =>
+      isDepartmentAllowed(user, d.departmentName, d.departmentId)
+    );
+    const weeklyIssues = norm.weekly.recurringIssues.filter((issue: any) =>
+      isDepartmentAllowed(user, issue.departmentName, issue.departmentId)
+    );
+    const weeklyTotalEvals = weeklyDepts.reduce(
+      (sum: number, d: any) => sum + (Number(d.evaluationsCount) || 0),
+      0
+    );
+
+    const monthlyDepts = norm.monthly.departments.filter((d: any) =>
+      isDepartmentAllowed(user, d.departmentName, d.departmentId)
+    );
+    const monthlyRecs = norm.monthly.recommendations.filter((rec: any) =>
+      isDepartmentAllowed(user, rec.departmentName, rec.departmentId)
+    );
+    const monthlyTotalEvals = monthlyDepts.reduce(
+      (sum: number, d: any) => sum + (Number(d.evaluationsCount) || 0),
+      0
+    );
+
+    return {
+      ...norm,
+      daily: {
+        ...norm.daily,
+        reports: dailyReports,
+        averageScore: dailyAvg,
+      },
+      weekly: {
+        ...norm.weekly,
+        departments: weeklyDepts,
+        recurringIssues: weeklyIssues,
+        totalEvaluations: weeklyTotalEvals,
+      },
+      monthly: {
+        ...norm.monthly,
+        departments: monthlyDepts,
+        recommendations: monthlyRecs,
+        totalEvaluations: monthlyTotalEvals,
+      },
+      supervisors: [],
+    };
+  }, [analytics, analyticsDate, user]);
+
+  const availableTabs: Array<{ id: AnalyticsTab; label: string }> = [
+    { id: 'list', label: 'سجل التقارير التفصيلي' },
+    { id: 'daily', label: 'التقرير اليومي' },
+    { id: 'weekly', label: 'التقرير الأسبوعي' },
+    { id: 'monthly', label: 'التقرير الشهري' },
+  ];
+  if (user.role === 'admin') {
+    availableTabs.push({ id: 'supervisors', label: 'تقرير أداء المشرفين' });
+  }
 
   return (
     <div className="space-y-6">
@@ -209,15 +343,17 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
             التقارير والتحليلات التشغيلية
           </h1>
           <p className="text-xs sm:text-sm text-[#6B4B3A] mt-0.5">
-            البحث والتصفية، اعتماد التقارير، التقارير الدورية، ومؤشر متابعة المشرفين
+            {user.role === 'admin'
+              ? 'البحث والتصفية، اعتماد التقارير، التقارير الدورية، ومؤشر متابعة المشرفين'
+              : 'استعراض التقارير والتحليلات الخاصة بالأقسام المسندة إلى حسابك فقط'}
           </p>
         </div>
 
         <div className="no-print flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => exportReportsToExcel(reports)}
-            disabled={reports.length === 0}
+            onClick={() => exportReportsToExcel(scopedReports)}
+            disabled={scopedReports.length === 0}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#D8CBB3] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0] disabled:opacity-50 min-h-[40px] whitespace-nowrap"
           >
             <FileSpreadsheet className="w-4 h-4 text-[#C88A1E]" />
@@ -236,15 +372,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
 
       {/* Tabs */}
       <div className="no-print flex flex-wrap gap-1.5 p-1.5 bg-[#F2ECE0] rounded-xl border border-[#E6DCC8]">
-        {(
-          [
-            { id: 'list', label: 'سجل التقارير التفصيلي' },
-            { id: 'daily', label: 'التقرير اليومي' },
-            { id: 'weekly', label: 'التقرير الأسبوعي' },
-            { id: 'monthly', label: 'التقرير الشهري' },
-            { id: 'supervisors', label: 'تقرير أداء المشرفين' },
-          ] as Array<{ id: AnalyticsTab; label: string }>
-        ).map((tab) => (
+        {availableTabs.map((tab) => (
           <button
             key={tab.id}
             type="button"
@@ -294,26 +422,30 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 onChange={(e) => setDepartmentId(e.target.value)}
                 className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
               >
-                <option value="">جميع الأقسام</option>
-                {departments.map((d) => (
+                <option value="">
+                  {user.role === 'admin' ? 'جميع الأقسام' : 'أقسامي المخصصة'}
+                </option>
+                {allowedDepartments.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name}
                   </option>
                 ))}
               </select>
 
-              <select
-                value={supervisorId}
-                onChange={(e) => setSupervisorId(e.target.value)}
-                className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
-              >
-                <option value="">جميع المشرفين</option>
-                {supervisors.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.displayName}
-                  </option>
-                ))}
-              </select>
+              {user.role === 'admin' && (
+                <select
+                  value={supervisorId}
+                  onChange={(e) => setSupervisorId(e.target.value)}
+                  className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
+                >
+                  <option value="">جميع المشرفين</option>
+                  {supervisors.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.displayName}
+                    </option>
+                  ))}
+                </select>
+              )}
 
               <select
                 value={shift}
@@ -405,7 +537,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
           <div className="bg-white rounded-xl border border-[#E6DCC8] overflow-hidden shadow-xs">
             {loading ? (
               <div className="p-8 text-center text-xs text-[#6B4B3A]">جاري تحميل التقارير...</div>
-            ) : reports.length === 0 ? (
+            ) : scopedReports.length === 0 ? (
               <div className="p-10 text-center space-y-2">
                 <p className="text-sm font-semibold text-[#3B1E10]">لا توجد تقارير مطابقة للبحث</p>
                 <p className="text-xs text-[#8E6A52]">
@@ -429,7 +561,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F2ECE0]">
-                    {reports.map((r) => (
+                    {scopedReports.map((r) => (
                       <tr key={r.id} className="hover:bg-[#FAF7F0]/70 transition-colors">
                         <td className="py-3 px-4 font-mono-num font-bold text-[#3B1E10] whitespace-nowrap">
                           {r.reportNumber}
@@ -734,8 +866,8 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 5: Supervisor Performance Report */}
-      {activeTab === 'supervisors' && (
+      {/* TAB 5: Supervisor Performance Report (Admin Only) */}
+      {activeTab === 'supervisors' && user.role === 'admin' && (
         <div className="space-y-4">
           <div className="bg-[#FDF6E7] border border-[#C88A1E]/40 rounded-xl p-4 text-xs text-[#4A200D]">
             <strong className="text-[#9E1B2B]">ملاحظة منهجية:</strong> يُعرض عدد التقييمات المنفذة
@@ -941,7 +1073,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                   </div>
                 )}
 
-              {/* Workflow Actions for Production Manager & Admin */}
+              {/* Workflow Actions for Admin Only */}
               {canManageStatus && selectedReport.status !== 'draft' && (
                 <div className="pt-4 border-t border-[#E6DCC8] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap gap-2">
