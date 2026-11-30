@@ -25,11 +25,61 @@ import { apiRequest, setAuthToken } from './lib/api';
 
 type NavView = 'home' | 'dashboard' | 'evaluate' | 'reports' | 'actions' | 'admin';
 
+export interface ScopedAuthUser extends AuthUser {
+  /** قائمة الأقسام المسموحة للمسؤول أو المشرف؛ فارغة أو غير محددة تعني جميع الأقسام فقط إذا كان admin */
+  assignedSections?: string[];
+}
+
 const ROLE_AR: Record<UserRole, string> = {
   admin: 'مدير النظام',
   production_manager: 'مسؤول الإنتاج',
   supervisor: 'مشرف قسم',
 };
+
+const SECTION_SCOPE_STORAGE_KEY = 'mathaq_user_section_scopes_v1';
+
+/**
+ * ربط افتراضي مرن حسب اسم المستخدم أو الدور في حال عدم وجود إسناد مخصص مخزن:
+ * - مدير النظام (admin): يرى جميع الأقسام ([] = بلا قيود)
+ * - المسؤولون/المشرفون: يمكن ربط كل حساب بقسمه عبر لوحة/ملف الربط أو localStorage
+ */
+const DEFAULT_USER_SECTIONS: Record<string, string[]> = {
+  admin: [],
+  madghout: ['قسم المضغوط'],
+  grill: ['قسم الشوايه'],
+  rice: ['قسم تجميع الأرز'],
+  takeaway: ['قسم السفري'],
+  central_kitchen: ['المطبخ المركزي'],
+  charcoal: ['قسم الفحم والمضبي'],
+};
+
+function readStoredScopes(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(SECTION_SCOPE_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function attachUserSectionScope(rawUser: AuthUser): ScopedAuthUser {
+  const userWithSections = rawUser as ScopedAuthUser;
+  if (rawUser.role === 'admin') {
+    return { ...userWithSections, assignedSections: [] };
+  }
+
+  const storedScopes = readStoredScopes();
+  const key = (rawUser.username || '').trim().toLowerCase();
+  const explicit =
+    Array.isArray(userWithSections.assignedSections) && userWithSections.assignedSections.length > 0
+      ? userWithSections.assignedSections
+      : storedScopes[key] || DEFAULT_USER_SECTIONS[key] || [];
+
+  return {
+    ...userWithSections,
+    assignedSections: explicit,
+  };
+}
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -88,7 +138,7 @@ export default function App() {
   const [accounts, setAccounts] = useState<
     Array<{ username: string; fullName: string; role: UserRole }>
   >([]);
-  const [user, setUser] = useState<AuthUser | null>(null);
+  const [user, setUser] = useState<ScopedAuthUser | null>(null);
 
   const [activeView, setActiveView] = useState<NavView>('home');
   const [evalDeptId, setEvalDeptId] = useState<number | undefined>(undefined);
@@ -108,7 +158,7 @@ export default function App() {
 
       try {
         const meRes = await apiRequest<{ user?: AuthUser }>('/api/auth/me');
-        setUser(meRes?.user ?? null);
+        setUser(meRes?.user ? attachUserSectionScope(meRes.user) : null);
       } catch {
         setUser(null);
       }
@@ -162,6 +212,11 @@ export default function App() {
     });
   }
 
+  const scopedSectionsLabel =
+    user && user.role !== 'admin' && user.assignedSections && user.assignedSections.length > 0
+      ? user.assignedSections.join(' · ')
+      : null;
+
   return (
     <AppErrorBoundary>
       <SplashScreen />
@@ -176,8 +231,9 @@ export default function App() {
           bootstrapped={bootstrapped}
           accounts={accounts}
           onAuthenticated={(u) => {
-            setUser(u);
-            setActiveView(u.role === 'supervisor' ? 'evaluate' : 'home');
+            const scopedUser = attachUserSectionScope(u);
+            setUser(scopedUser);
+            setActiveView(scopedUser.role === 'supervisor' ? 'evaluate' : 'home');
           }}
         />
       ) : (
@@ -215,6 +271,11 @@ export default function App() {
                 <div className="min-w-0">
                   <div className="text-xs font-bold text-[#FAF3E3] truncate">{user.fullName}</div>
                   <div className="text-[11px] text-[#E5B856]">{ROLE_AR[user.role]}</div>
+                  {scopedSectionsLabel && (
+                    <div className="text-[10px] text-[#F3E2C1]/85 truncate mt-0.5">
+                      نطاق القسم: {scopedSectionsLabel}
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -281,7 +342,10 @@ export default function App() {
                 <span className="h-4 w-px bg-[#E5C992]" aria-hidden="true" />
                 <span className="font-semibold text-[#3A1214]">
                   {user.fullName}{' '}
-                  <span className="text-[#8E1422]">({ROLE_AR[user.role]})</span>
+                  <span className="text-[#8E1422]">
+                    ({ROLE_AR[user.role]}
+                    {scopedSectionsLabel ? ` — ${scopedSectionsLabel}` : ''})
+                  </span>
                 </span>
               </div>
             </div>
@@ -302,6 +366,11 @@ export default function App() {
                         <p className="text-xs text-[#FAF0DC]/90 leading-relaxed max-w-sm">
                           منصة متكاملة لفريق الإنتاج في شركة مطاعم المذاق اليمني لمتابعة جودة الأداء اليومي، بالالتزام، النظافة، وسرعة الإنجاز.
                         </p>
+                        {scopedSectionsLabel && (
+                          <div className="inline-block rounded-lg bg-[#2A060A]/70 border border-[#F7D070]/45 px-2.5 py-1 text-[11px] font-bold text-[#F7D070]">
+                            الأقسام المخصصة لحسابك: {scopedSectionsLabel}
+                          </div>
+                        )}
                       </div>
                       <div className="shrink-0 w-14 h-14 rounded-2xl bg-gradient-to-b from-[#F9DC8B] to-[#C68A22] p-0.5 shadow-md">
                         <div className="w-full h-full rounded-[14px] bg-gradient-to-b from-[#B31B2C] to-[#6E0D18] flex items-center justify-center border border-[#FFF2C6]/60">
