@@ -39,14 +39,14 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
         {!imgFailed ? (
           <img
             src={`${import.meta.env.BASE_URL}assets/aistudio/IMG_2026-07-04-13-50-14-125_c0c8994b.jpg`}
-            alt="شعار مطاعم المذاق اليمني"
+            alt="شعار إنتاج المذاق — مطاعم المذاق اليمني"
             onError={() => setImgFailed(true)}
             className="w-full h-full object-cover object-center scale-110"
           />
         ) : (
           <img
             src={`${import.meta.env.BASE_URL}icon.svg`}
-            alt="شعار مطاعم المذاق اليمني"
+            alt="شعار إنتاج المذاق — مطاعم المذاق اليمني"
             className="w-full h-full object-contain"
           />
         )}
@@ -54,13 +54,13 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
 
       <div className="min-w-0">
         <div className={`${titleCls} font-extrabold font-display leading-tight truncate ${textPrimary}`}>
-          المذاق اليمني
+          إنتاج المذاق
         </div>
         {showSubtitle && (
           <div className="flex items-center gap-1.5 text-[11px] leading-tight truncate mt-0.5">
-            <span className={`font-semibold ${textAccent}`}>Al Mathaq Al Yemeni</span>
+            <span className={`font-semibold ${textAccent}`}>فريق الإنتاج</span>
             <span className={textSub} aria-hidden="true">·</span>
-            <span className={textSub}>الرقابة التشغيلية</span>
+            <span className={textSub}>مطاعم المذاق اليمني</span>
           </div>
         )}
       </div>
