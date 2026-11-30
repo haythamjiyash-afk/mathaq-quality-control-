@@ -310,4 +310,182 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {topDepartments.map((d, idx) => (
                 <div key={d.departmentId} className="py-2.5 flex items-center justify-between text-xs">
                   <div className="flex items-center gap-2.5">
-                    <span className="font-mono-num
+                    <span className="font-mono-num w-5 h-5 rounded-md bg-[#FDF6E7] border border-[#C88A1E]/40 text-[#4A200D] font-bold flex items-center justify-center">
+                      {idx + 1}
+                    </span>
+                    <span className="font-semibold text-[#2A150B]">{d.departmentName}</span>
+                  </div>
+                  <div className="font-mono-num font-bold text-emerald-700">
+                    {d.averageScore.toFixed(2)} / 10 ({d.averagePercentage.toFixed(0)}%)
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white rounded-xl border border-[#E6DCC8] p-5 shadow-xs">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <TrendingDown className="w-4 h-4 text-[#9E1B2B]" />
+              <h3 className="text-sm font-bold text-[#3B1E10]">الأقسام التي تحتاج إلى تحسين</h3>
+            </div>
+            <span className="text-xs text-[#8E6A52]">متوسط أقل من 7.0</span>
+          </div>
+          {needsImprovementDepartments.length === 0 ? (
+            <div className="py-6 text-center text-xs text-[#6B4B3A] flex flex-col items-center gap-1.5">
+              <CheckCircle2 className="w-5 h-5 text-[#C88A1E]" />
+              <span>
+                {kpis.submittedReportsCount === 0
+                  ? 'لا توجد تقييمات فعلية مسجلة بعد.'
+                  : 'جميع الأقسام المقيّمة حاليًا بمستوى جيد أو أعلى.'}
+              </span>
+            </div>
+          ) : (
+            <div className="divide-y divide-[#F2ECE0]">
+              {needsImprovementDepartments.map((d) => (
+                <div key={d.departmentId} className="py-2.5 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-[#2A150B]">{d.departmentName}</span>
+                  <span className="font-mono-num font-bold text-[#9E1B2B]">
+                    {d.averageScore.toFixed(2)} / 10 ({d.averagePercentage.toFixed(0)}%)
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Charts */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white rounded-xl border border-[#E6DCC8] p-5 shadow-xs">
+          <div className="mb-4">
+            <h3 className="text-sm font-bold text-[#3B1E10]">مقارنة أداء الأقسام</h3>
+            <p className="text-xs text-[#6B4B3A]">متوسط الأداء العام لكل قسم مقيّم من 10</p>
+          </div>
+          <DepartmentBarChart items={departmentRows} />
+        </div>
+
+        <div className="bg-white rounded-xl border border-[#E6DCC8] p-5 shadow-xs">
+          <div className="mb-4">
+            <h3 className="text-sm font-bold text-[#3B1E10]">تطور الأداء عبر الزمن</h3>
+            <p className="text-xs text-[#6B4B3A]">متوسط الأداء اليومي لإنتاج المذاق لآخر 14 يوم تقييم</p>
+          </div>
+          <PerformanceTrendChart points={trendSeries} />
+        </div>
+      </div>
+
+      {/* Main 8-Column Department Table */}
+      <div className="bg-white rounded-xl border border-[#E6DCC8] overflow-hidden shadow-xs">
+        <div className="px-5 py-4 border-b border-[#E6DCC8] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-[#3B1E10]">ملخص أداء أقسام إنتاج المذاق</h3>
+            <p className="text-xs text-[#6B4B3A]">
+              الجدول الموحد لمتابعة التقييمات والمشرفين والملاحظات والإجراءات التصحيحية لفريق الإنتاج
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenReports}
+            className="no-print text-xs font-semibold text-[#9E1B2B] hover:underline self-start sm:self-auto"
+          >
+            استعراض سجل التقارير الكامل ←
+          </button>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-right text-xs">
+            <thead className="bg-[#FAF7F0] text-[#4A200D] border-b border-[#E6DCC8]">
+              <tr>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap">1. اسم القسم</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap">2. المشرف المسؤول</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap text-center">3. عدد التقييمات</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap text-center">4. متوسط الأداء</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap">5. مستوى الأداء</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap">6. آخر تاريخ تقييم</th>
+                <th className="py-3 px-4 font-semibold min-w-[200px]">7. أبرز الملاحظات</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap">8. الإجراءات التصحيحية</th>
+                <th className="no-print py-3 px-4 font-semibold whitespace-nowrap text-center">إجراء</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F2ECE0]">
+              {departmentRows.map((row) => (
+                <tr key={row.departmentId} className="hover:bg-[#FAF7F0]/70 transition-colors">
+                  <td className="py-3 px-4 font-semibold text-[#2A150B] whitespace-nowrap">
+                    {row.departmentName}
+                  </td>
+                  <td className="py-3 px-4 text-[#4A200D] whitespace-nowrap">
+                    {row.supervisorName}
+                  </td>
+                  <td className="py-3 px-4 text-center font-mono-num text-[#3B1E10]">
+                    {row.evaluationsCount}
+                  </td>
+                  <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10] whitespace-nowrap">
+                    {row.averageScore !== null
+                      ? `${row.averageScore.toFixed(2)} / 10 (${row.averagePercentage?.toFixed(0)}%)`
+                      : '—'}
+                  </td>
+                  <td className="py-3 px-4 whitespace-nowrap">
+                    <RatingLabel label={row.ratingLabel} color={row.ratingColor} />
+                  </td>
+                  <td className="py-3 px-4 font-mono-num text-[#6B4B3A] whitespace-nowrap">
+                    {row.lastEvaluationDate || '—'}
+                  </td>
+                  <td className="py-3 px-4 text-[#6B4B3A] max-w-xs truncate">
+                    {row.topHighlightNote || '—'}
+                  </td>
+                  <td className="py-3 px-4 whitespace-nowrap">
+                    {row.overdueCorrectiveActions > 0 ? (
+                      <ActionStatusLabel status="needs_followup" isOverdue />
+                    ) : row.openCorrectiveActions > 0 ? (
+                      <span className="text-xs font-medium text-[#C88A1E]">
+                        {row.openCorrectiveActions} إجراء مفتوح
+                      </span>
+                    ) : (
+                      <span className="text-xs text-[#8E6A52]">لا توجد متطلبات مفتوحة</span>
+                    )}
+                  </td>
+                  <td className="no-print py-3 px-4 text-center whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => onStartEvaluation(row.departmentId)}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#C88A1E]/40 bg-[#FDF6E7] px-2.5 py-1.5 text-[11px] font-semibold text-[#4A200D] hover:bg-[#9E1B2B] hover:text-white hover:border-[#9E1B2B] transition"
+                    >
+                      <ClipboardCheck className="w-3.5 h-3.5" />
+                      <span>تقييم</span>
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Overdue Actions List if present */}
+      {overdueActions.length > 0 && (
+        <div className="bg-white rounded-xl border border-[#E6DCC8] p-5 shadow-xs">
+          <h3 className="text-sm font-bold text-[#3B1E10] mb-3">تفاصيل الإجراءات التصحيحية المتأخرة</h3>
+          <div className="divide-y divide-[#F2ECE0]">
+            {overdueActions.map((act) => (
+              <div key={act.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div>
+                  <span className="font-mono-num font-bold text-[#9E1B2B] ml-2">{act.actionCode}</span>
+                  <span className="font-semibold text-[#2A150B]">{act.departmentName}</span>
+                  <span className="mx-2 text-[#D8CBB3]">·</span>
+                  <span className="text-[#6B4B3A]">{act.problemDescription}</span>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <span className="text-[#6B4B3A]">المسؤول: {act.responsiblePerson}</span>
+                  <span className="font-mono-num text-[#9E1B2B] font-semibold">
+                    الموعد: {act.targetDate}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
