@@ -112,7 +112,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
       const creds = getStoredCredentials();
       const matchedAccount = defaultAccounts.find((a) => a.username === cleanUser);
 
-      // إذا لم تكن هناك كلمات مرور محفوظة مسبقاً على هذا المتصفح، نعتمد أول كلمة مرور يدخلها المستخدم محلياً
       if (!creds[cleanUser]) {
         creds[cleanUser] = password;
         localStorage.setItem(STORAGE_KEYS.credentials, JSON.stringify(creds));
@@ -346,7 +345,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       {/* Bottom Copyright & Identity Footer */}
       <footer className="relative z-10 w-full px-4 pb-5 pt-2 text-center">
         <p className="text-xs font-semibold text-[#3B190C]">
-          © 2026 إنتاج المذاق · شركة مطاعم المذاق اليمني - الجودة والالتزام التشغيلي
+          بواسطة /هيثم جياش
         </p>
       </footer>
     </div>
