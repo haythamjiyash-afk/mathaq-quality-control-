@@ -22,12 +22,39 @@ import type {
 import { apiRequest } from '../lib/api';
 import { RatingLabel } from './ScoreBadge';
 
+interface ScopedEvalUser extends AuthUser {
+  assignedSections?: string[];
+}
+
 interface EvaluateDepartmentViewProps {
-  user: AuthUser;
+  user: ScopedEvalUser;
   initialDepartmentId?: number;
   editingReportId?: number | null;
   onDoneEditing?: () => void;
   onReportSubmitted?: () => void;
+}
+
+function isDepartmentAllowed(
+  user: ScopedEvalUser,
+  deptName?: string,
+  deptId?: number
+): boolean {
+  if (user.role === 'admin') return true;
+  const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
+  if (assigned.length === 0) return false;
+
+  const cleanName = (deptName || '').trim();
+  const cleanId = deptId !== undefined ? String(deptId) : '';
+
+  return assigned.some((item) => {
+    const token = item.trim();
+    if (!token) return false;
+    return (
+      (cleanName &&
+        (cleanName === token || cleanName.includes(token) || token.includes(cleanName))) ||
+      (cleanId && cleanId === token)
+    );
+  });
 }
 
 export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
@@ -56,7 +83,9 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   const [improvementSuggestions, setImprovementSuggestions] = useState('');
   const [attachments, setAttachments] = useState<ReportAttachment[]>([]);
   const [submissionToken, setSubmissionToken] = useState<string>(() =>
-    typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sub-${Date.now()}-${Math.random()}`
+    typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `sub-${Date.now()}-${Math.random()}`
   );
 
   // UI Flow State
@@ -65,6 +94,16 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [reviewMode, setReviewMode] = useState(false);
   const [confirmedReport, setConfirmedReport] = useState<EvaluationReport | null>(null);
+
+  const allowedDepartments = useMemo(() => {
+    if (user.role === 'admin') return departments;
+    return departments.filter((d) => isDepartmentAllowed(user, d.name, d.id));
+  }, [departments, user]);
+
+  const allowedDrafts = useMemo(() => {
+    if (user.role === 'admin') return drafts;
+    return drafts.filter((d) => isDepartmentAllowed(user, d.departmentName, d.departmentId));
+  }, [drafts, user]);
 
   // Load initial departments, settings, and existing drafts
   useEffect(() => {
@@ -76,16 +115,27 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
           apiRequest<{ settings: SystemSettings }>('/api/settings'),
           apiRequest<{ reports: EvaluationReport[] }>('/api/reports?status=draft'),
         ]);
-        setDepartments(deptRes.departments);
+        const allDepts = Array.isArray(deptRes?.departments) ? deptRes.departments : [];
+        const scopedDepts =
+          user.role === 'admin'
+            ? allDepts
+            : allDepts.filter((d) => isDepartmentAllowed(user, d.name, d.id));
+
+        setDepartments(allDepts);
         setSettings(setRes.settings);
-        setDrafts(draftRes.reports);
+        setDrafts(Array.isArray(draftRes?.reports) ? draftRes.reports : []);
 
         if (editingReportId) {
-          await loadExistingReport(editingReportId);
-        } else if (initialDepartmentId) {
+          await loadExistingReport(editingReportId, scopedDepts);
+        } else if (
+          initialDepartmentId &&
+          scopedDepts.some((d) => d.id === initialDepartmentId)
+        ) {
           setSelectedDeptId(initialDepartmentId);
-        } else if (deptRes.departments.length === 1) {
-          setSelectedDeptId(deptRes.departments[0].id);
+        } else if (scopedDepts.length > 0) {
+          setSelectedDeptId(scopedDepts[0].id);
+        } else {
+          setSelectedDeptId(null);
         }
       } catch (err: any) {
         setError(err.message || 'تعذر تحميل بيانات التقييم');
@@ -94,12 +144,18 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       }
     };
     loadBase();
-  }, [initialDepartmentId, editingReportId]);
+  }, [initialDepartmentId, editingReportId, user]);
 
-  const loadExistingReport = async (reportId: number) => {
+  const loadExistingReport = async (reportId: number, scopedDepts?: Department[]) => {
     try {
       const res = await apiRequest<{ report: EvaluationReport }>(`/api/reports/${reportId}`);
       const r = res.report;
+      const listToCheck = scopedDepts || allowedDepartments;
+      if (user.role !== 'admin' && !listToCheck.some((d) => d.id === r.departmentId)) {
+        setError('لا تملك صلاحية الوصول إلى تقرير هذا القسم.');
+        return;
+      }
+
       setActiveReportId(r.id);
       setSelectedDeptId(r.departmentId);
       setEvaluationDate(r.evaluationDate);
@@ -140,6 +196,12 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   // Load criteria whenever department changes (and not editing an existing snapshot report)
   useEffect(() => {
     if (!selectedDeptId || activeReportId) return;
+    if (user.role !== 'admin' && !allowedDepartments.some((d) => d.id === selectedDeptId)) {
+      setCriteria([]);
+      setError('هذا القسم خارج نطاق صلاحيات حسابك.');
+      return;
+    }
+
     const loadCriteria = async () => {
       try {
         const res = await apiRequest<{ criteria: EvaluationCriterion[] }>(
@@ -159,11 +221,11 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       }
     };
     loadCriteria();
-  }, [selectedDeptId, activeReportId]);
+  }, [selectedDeptId, activeReportId, allowedDepartments, user.role]);
 
   const selectedDept = useMemo(
-    () => departments.find((d) => d.id === selectedDeptId) || null,
-    [departments, selectedDeptId]
+    () => allowedDepartments.find((d) => d.id === selectedDeptId) || null,
+    [allowedDepartments, selectedDeptId]
   );
 
   // Live automatic calculation preview
@@ -230,7 +292,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   };
 
   const validateForSubmit = (): string | null => {
-    if (!selectedDeptId) return 'يرجى اختيار القسم أولاً';
+    if (!selectedDeptId || !selectedDept) return 'يرجى اختيار قسم مسموح ضمن صلاحياتك أولاً';
     if (criteria.length === 0) return 'لا توجد معايير تقييم لهذا القسم';
     for (const c of criteria) {
       const val = scores[c.id];
@@ -315,7 +377,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       if (action === 'draft') {
         setActiveReportId(saved.id);
         const draftRes = await apiRequest<{ reports: EvaluationReport[] }>('/api/reports?status=draft');
-        setDrafts(draftRes.reports);
+        setDrafts(Array.isArray(draftRes?.reports) ? draftRes.reports : []);
         setError(null);
         await loadExistingReport(saved.id);
       } else {
@@ -342,8 +404,11 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     setAttachments([]);
     setReviewMode(false);
     setError(null);
+    setSelectedDeptId(allowedDepartments[0]?.id || null);
     setSubmissionToken(
-      typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sub-${Date.now()}-${Math.random()}`
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `sub-${Date.now()}-${Math.random()}`
     );
     if (onDoneEditing) onDoneEditing();
   };
@@ -388,7 +453,8 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
           <div className="flex justify-between">
             <span className="text-[#6B4B3A]">الأداء العام:</span>
             <span className="font-mono-num font-bold text-[#9E1B2B]">
-              {confirmedReport.overallScore?.toFixed(2)} / 10 ({confirmedReport.overallPercentage?.toFixed(1)}%)
+              {confirmedReport.overallScore?.toFixed(2)} / 10 (
+              {confirmedReport.overallPercentage?.toFixed(1)}%)
             </span>
           </div>
           <div className="flex justify-between items-center pt-1">
@@ -403,7 +469,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             onClick={resetForNew}
             className="flex-1 rounded-xl bg-[#9E1B2B] py-3 text-sm font-semibold text-white hover:bg-[#7F1422] shadow-sm min-h-[44px]"
           >
-            إنشاء تقييم لقسم آخر
+            {user.role === 'admin' ? 'إنشاء تقييم لقسم آخر' : 'إنشاء تقييم جديد لقسمك'}
           </button>
         </div>
       </div>
@@ -419,8 +485,8 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             تقييم الأقسام التشغيلية
           </h1>
           <p className="text-xs sm:text-sm text-[#6B4B3A] mt-0.5">
-            {user.role === 'supervisor'
-              ? `الأقسام المسندة إليك فقط (${departments.length} أقسام)`
+            {user.role !== 'admin'
+              ? `الأقسام المسندة إلى حسابك فقط (${allowedDepartments.length} قسم)`
               : 'اختر القسم لبدء التقييم وفق معاييره المتخصصة التسعة'}
           </p>
         </div>
@@ -438,13 +504,13 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       </div>
 
       {/* Saved Drafts Quick Selector */}
-      {!activeReportId && drafts.length > 0 && (
+      {!activeReportId && allowedDrafts.length > 0 && (
         <div className="bg-[#FDF6E7] border border-[#C88A1E]/40 rounded-xl p-4 space-y-2">
           <div className="text-xs font-bold text-[#4A200D]">
-            مسودات محفوظة ({drafts.length})
+            مسودات محفوظة ({allowedDrafts.length})
           </div>
           <div className="flex flex-wrap gap-2">
-            {drafts.map((d) => (
+            {allowedDrafts.map((d) => (
               <button
                 key={d.id}
                 type="button"
@@ -464,14 +530,17 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
           <h2 className="text-sm font-bold text-[#3B1E10]">1. بيانات القسم والوردية</h2>
           {selectedDept && (
             <span className="text-xs text-[#6B4B3A]">
-              المشرف المسؤول: <strong className="text-[#3B1E10]">{selectedDept.supervisorName || user.fullName}</strong>
+              المشرف المسؤول:{' '}
+              <strong className="text-[#3B1E10]">
+                {selectedDept.supervisorName || user.fullName}
+              </strong>
             </span>
           )}
         </div>
 
-        {departments.length === 0 ? (
+        {allowedDepartments.length === 0 ? (
           <div className="rounded-lg bg-[#FAF7F0] border border-[#E6DCC8] p-4 text-xs text-[#4A200D]">
-            لا توجد أقسام مسندة لحسابك حاليًا. يرجى التواصل مع مدير النظام.
+            لا توجد أقسام مسندة لحسابك حاليًا. يرجى مراجعة مدير النظام.
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -484,7 +553,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
                 className="w-full rounded-xl border border-[#D8CBB3] bg-white px-3 py-2.5 text-sm text-[#2A150B] focus:border-[#9E1B2B] focus:outline-none disabled:bg-[#FAF7F0]"
               >
                 <option value="">-- اختر القسم --</option>
-                {departments.map((d) => (
+                {allowedDepartments.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name}
                   </option>
@@ -493,7 +562,9 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#4A200D] mb-1">تاريخ التقييم</label>
+              <label className="block text-xs font-semibold text-[#4A200D] mb-1">
+                تاريخ التقييم
+              </label>
               <input
                 type="date"
                 value={evaluationDate}
@@ -503,7 +574,9 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#4A200D] mb-1">وقت التقييم</label>
+              <label className="block text-xs font-semibold text-[#4A200D] mb-1">
+                وقت التقييم
+              </label>
               <input
                 type="time"
                 value={evaluationTime}
@@ -551,12 +624,12 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       )}
 
       {/* Evaluation Form or Review Mode */}
-      {selectedDeptId && criteria.length > 0 && !reviewMode && (
+      {selectedDeptId && selectedDept && criteria.length > 0 && !reviewMode && (
         <>
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-[#3B1E10]">
-                2. المعايير التشغيلية لقسم ({selectedDept?.name}) — {criteria.length} معايير
+                2. المعايير التشغيلية لقسم ({selectedDept.name}) — {criteria.length} معايير
               </h2>
               <span className="text-xs text-[#6B4B3A]">الدرجة من 0 إلى 10 لكل معيار</span>
             </div>
@@ -775,7 +848,8 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
                   <div className="text-xs">
                     <span className="text-[#6B4B3A]">الأداء العام: </span>
                     <strong className="font-mono-num text-[#9E1B2B] text-base">
-                      {liveCalculation.overallScore.toFixed(2)} / 10 ({liveCalculation.overallPercentage.toFixed(1)}%)
+                      {liveCalculation.overallScore.toFixed(2)} / 10 (
+                      {liveCalculation.overallPercentage.toFixed(1)}%)
                     </strong>
                   </div>
                   <RatingLabel
@@ -824,7 +898,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       )}
 
       {/* Review Before Submit Screen */}
-      {selectedDeptId && reviewMode && liveCalculation && (
+      {selectedDeptId && selectedDept && reviewMode && liveCalculation && (
         <div className="bg-white rounded-2xl border border-[#E6DCC8] p-6 space-y-5 shadow-xs">
           <div className="border-b border-[#E6DCC8] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
@@ -844,7 +918,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-[#FAF7F0] border border-[#E6DCC8] p-4 rounded-xl">
             <div>
               <span className="text-[#6B4B3A] block">القسم</span>
-              <strong className="text-[#3B1E10]">{selectedDept?.name}</strong>
+              <strong className="text-[#3B1E10]">{selectedDept.name}</strong>
             </div>
             <div>
               <span className="text-[#6B4B3A] block">التاريخ والوردية</span>
@@ -861,14 +935,18 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             <div>
               <span className="text-[#6B4B3A] block">الأداء العام</span>
               <strong className="font-mono-num text-[#9E1B2B]">
-                {liveCalculation.overallScore.toFixed(2)} / 10 ({liveCalculation.overallPercentage.toFixed(1)}%)
+                {liveCalculation.overallScore.toFixed(2)} / 10 (
+                {liveCalculation.overallPercentage.toFixed(1)}%)
               </strong>
             </div>
           </div>
 
           <div className="divide-y divide-[#F2ECE0] border border-[#E6DCC8] rounded-xl overflow-hidden">
             {criteria.map((c, idx) => (
-              <div key={c.id} className="px-4 py-2.5 flex items-center justify-between text-xs bg-white">
+              <div
+                key={c.id}
+                className="px-4 py-2.5 flex items-center justify-between text-xs bg-white"
+              >
                 <span className="text-[#2A150B]">
                   <span className="font-mono-num text-[#8E6A52] ml-2">{idx + 1}.</span>
                   {c.title}
