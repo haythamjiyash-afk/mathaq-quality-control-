@@ -1,3 +1,55 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Bell,
+  ClipboardCheck,
+  FileText,
+  Home,
+  LayoutDashboard,
+  LogOut,
+  MoreHorizontal,
+  Settings,
+  Wrench,
+} from 'lucide-react';
+import type { AuthUser, EvaluationReport, UserRole } from '../shared/types';
+import { AdminSettingsView } from './components/AdminSettingsView';
+import { BrandLogo } from './components/BrandLogo';
+import { CorrectiveActionsView } from './components/CorrectiveActionsView';
+import { DashboardView } from './components/DashboardView';
+import { EvaluateDepartmentView } from './components/EvaluateDepartmentView';
+import { LoginView } from './components/LoginView';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { ReportsAnalyticsView } from './components/ReportsAnalyticsView';
+import { SplashScreen } from './components/SplashScreen';
+import { apiRequest, setAuthToken } from './lib/api';
+
+type NavView = 'home' | 'dashboard' | 'evaluate' | 'reports' | 'actions' | 'admin';
+
+export interface ScopedAuthUser extends AuthUser {
+  assignedSections?: string[];
+  displayName?: string;
+}
+
+const ROLE_AR: Record<UserRole, string> = {
+  admin: 'مدير النظام',
+  production_manager: 'مسؤول الإنتاج',
+  supervisor: 'مشرف قسم',
+};
+
+const SECTION_SCOPE_STORAGE_KEY = 'mathaq_user_section_scopes_v1';
+
+function normalizeArabicToken(value: string): string {
+  return (value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآا]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/\s+/g, ' ');
+}
+
 const DEFAULT_USER_SECTIONS: Record<string, string[]> = {
   // هيثم جياش
   haytham_jayash: [
@@ -85,3 +137,624 @@ const DEFAULT_USER_SECTIONS: Record<string, string[]> = {
     'الحلويات',
   ],
 };
+
+function readStoredScopes(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(SECTION_SCOPE_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function attachUserSectionScope(rawUser: AuthUser): ScopedAuthUser {
+  const userWithSections = rawUser as ScopedAuthUser;
+  if (rawUser.role === 'admin') {
+    return { ...userWithSections, assignedSections: [] };
+  }
+
+  const candidateKeys = [
+    userWithSections.username,
+    userWithSections.fullName,
+    userWithSections.displayName,
+  ]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => normalizeArabicToken(v));
+
+  const storedScopes = readStoredScopes();
+  let storedSections: string[] = [];
+  for (const [k, list] of Object.entries(storedScopes)) {
+    if (candidateKeys.includes(normalizeArabicToken(k)) && Array.isArray(list)) {
+      storedSections = [...storedSections, ...list];
+    }
+  }
+
+  let defaultSections: string[] = [];
+  for (const [k, list] of Object.entries(DEFAULT_USER_SECTIONS)) {
+    if (candidateKeys.includes(normalizeArabicToken(k)) && Array.isArray(list)) {
+      defaultSections = [...defaultSections, ...list];
+    }
+  }
+
+  const fromUserProp: string[] = Array.isArray(userWithSections.assignedSections)
+    ? userWithSections.assignedSections
+    : Array.isArray((userWithSections as any)?.departmentNames)
+    ? (userWithSections as any).departmentNames
+    : [];
+
+  const merged = Array.from(
+    new Set([...fromUserProp, ...storedSections, ...defaultSections])
+  ).filter((s) => typeof s === 'string' && s.trim().length > 0);
+
+  return {
+    ...userWithSections,
+    assignedSections: merged,
+  };
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  ErrorBoundaryState
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error: any): ErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMessage: error?.message || 'حدث خطأ غير متوقع أثناء عرض الصفحة',
+    };
+  }
+
+  componentDidCatch(error: any) {
+    console.error('App render error:', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#FAF3E3] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-[#FFFDF7] rounded-2xl border border-[#E5C992] p-6 text-center space-y-4 shadow-sm">
+            <h2 className="text-lg font-bold text-[#8E1422]">تعذر عرض هذه الشاشة</h2>
+            <p className="text-xs text-[#5E3A24] break-words">{this.state.errorMessage}</p>
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ hasError: false, errorMessage: '' });
+                window.location.reload();
+              }}
+              className="w-full rounded-xl bg-gradient-to-b from-[#A61B2B] to-[#6E0D18] py-2.5 text-sm font-semibold text-white hover:brightness-105 transition"
+            >
+              إعادة تحميل النظام
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
+
+export default function App() {
+  const [initializing, setInitializing] = useState(true);
+  const [bootstrapped, setBootstrapped] = useState(true);
+  const [accounts, setAccounts] = useState<
+    Array<{ username: string; fullName: string; role: UserRole }>
+  >([]);
+  const [user, setUser] = useState<ScopedAuthUser | null>(null);
+
+  const [activeView, setActiveView] = useState<NavView>('home');
+  const [evalDeptId, setEvalDeptId] = useState<number | undefined>(undefined);
+  const [editingReportId, setEditingReportId] = useState<number | null>(null);
+  const [prefillActionReport, setPrefillActionReport] = useState<EvaluationReport | null>(null);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+
+  const checkSession = async () => {
+    setInitializing(true);
+    try {
+      const statusRes = await apiRequest<{
+        bootstrapped: boolean;
+        accounts: Array<{ username: string; fullName: string; role: UserRole }>;
+      }>('/api/auth/status');
+      setBootstrapped(statusRes?.bootstrapped ?? true);
+      setAccounts(Array.isArray(statusRes?.accounts) ? statusRes.accounts : []);
+
+      try {
+        const meRes = await apiRequest<{ user?: AuthUser }>('/api/auth/me');
+        setUser(meRes?.user ? attachUserSectionScope(meRes.user) : null);
+      } catch {
+        setUser(null);
+      }
+    } catch {
+      setUser(null);
+    } finally {
+      setInitializing(false);
+    }
+  };
+
+  useEffect(() => {
+    checkSession();
+  }, []);
+
+  const handleLogout = async () => {
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore network error on logout
+    } finally {
+      setAuthToken(null);
+      setUser(null);
+      setShowMoreMenu(false);
+      setActiveView('home');
+      await checkSession();
+    }
+  };
+
+  const navigateTo = (view: NavView) => {
+    if (view === 'admin' && user?.role !== 'admin') {
+      setShowMoreMenu(false);
+      setActiveView('home');
+      return;
+    }
+    if (view === 'evaluate') {
+      setEvalDeptId(undefined);
+      setEditingReportId(null);
+    }
+    setShowMoreMenu(false);
+    setActiveView(view);
+  };
+
+  const desktopNavItems: Array<{ id: NavView; label: string; icon: React.ReactNode }> = [
+    { id: 'home', label: 'الرئيسية', icon: <Home className="w-5 h-5" /> },
+    { id: 'dashboard', label: 'لوحة التحكم', icon: <LayoutDashboard className="w-5 h-5" /> },
+    { id: 'evaluate', label: 'تقييم الأقسام', icon: <ClipboardCheck className="w-5 h-5" /> },
+    { id: 'reports', label: 'التقارير والتحليلات', icon: <FileText className="w-5 h-5" /> },
+    { id: 'actions', label: 'الإجراءات التصحيحية', icon: <Wrench className="w-5 h-5" /> },
+  ];
+
+  if (user?.role === 'admin') {
+    desktopNavItems.push({
+      id: 'admin',
+      label: 'الإعدادات',
+      icon: <Settings className="w-5 h-5" />,
+    });
+  }
+
+  const scopedSectionsLabel =
+    user && user.role !== 'admin' && user.assignedSections && user.assignedSections.length > 0
+      ? user.assignedSections.join(' · ')
+      : null;
+
+  return (
+    <AppErrorBoundary>
+      <SplashScreen />
+      <OfflineIndicator />
+
+      {initializing ? (
+        <div className="min-h-screen flex items-center justify-center bg-[#FAF3E3] text-sm font-semibold text-[#5E3A24]">
+          جاري تهيئة إنتاج المذاق — فريق الإنتاج...
+        </div>
+      ) : !user ? (
+        <LoginView
+          bootstrapped={bootstrapped}
+          accounts={accounts}
+          onAuthenticated={(u) => {
+            const scopedUser = attachUserSectionScope(u);
+            setUser(scopedUser);
+            setActiveView(scopedUser.role === 'supervisor' ? 'evaluate' : 'home');
+          }}
+        />
+      ) : (
+        <div className="min-h-screen bg-[#FAF3E3] text-[#3A1C0E] flex flex-col lg:flex-row">
+          {/* Desktop Right Sidebar */}
+          <aside className="no-print hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 lg:right-0 bg-[#3A1214] text-[#FAF3E3] border-l border-[#D8A33E]/35 z-30 shadow-xl">
+            <div className="p-5 border-b border-[#D8A33E]/25">
+              <BrandLogo size="md" variant="dark" />
+            </div>
+
+            <nav className="flex-1 p-3 space-y-1.5 overflow-y-auto">
+              {desktopNavItems.map((item) => {
+                const active = activeView === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTo(item.id)}
+                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition whitespace-nowrap ${
+                      active
+                        ? 'bg-gradient-to-r from-[#9E1726] to-[#6E0D18] text-[#F7D070] border border-[#E5B856]/50 shadow-sm'
+                        : 'text-[#FAF3E3]/85 hover:bg-[#541A1D] hover:text-[#F7D070]'
+                    }`}
+                  >
+                    <span className={active ? 'text-[#F7D070]' : 'text-[#D8A33E]'}>{item.icon}</span>
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="p-4 border-t border-[#D8A33E]/25 bg-[#290B0D]/70 space-y-3">
+              <PWAInstallButton darkSurface />
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[#FAF3E3] truncate">{user.fullName}</div>
+                  <div className="text-[11px] text-[#E5B856]">{ROLE_AR[user.role]}</div>
+                  {scopedSectionsLabel && (
+                    <div className="text-[10px] text-[#F3E2C1]/85 truncate mt-0.5">
+                      أقسامك: {scopedSectionsLabel}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  title="تسجيل الخروج"
+                  className="p-2 rounded-lg text-[#E6DCC8]/80 hover:bg-[#9E1726] hover:text-white transition"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </aside>
+
+          {/* Mobile Top Header */}
+          <header className="no-print lg:hidden sticky top-0 z-30 bg-[#FBF6EA]/95 backdrop-blur-md border-b border-[#E5C992]/70 pt-safe shadow-sm">
+            <div className="px-3.5 py-2 flex items-center justify-between gap-2">
+              {user.role === 'admin' ? (
+                <button
+                  type="button"
+                  onClick={() => navigateTo('admin')}
+                  className="flex items-center gap-1.5 rounded-full bg-gradient-to-b from-[#8E1422] to-[#570912] px-3.5 py-1.5 text-xs font-bold text-white border border-[#D8A33E]/60 shadow"
+                >
+                  <Settings className="w-3.5 h-3.5 text-[#F7D070]" />
+                  <span>الإعدادات</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <PWAInstallButton compact />
+                </div>
+              )}
+
+              <div className="flex flex-col items-center leading-tight">
+                <BrandLogo size="sm" variant="light" showSubtitle={false} />
+                <span className="text-[10px] font-semibold text-[#8E1422]">
+                  طعم أصيل .. بجودة عالية
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => navigateTo('home')}
+                className="flex items-center gap-2 rounded-full bg-gradient-to-b from-[#8E1422] to-[#570912] px-3 py-1 text-right text-white border border-[#D8A33E]/60 shadow"
+              >
+                <div className="leading-tight">
+                  <div className="text-[10px] text-[#F7D070]">مرحباً بك</div>
+                  <div className="text-xs font-bold truncate max-w-[82px]">{user.fullName}</div>
+                </div>
+              </button>
+            </div>
+          </header>
+
+          {/* Main Workspace Content */}
+          <main className="flex-1 lg:pr-64 pb-24 lg:pb-10">
+            <div className="no-print hidden lg:flex items-center justify-between px-8 py-3 bg-[#FFFDF7]/95 backdrop-blur-sm border-b border-[#E5C992] sticky top-0 z-20">
+              <BrandLogo size="sm" variant="light" />
+              <div className="flex items-center gap-4 text-xs">
+                <span className="text-[#5E3A24] font-medium">
+                  إنتاج المذاق · المسار الحالي:{' '}
+                  <strong className="text-[#3A1214]">
+                    {desktopNavItems.find((i) => i.id === activeView)?.label}
+                  </strong>
+                </span>
+                <span className="h-4 w-px bg-[#E5C992]" aria-hidden="true" />
+                <span className="font-semibold text-[#3A1214]">
+                  {user.fullName}{' '}
+                  <span className="text-[#8E1422]">
+                    ({ROLE_AR[user.role]}
+                    {scopedSectionsLabel ? ` — ${scopedSectionsLabel}` : ''})
+                  </span>
+                </span>
+              </div>
+            </div>
+
+            <div className={activeView === 'home' ? 'w-full' : 'max-w-7xl mx-auto p-4 sm:p-6 lg:p-8'}>
+              {activeView === 'home' && (
+                <div className="max-w-xl mx-auto px-4 pt-3 pb-6 space-y-4">
+                  <section className="relative overflow-hidden rounded-[26px] bg-gradient-to-br from-[#8F1523] via-[#6C0E19] to-[#46070E] text-white border-2 border-[#E2B24E] shadow-lg p-5">
+                    <div className="relative z-10 flex items-start justify-between gap-3">
+                      <div className="space-y-2 flex-1">
+                        <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                          إنتاج المذاق
+                        </h1>
+                        <p className="text-sm sm:text-base font-bold text-[#F7D070] leading-snug">
+                          بجودة فريق الإنتاج في مطاعم المذاق اليمني
+                        </p>
+                        <p className="text-xs text-[#FAF0DC]/90 leading-relaxed max-w-sm">
+                          منصة متكاملة لفريق الإنتاج في شركة مطاعم المذاق اليمني لمتابعة جودة الأداء اليومي، بالالتزام، النظافة، وسرعة الإنجاز.
+                        </p>
+                        {scopedSectionsLabel && (
+                          <div className="inline-block rounded-lg bg-[#2A060A]/70 border border-[#F7D070]/45 px-2.5 py-1 text-[11px] font-bold text-[#F7D070]">
+                            الأقسام المخصصة لحسابك: {scopedSectionsLabel}
+                          </div>
+                        )}
+                      </div>
+                      <div className="shrink-0 w-14 h-14 rounded-2xl bg-gradient-to-b from-[#F9DC8B] to-[#C68A22] p-0.5 shadow-md">
+                        <div className="w-full h-full rounded-[14px] bg-gradient-to-b from-[#B31B2C] to-[#6E0D18] flex items-center justify-center border border-[#FFF2C6]/60">
+                          <span className="text-xl font-black text-[#F9DC8B]">✓</span>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section className="grid grid-cols-3 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('reports')}
+                      className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
+                    >
+                      <FileText className="w-7 h-7 text-[#8E1422]" />
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-extrabold text-[#3A1214] leading-tight">
+                          التقارير والتحليلات
+                        </div>
+                        <div className="text-[10px] text-[#6E4B35] leading-tight">
+                          تقارير شاملة ورسوم بيانية
+                        </div>
+                      </div>
+                      <span className="w-6 h-6 rounded-full bg-[#6E0D18] text-[#F7D070] text-xs font-bold flex items-center justify-center">
+                        ‹
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('evaluate')}
+                      className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
+                    >
+                      <ClipboardCheck className="w-7 h-7 text-[#8E1422]" />
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-extrabold text-[#3A1214] leading-tight">
+                          تقييم الأقسام
+                        </div>
+                        <div className="text-[10px] text-[#6E4B35] leading-tight">
+                          أدخل التقييم الآن
+                        </div>
+                      </div>
+                      <span className="w-6 h-6 rounded-full bg-[#6E0D18] text-[#F7D070] text-xs font-bold flex items-center justify-center">
+                        ‹
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('dashboard')}
+                      className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
+                    >
+                      <LayoutDashboard className="w-7 h-7 text-[#8E1422]" />
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-extrabold text-[#3A1214] leading-tight">
+                          لوحة التحكم
+                        </div>
+                        <div className="text-[10px] text-[#6E4B35] leading-tight">
+                          نظرة شاملة على الأداء
+                        </div>
+                      </div>
+                      <span className="w-6 h-6 rounded-full bg-[#6E0D18] text-[#F7D070] text-xs font-bold flex items-center justify-center">
+                        ‹
+                      </span>
+                    </button>
+                  </section>
+
+                  <section className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] px-2 py-3.5 shadow-sm grid grid-cols-3 divide-x divide-x-reverse divide-[#E2C285] text-center">
+                    <div className="px-2">
+                      <div className="text-lg font-extrabold text-[#8E1422]">19</div>
+                      <div className="text-[11px] font-semibold text-[#5E3A24]">قسماً تشغيلياً</div>
+                    </div>
+                    <div className="px-2">
+                      <div className="text-lg font-extrabold text-[#8E1422]">171</div>
+                      <div className="text-[11px] font-semibold text-[#5E3A24]">مجموع التقييمات</div>
+                    </div>
+                    <div className="px-2">
+                      <div className="text-lg font-extrabold text-[#8E1422]">100%</div>
+                      <div className="text-[11px] font-semibold text-[#5E3A24]">مستوى الالتزام</div>
+                    </div>
+                  </section>
+
+                  <section className="rounded-2xl bg-gradient-to-r from-[#F9EED6] via-[#FFFDF8] to-[#F9EED6] border border-[#E6C78B] px-4 py-2.5 text-center shadow-sm">
+                    <div className="text-sm font-extrabold text-[#8E1422]">
+                      معاً .. نحو التميز والجودة
+                    </div>
+                    <div className="text-[11px] text-[#6E4B35]">
+                      لأن جودة العمل سر نجاحنا
+                    </div>
+                  </section>
+
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('evaluate')}
+                    className="w-full rounded-full bg-gradient-to-b from-[#A31929] via-[#7E101D] to-[#560811] text-white border-2 border-[#E5B856] py-3 px-6 shadow-md hover:brightness-105 active:scale-[0.99] transition flex items-center justify-center gap-3"
+                  >
+                    <span className="w-7 h-7 rounded-full bg-white text-[#7E101D] font-black text-sm flex items-center justify-center">
+                      ‹
+                    </span>
+                    <span className="text-right leading-tight">
+                      <span className="block text-base font-extrabold">إبدأ التقييم الآن</span>
+                      <span className="block text-[11px] text-[#F7D070]">بخطوات بسيطة وسريعة</span>
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {activeView === 'dashboard' && (
+                <DashboardView
+                  user={user}
+                  onStartEvaluation={(deptId) => {
+                    setEvalDeptId(deptId);
+                    setEditingReportId(null);
+                    setActiveView('evaluate');
+                  }}
+                  onOpenCorrectiveActions={() => setActiveView('actions')}
+                  onOpenReports={() => setActiveView('reports')}
+                />
+              )}
+
+              {activeView === 'evaluate' && (
+                <EvaluateDepartmentView
+                  user={user}
+                  initialDepartmentId={evalDeptId}
+                  editingReportId={editingReportId}
+                  onDoneEditing={() => {
+                    setEditingReportId(null);
+                    setEvalDeptId(undefined);
+                  }}
+                  onReportSubmitted={() => {
+                    setEditingReportId(null);
+                  }}
+                />
+              )}
+
+              {activeView === 'reports' && (
+                <ReportsAnalyticsView
+                  user={user}
+                  onEditReport={(reportId) => {
+                    setEditingReportId(reportId);
+                    setActiveView('evaluate');
+                  }}
+                  onCreateCorrectiveActionFromReport={(report) => {
+                    setPrefillActionReport(report);
+                    setActiveView('actions');
+                  }}
+                />
+              )}
+
+              {activeView === 'actions' && (
+                <CorrectiveActionsView
+                  user={user}
+                  prefillFromReport={prefillActionReport}
+                  onClearPrefill={() => setPrefillActionReport(null)}
+                />
+              )}
+
+              {activeView === 'admin' && user.role === 'admin' && <AdminSettingsView />}
+            </div>
+          </main>
+
+          {/* Extra Options Drawer for Mobile "المزيد" Tab */}
+          {showMoreMenu && (
+            <div className="no-print lg:hidden fixed inset-x-0 bottom-16 z-40 px-4 pb-2">
+              <div className="bg-[#FFFDF7] border border-[#E5C992] rounded-2xl shadow-xl p-3 space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => navigateTo('dashboard')}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold text-[#3A1214] hover:bg-[#FAF3E3]"
+                >
+                  <span>لوحة التحكم</span>
+                  <LayoutDashboard className="w-4 h-4 text-[#8E1422]" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('actions')}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold text-[#3A1214] hover:bg-[#FAF3E3]"
+                >
+                  <span>الإجراءات التصحيحية</span>
+                  <Wrench className="w-4 h-4 text-[#8E1422]" />
+                </button>
+                {user.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('admin')}
+                    className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold text-[#3A1214] hover:bg-[#FAF3E3]"
+                  >
+                    <span>إدارة النظام</span>
+                    <Settings className="w-4 h-4 text-[#8E1422]" />
+                  </button>
+                )}
+                <div className="px-2 py-1">
+                  <PWAInstallButton />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold text-[#9E1726] hover:bg-[#FDF2F3]"
+                >
+                  <span>تسجيل الخروج</span>
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Mobile Bottom Navigation Bar */}
+          <nav
+            className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-gradient-to-b from-[#6A0C16] to-[#3A050B] text-[#FAF3E3] border-t border-[#D8A33E]/45 pb-safe shadow-2xl"
+            aria-label="التنقل الرئيسي"
+          >
+            <div className="grid grid-cols-4 h-16 items-center">
+              <button
+                type="button"
+                onClick={() => navigateTo('home')}
+                className={`relative flex flex-col items-center justify-center gap-1 h-full px-1 transition ${
+                  activeView === 'home' ? 'text-[#F7D070] font-bold' : 'text-[#FAF3E3]/80'
+                }`}
+              >
+                <Home className="w-5 h-5" />
+                <span className="text-[11px] leading-tight">الرئيسية</span>
+                {activeView === 'home' && (
+                  <span className="w-12 h-0.5 rounded-full bg-[#F7D070]" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateTo('actions')}
+                className={`relative flex flex-col items-center justify-center gap-1 h-full px-1 transition ${
+                  activeView === 'actions' ? 'text-[#F7D070] font-bold' : 'text-[#FAF3E3]/80'
+                }`}
+              >
+                <span className="relative">
+                  <Bell className="w-5 h-5" />
+                  <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#E11D48] text-white text-[10px] font-bold flex items-center justify-center">
+                    3
+                  </span>
+                </span>
+                <span className="text-[11px] leading-tight">الإشعارات</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateTo('reports')}
+                className={`relative flex flex-col items-center justify-center gap-1 h-full px-1 transition ${
+                  activeView === 'reports' ? 'text-[#F7D070] font-bold' : 'text-[#FAF3E3]/80'
+                }`}
+              >
+                <FileText className="w-5 h-5" />
+                <span className="text-[11px] leading-tight">تقارير سابقة</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowMoreMenu((prev) => !prev)}
+                className={`relative flex flex-col items-center justify-center gap-1 h-full px-1 transition ${
+                  showMoreMenu || activeView === 'dashboard' || activeView === 'admin'
+                    ? 'text-[#F7D070] font-bold'
+                    : 'text-[#FAF3E3]/80'
+                }`}
+              >
+                <MoreHorizontal className="w-5 h-5" />
+                <span className="text-[11px] leading-tight">المزيد</span>
+              </button>
+            </div>
+          </nav>
+        </div>
+      )}
+    </AppErrorBoundary>
+  );
+}
