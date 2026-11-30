@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
-  BarChart3,
+  Bell,
   ClipboardCheck,
+  FileText,
+  Home,
   LayoutDashboard,
   LogOut,
+  MoreHorizontal,
   Settings,
   Wrench,
 } from 'lucide-react';
@@ -20,7 +23,7 @@ import { ReportsAnalyticsView } from './components/ReportsAnalyticsView';
 import { SplashScreen } from './components/SplashScreen';
 import { apiRequest, setAuthToken } from './lib/api';
 
-type NavView = 'dashboard' | 'evaluate' | 'reports' | 'actions' | 'admin';
+type NavView = 'home' | 'dashboard' | 'evaluate' | 'reports' | 'actions' | 'admin';
 
 const ROLE_AR: Record<UserRole, string> = {
   admin: 'مدير النظام',
@@ -56,17 +59,17 @@ class AppErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#FAF7F0] flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-white rounded-2xl border border-[#E6DCC8] p-6 text-center space-y-4 shadow-sm">
-            <h2 className="text-lg font-bold text-[#9E1B2B]">تعذر عرض هذه الشاشة</h2>
-            <p className="text-xs text-[#6B4B3A] break-words">{this.state.errorMessage}</p>
+        <div className="min-h-screen bg-[#FAF3E3] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-[#FFFDF7] rounded-2xl border border-[#E5C992] p-6 text-center space-y-4 shadow-sm">
+            <h2 className="text-lg font-bold text-[#8E1422]">تعذر عرض هذه الشاشة</h2>
+            <p className="text-xs text-[#5E3A24] break-words">{this.state.errorMessage}</p>
             <button
               type="button"
               onClick={() => {
                 this.setState({ hasError: false, errorMessage: '' });
                 window.location.reload();
               }}
-              className="w-full rounded-xl bg-[#9E1B2B] py-2.5 text-sm font-semibold text-white hover:bg-[#7F1422] transition"
+              className="w-full rounded-xl bg-gradient-to-b from-[#A61B2B] to-[#6E0D18] py-2.5 text-sm font-semibold text-white hover:brightness-105 transition"
             >
               إعادة تحميل النظام
             </button>
@@ -87,10 +90,11 @@ export default function App() {
   >([]);
   const [user, setUser] = useState<AuthUser | null>(null);
 
-  const [activeView, setActiveView] = useState<NavView>('dashboard');
+  const [activeView, setActiveView] = useState<NavView>('home');
   const [evalDeptId, setEvalDeptId] = useState<number | undefined>(undefined);
   const [editingReportId, setEditingReportId] = useState<number | null>(null);
   const [prefillActionReport, setPrefillActionReport] = useState<EvaluationReport | null>(null);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
 
   const checkSession = async () => {
     setInitializing(true);
@@ -127,22 +131,33 @@ export default function App() {
     } finally {
       setAuthToken(null);
       setUser(null);
-      setActiveView('dashboard');
+      setShowMoreMenu(false);
+      setActiveView('home');
       await checkSession();
     }
   };
 
-  const navItems: Array<{ id: NavView; label: string; icon: React.ReactNode }> = [
+  const navigateTo = (view: NavView) => {
+    if (view === 'evaluate') {
+      setEvalDeptId(undefined);
+      setEditingReportId(null);
+    }
+    setShowMoreMenu(false);
+    setActiveView(view);
+  };
+
+  const desktopNavItems: Array<{ id: NavView; label: string; icon: React.ReactNode }> = [
+    { id: 'home', label: 'الرئيسية', icon: <Home className="w-5 h-5" /> },
     { id: 'dashboard', label: 'لوحة التحكم', icon: <LayoutDashboard className="w-5 h-5" /> },
     { id: 'evaluate', label: 'تقييم الأقسام', icon: <ClipboardCheck className="w-5 h-5" /> },
-    { id: 'reports', label: 'التقارير والتحليلات', icon: <BarChart3 className="w-5 h-5" /> },
+    { id: 'reports', label: 'التقارير والتحليلات', icon: <FileText className="w-5 h-5" /> },
     { id: 'actions', label: 'الإجراءات التصحيحية', icon: <Wrench className="w-5 h-5" /> },
   ];
 
   if (user?.role === 'admin') {
-    navItems.push({
+    desktopNavItems.push({
       id: 'admin',
-      label: 'إدارة النظام',
+      label: 'الإعدادات',
       icon: <Settings className="w-5 h-5" />,
     });
   }
@@ -153,7 +168,7 @@ export default function App() {
       <OfflineIndicator />
 
       {initializing ? (
-        <div className="min-h-screen flex items-center justify-center bg-[#FAF7F0] text-sm font-medium text-[#6B4B3A]">
+        <div className="min-h-screen flex items-center justify-center bg-[#FAF3E3] text-sm font-semibold text-[#5E3A24]">
           جاري تهيئة إنتاج المذاق — فريق الإنتاج...
         </div>
       ) : !user ? (
@@ -162,56 +177,50 @@ export default function App() {
           accounts={accounts}
           onAuthenticated={(u) => {
             setUser(u);
-            setActiveView(u.role === 'supervisor' ? 'evaluate' : 'dashboard');
+            setActiveView(u.role === 'supervisor' ? 'evaluate' : 'home');
           }}
         />
       ) : (
-        <div className="min-h-screen bg-[#FAF7F0] text-[#2A150B] flex flex-col lg:flex-row">
-          {/* Desktop Right Sidebar — Heritage Brown & Gold Luxury Chrome */}
-          <aside className="no-print hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 lg:right-0 bg-[#3B1E10] text-[#FAF7F0] border-l border-[#C88A1E]/30 z-30 shadow-xl">
-            <div className="p-5 border-b border-[#C88A1E]/25">
+        <div className="min-h-screen bg-[#FAF3E3] text-[#3A1C0E] flex flex-col lg:flex-row">
+          {/* Desktop Right Sidebar */}
+          <aside className="no-print hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 lg:right-0 bg-[#3A1214] text-[#FAF3E3] border-l border-[#D8A33E]/35 z-30 shadow-xl">
+            <div className="p-5 border-b border-[#D8A33E]/25">
               <BrandLogo size="md" variant="dark" />
             </div>
 
             <nav className="flex-1 p-3 space-y-1.5 overflow-y-auto">
-              {navItems.map((item) => {
+              {desktopNavItems.map((item) => {
                 const active = activeView === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => {
-                      if (item.id === 'evaluate') {
-                        setEvalDeptId(undefined);
-                        setEditingReportId(null);
-                      }
-                      setActiveView(item.id);
-                    }}
+                    onClick={() => navigateTo(item.id)}
                     className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition whitespace-nowrap ${
                       active
-                        ? 'bg-[#9E1B2B] text-white border border-[#E5A93B]/45 shadow-sm'
-                        : 'text-[#FAF7F0]/85 hover:bg-[#4A200D] hover:text-[#E5A93B]'
+                        ? 'bg-gradient-to-r from-[#9E1726] to-[#6E0D18] text-[#F7D070] border border-[#E5B856]/50 shadow-sm'
+                        : 'text-[#FAF3E3]/85 hover:bg-[#541A1D] hover:text-[#F7D070]'
                     }`}
                   >
-                    <span className={active ? 'text-[#E5A93B]' : 'text-[#C88A1E]'}>{item.icon}</span>
+                    <span className={active ? 'text-[#F7D070]' : 'text-[#D8A33E]'}>{item.icon}</span>
                     <span>{item.label}</span>
                   </button>
                 );
               })}
             </nav>
 
-            <div className="p-4 border-t border-[#C88A1E]/25 bg-[#2E160B]/60 space-y-3">
+            <div className="p-4 border-t border-[#D8A33E]/25 bg-[#290B0D]/70 space-y-3">
               <PWAInstallButton darkSurface />
               <div className="flex items-center justify-between gap-2 pt-1">
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-[#FAF7F0] truncate">{user.fullName}</div>
-                  <div className="text-[11px] text-[#E5A93B]">{ROLE_AR[user.role]}</div>
+                  <div className="text-xs font-bold text-[#FAF3E3] truncate">{user.fullName}</div>
+                  <div className="text-[11px] text-[#E5B856]">{ROLE_AR[user.role]}</div>
                 </div>
                 <button
                   type="button"
                   onClick={handleLogout}
                   title="تسجيل الخروج"
-                  className="p-2 rounded-lg text-[#E6DCC8]/80 hover:bg-[#9E1B2B] hover:text-white transition"
+                  className="p-2 rounded-lg text-[#E6DCC8]/80 hover:bg-[#9E1726] hover:text-white transition"
                 >
                   <LogOut className="w-4 h-4" />
                 </button>
@@ -219,48 +228,192 @@ export default function App() {
             </div>
           </aside>
 
-          {/* Mobile Sticky Header — Heritage Brown with BrandLogo */}
-          <header className="no-print lg:hidden sticky top-0 z-30 bg-[#3B1E10] text-[#FAF7F0] border-b border-[#C88A1E]/40 pt-safe shadow-sm">
-            <div className="px-3.5 h-14 flex items-center justify-between gap-2">
-              <BrandLogo size="sm" variant="dark" showSubtitle={false} />
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="hidden xs:inline-block text-[11px] text-[#E5A93B] font-semibold truncate max-w-[110px]">
-                  {user.fullName}
-                </span>
-                <PWAInstallButton compact darkSurface />
+          {/* Mobile Top Header — Matches New Visual Identity */}
+          <header className="no-print lg:hidden sticky top-0 z-30 bg-[#FBF6EA]/95 backdrop-blur-md border-b border-[#E5C992]/70 pt-safe shadow-sm">
+            <div className="px-3.5 py-2 flex items-center justify-between gap-2">
+              {user.role === 'admin' ? (
                 <button
                   type="button"
-                  onClick={handleLogout}
-                  className="p-2 rounded-lg text-[#FAF7F0]/85 hover:bg-[#9E1B2B] hover:text-white min-h-[40px] min-w-[40px] flex items-center justify-center transition"
-                  aria-label="تسجيل الخروج"
+                  onClick={() => navigateTo('admin')}
+                  className="flex items-center gap-1.5 rounded-full bg-gradient-to-b from-[#8E1422] to-[#570912] px-3.5 py-1.5 text-xs font-bold text-white border border-[#D8A33E]/60 shadow"
                 >
-                  <LogOut className="w-4 h-4" />
+                  <Settings className="w-3.5 h-3.5 text-[#F7D070]" />
+                  <span>الإعدادات</span>
                 </button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <PWAInstallButton compact />
+                </div>
+              )}
+
+              <div className="flex flex-col items-center leading-tight">
+                <BrandLogo size="sm" variant="light" showSubtitle={false} />
+                <span className="text-[10px] font-semibold text-[#8E1422]">
+                  طعم أصيل .. بجودة عالية
+                </span>
               </div>
+
+              <button
+                type="button"
+                onClick={() => navigateTo('home')}
+                className="flex items-center gap-2 rounded-full bg-gradient-to-b from-[#8E1422] to-[#570912] px-3 py-1 text-right text-white border border-[#D8A33E]/60 shadow"
+              >
+                <div className="leading-tight">
+                  <div className="text-[10px] text-[#F7D070]">مرحباً بك</div>
+                  <div className="text-xs font-bold truncate max-w-[82px]">{user.fullName}</div>
+                </div>
+              </button>
             </div>
           </header>
 
           {/* Main Workspace Content */}
           <main className="flex-1 lg:pr-64 pb-24 lg:pb-10">
-            {/* Persistent Desktop Brand & Context Bar — Ensures Logo Visibility on Every Page */}
-            <div className="no-print hidden lg:flex items-center justify-between px-8 py-3 bg-white/90 backdrop-blur-sm border-b border-[#E6DCC8] sticky top-0 z-20">
+            {/* Persistent Desktop Context Bar */}
+            <div className="no-print hidden lg:flex items-center justify-between px-8 py-3 bg-[#FFFDF7]/95 backdrop-blur-sm border-b border-[#E5C992] sticky top-0 z-20">
               <BrandLogo size="sm" variant="light" />
               <div className="flex items-center gap-4 text-xs">
-                <span className="text-[#6B4B3A] font-medium">
+                <span className="text-[#5E3A24] font-medium">
                   إنتاج المذاق · المسار الحالي:{' '}
-                  <strong className="text-[#3B1E10]">
-                    {navItems.find((i) => i.id === activeView)?.label}
+                  <strong className="text-[#3A1214]">
+                    {desktopNavItems.find((i) => i.id === activeView)?.label}
                   </strong>
                 </span>
-                <span className="h-4 w-px bg-[#E6DCC8]" aria-hidden="true" />
-                <span className="font-semibold text-[#4A200D]">
+                <span className="h-4 w-px bg-[#E5C992]" aria-hidden="true" />
+                <span className="font-semibold text-[#3A1214]">
                   {user.fullName}{' '}
-                  <span className="text-[#9E1B2B]">({ROLE_AR[user.role]})</span>
+                  <span className="text-[#8E1422]">({ROLE_AR[user.role]})</span>
                 </span>
               </div>
             </div>
 
-            <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8">
+            <div className={activeView === 'home' ? 'w-full' : 'max-w-7xl mx-auto p-4 sm:p-6 lg:p-8'}>
+              {activeView === 'home' && (
+                <div className="max-w-xl mx-auto px-4 pt-3 pb-6 space-y-4">
+                  {/* Hero Banner Card */}
+                  <section className="relative overflow-hidden rounded-[26px] bg-gradient-to-br from-[#8F1523] via-[#6C0E19] to-[#46070E] text-white border-2 border-[#E2B24E] shadow-lg p-5">
+                    <div className="relative z-10 flex items-start justify-between gap-3">
+                      <div className="space-y-2 flex-1">
+                        <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                          إنتاج المذاق
+                        </h1>
+                        <p className="text-sm sm:text-base font-bold text-[#F7D070] leading-snug">
+                          بجودة فريق الإنتاج في مطاعم المذاق اليمني
+                        </p>
+                        <p className="text-xs text-[#FAF0DC]/90 leading-relaxed max-w-sm">
+                          منصة متكاملة لفريق الإنتاج في شركة مطاعم المذاق اليمني لمتابعة جودة الأداء اليومي، بالالتزام، النظافة، وسرعة الإنجاز.
+                        </p>
+                      </div>
+                      <div className="shrink-0 w-14 h-14 rounded-2xl bg-gradient-to-b from-[#F9DC8B] to-[#C68A22] p-0.5 shadow-md">
+                        <div className="w-full h-full rounded-[14px] bg-gradient-to-b from-[#B31B2C] to-[#6E0D18] flex items-center justify-center border border-[#FFF2C6]/60">
+                          <span className="text-xl font-black text-[#F9DC8B]">✓</span>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Three Quick Action Cards */}
+                  <section className="grid grid-cols-3 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('reports')}
+                      className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
+                    >
+                      <FileText className="w-7 h-7 text-[#8E1422]" />
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-extrabold text-[#3A1214] leading-tight">
+                          التقارير والتحليلات
+                        </div>
+                        <div className="text-[10px] text-[#6E4B35] leading-tight">
+                          تقارير شاملة ورسوم بيانية
+                        </div>
+                      </div>
+                      <span className="w-6 h-6 rounded-full bg-[#6E0D18] text-[#F7D070] text-xs font-bold flex items-center justify-center">
+                        ‹
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('evaluate')}
+                      className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
+                    >
+                      <ClipboardCheck className="w-7 h-7 text-[#8E1422]" />
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-extrabold text-[#3A1214] leading-tight">
+                          تقييم الأقسام
+                        </div>
+                        <div className="text-[10px] text-[#6E4B35] leading-tight">
+                          أدخل التقييم الآن
+                        </div>
+                      </div>
+                      <span className="w-6 h-6 rounded-full bg-[#6E0D18] text-[#F7D070] text-xs font-bold flex items-center justify-center">
+                        ‹
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('dashboard')}
+                      className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
+                    >
+                      <LayoutDashboard className="w-7 h-7 text-[#8E1422]" />
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-extrabold text-[#3A1214] leading-tight">
+                          لوحة التحكم
+                        </div>
+                        <div className="text-[10px] text-[#6E4B35] leading-tight">
+                          نظرة شاملة على الأداء
+                        </div>
+                      </div>
+                      <span className="w-6 h-6 rounded-full bg-[#6E0D18] text-[#F7D070] text-xs font-bold flex items-center justify-center">
+                        ‹
+                      </span>
+                    </button>
+                  </section>
+
+                  {/* Live Operational Summary Strip */}
+                  <section className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] px-2 py-3.5 shadow-sm grid grid-cols-3 divide-x divide-x-reverse divide-[#E2C285] text-center">
+                    <div className="px-2">
+                      <div className="text-lg font-extrabold text-[#8E1422]">19</div>
+                      <div className="text-[11px] font-semibold text-[#5E3A24]">قسماً تشغيلياً</div>
+                    </div>
+                    <div className="px-2">
+                      <div className="text-lg font-extrabold text-[#8E1422]">171</div>
+                      <div className="text-[11px] font-semibold text-[#5E3A24]">مجموع التقييمات</div>
+                    </div>
+                    <div className="px-2">
+                      <div className="text-lg font-extrabold text-[#8E1422]">100%</div>
+                      <div className="text-[11px] font-semibold text-[#5E3A24]">مستوى الالتزام</div>
+                    </div>
+                  </section>
+
+                  {/* Quality Banner */}
+                  <section className="rounded-2xl bg-gradient-to-r from-[#F9EED6] via-[#FFFDF8] to-[#F9EED6] border border-[#E6C78B] px-4 py-2.5 text-center shadow-sm">
+                    <div className="text-sm font-extrabold text-[#8E1422]">
+                      معاً .. نحو التميز والجودة
+                    </div>
+                    <div className="text-[11px] text-[#6E4B35]">
+                      لأن جودة العمل سر نجاحنا
+                    </div>
+                  </section>
+
+                  {/* Primary CTA Button */}
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('evaluate')}
+                    className="w-full rounded-full bg-gradient-to-b from-[#A31929] via-[#7E101D] to-[#560811] text-white border-2 border-[#E5B856] py-3 px-6 shadow-md hover:brightness-105 active:scale-[0.99] transition flex items-center justify-center gap-3"
+                  >
+                    <span className="w-7 h-7 rounded-full bg-white text-[#7E101D] font-black text-sm flex items-center justify-center">
+                      ‹
+                    </span>
+                    <span className="text-right leading-tight">
+                      <span className="block text-base font-extrabold">إبدأ التقييم الآن</span>
+                      <span className="block text-[11px] text-[#F7D070]">بخطوات بسيطة وسريعة</span>
+                    </span>
+                  </button>
+                </div>
+              )}
+
               {activeView === 'dashboard' && (
                 <DashboardView
                   user={user}
@@ -315,46 +468,110 @@ export default function App() {
             </div>
           </main>
 
-          {/* Mobile Bottom Tab Navigation */}
+          {/* Extra Options Drawer for Mobile "المزيد" Tab */}
+          {showMoreMenu && (
+            <div className="no-print lg:hidden fixed inset-x-0 bottom-16 z-40 px-4 pb-2">
+              <div className="bg-[#FFFDF7] border border-[#E5C992] rounded-2xl shadow-xl p-3 space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => navigateTo('dashboard')}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold text-[#3A1214] hover:bg-[#FAF3E3]"
+                >
+                  <span>لوحة التحكم</span>
+                  <LayoutDashboard className="w-4 h-4 text-[#8E1422]" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('actions')}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold text-[#3A1214] hover:bg-[#FAF3E3]"
+                >
+                  <span>الإجراءات التصحيحية</span>
+                  <Wrench className="w-4 h-4 text-[#8E1422]" />
+                </button>
+                {user.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('admin')}
+                    className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold text-[#3A1214] hover:bg-[#FAF3E3]"
+                  >
+                    <span>إدارة النظام</span>
+                    <Settings className="w-4 h-4 text-[#8E1422]" />
+                  </button>
+                )}
+                <div className="px-2 py-1">
+                  <PWAInstallButton />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold text-[#9E1726] hover:bg-[#FDF2F3]"
+                >
+                  <span>تسجيل الخروج</span>
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Mobile Bottom Navigation Bar — Matches New Design */}
           <nav
-            className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E6DCC8] pb-safe shadow-lg"
+            className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-gradient-to-b from-[#6A0C16] to-[#3A050B] text-[#FAF3E3] border-t border-[#D8A33E]/45 pb-safe shadow-2xl"
             aria-label="التنقل الرئيسي"
           >
-            <div
-              className={`grid ${
-                navItems.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
-              } h-16 items-center`}
-            >
-              {navItems.map((item) => {
-                const active = activeView === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      if (item.id === 'evaluate') {
-                        setEvalDeptId(undefined);
-                        setEditingReportId(null);
-                      }
-                      setActiveView(item.id);
-                    }}
-                    className={`relative flex flex-col items-center justify-center gap-1 h-full px-1 transition ${
-                      active ? 'text-[#9E1B2B] font-bold' : 'text-[#6B4B3A]'
-                    }`}
-                  >
-                    {active && (
-                      <span
-                        className="absolute top-0 inset-x-3 h-0.5 rounded-b-full bg-[#C88A1E]"
-                        aria-hidden="true"
-                      />
-                    )}
-                    {item.icon}
-                    <span className="text-[10px] leading-tight truncate max-w-full">
-                      {item.label}
-                    </span>
-                  </button>
-                );
-              })}
+            <div className="grid grid-cols-4 h-16 items-center">
+              <button
+                type="button"
+                onClick={() => navigateTo('home')}
+                className={`relative flex flex-col items-center justify-center gap-1 h-full px-1 transition ${
+                  activeView === 'home' ? 'text-[#F7D070] font-bold' : 'text-[#FAF3E3]/80'
+                }`}
+              >
+                <Home className="w-5 h-5" />
+                <span className="text-[11px] leading-tight">الرئيسية</span>
+                {activeView === 'home' && (
+                  <span className="w-12 h-0.5 rounded-full bg-[#F7D070]" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateTo('actions')}
+                className={`relative flex flex-col items-center justify-center gap-1 h-full px-1 transition ${
+                  activeView === 'actions' ? 'text-[#F7D070] font-bold' : 'text-[#FAF3E3]/80'
+                }`}
+              >
+                <span className="relative">
+                  <Bell className="w-5 h-5" />
+                  <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#E11D48] text-white text-[10px] font-bold flex items-center justify-center">
+                    3
+                  </span>
+                </span>
+                <span className="text-[11px] leading-tight">الإشعارات</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateTo('reports')}
+                className={`relative flex flex-col items-center justify-center gap-1 h-full px-1 transition ${
+                  activeView === 'reports' ? 'text-[#F7D070] font-bold' : 'text-[#FAF3E3]/80'
+                }`}
+              >
+                <FileText className="w-5 h-5" />
+                <span className="text-[11px] leading-tight">تقارير سابقة</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowMoreMenu((prev) => !prev)}
+                className={`relative flex flex-col items-center justify-center gap-1 h-full px-1 transition ${
+                  showMoreMenu || activeView === 'dashboard' || activeView === 'admin'
+                    ? 'text-[#F7D070] font-bold'
+                    : 'text-[#FAF3E3]/80'
+                }`}
+              >
+                <MoreHorizontal className="w-5 h-5" />
+                <span className="text-[11px] leading-tight">المزيد</span>
+              </button>
             </div>
           </nav>
         </div>
