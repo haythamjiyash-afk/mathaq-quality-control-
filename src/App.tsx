@@ -26,8 +26,9 @@ import { apiRequest, setAuthToken } from './lib/api';
 type NavView = 'home' | 'dashboard' | 'evaluate' | 'reports' | 'actions' | 'admin';
 
 export interface ScopedAuthUser extends AuthUser {
-  /** قائمة الأقسام المسموحة للمسؤول أو المشرف؛ فارغة أو غير محددة تعني جميع الأقسام فقط إذا كان admin */
+  /** قائمة الأقسام المسموحة للمسؤول أو المشرف؛ فارغة لـ admin تعني جميع الأقسام */
   assignedSections?: string[];
+  displayName?: string;
 }
 
 const ROLE_AR: Record<UserRole, string> = {
@@ -38,19 +39,83 @@ const ROLE_AR: Record<UserRole, string> = {
 
 const SECTION_SCOPE_STORAGE_KEY = 'mathaq_user_section_scopes_v1';
 
+function normalizeArabicToken(value: string): string {
+  return (value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآا]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/\s+/g, ' ');
+}
+
 /**
- * ربط افتراضي مرن حسب اسم المستخدم أو الدور في حال عدم وجود إسناد مخصص مخزن:
+ * ربط الأقسام المسموحة لكل مسؤول/مشرف حسب اسم المستخدم أو الاسم الكامل:
  * - مدير النظام (admin): يرى جميع الأقسام ([] = بلا قيود)
- * - المسؤولون/المشرفون: يمكن ربط كل حساب بقسمه عبر لوحة/ملف الربط أو localStorage
+ * - المسؤولون/المشرفون: يرون فقط الأقسام المسندة إليهم
  */
 const DEFAULT_USER_SECTIONS: Record<string, string[]> = {
-  admin: [],
-  madghout: ['قسم المضغوط'],
-  grill: ['قسم الشوايه'],
-  rice: ['قسم تجميع الأرز'],
-  takeaway: ['قسم السفري'],
-  central_kitchen: ['المطبخ المركزي'],
-  charcoal: ['قسم الفحم والمضبي'],
+  // هيثم جياش
+  'هيثم جياش': [
+    'قسم الشوايه والمضغوط',
+    'قسم الفحم والمضبي',
+    'قسم البرستد والبيتزاء',
+    'قسم تجميع الأرز',
+  ],
+  'haytham.jayash': [
+    'قسم الشوايه والمضغوط',
+    'قسم الفحم والمضبي',
+    'قسم البرستد والبيتزاء',
+    'قسم تجميع الأرز',
+  ],
+
+  // أكرم الجرادي
+  'أكرم الجرادي': [
+    'قسم السفري',
+    'قسم المحروقات',
+    'قسم العصائر والمشروبات الساخنه',
+  ],
+  'akram.aljaradi': [
+    'قسم السفري',
+    'قسم المحروقات',
+    'قسم العصائر والمشروبات الساخنه',
+  ],
+
+  // هيثم عيسى
+  'هيثم عيسى': [
+    'قسم المطبخ المركزي',
+    'قسم اللحوم',
+    'قسم فرن الخبز',
+    'قسم تغذية الموضفين',
+    'قسم تقطيع الدجاج',
+    'قسم تقطيع الخضار',
+    'قسم تجهيز الادامات',
+  ],
+  'haytham.essa': [
+    'قسم المطبخ المركزي',
+    'قسم اللحوم',
+    'قسم فرن الخبز',
+    'قسم تغذية الموضفين',
+    'قسم تقطيع الدجاج',
+    'قسم تقطيع الخضار',
+    'قسم تجهيز الادامات',
+  ],
+
+  // حسام المحيا
+  'حسام المحيا': [
+    'تجميع محلي حار',
+    'تجميع محلي بارد',
+    'تجميع عوائل',
+    'الحلويات',
+  ],
+  'hussam.almahya': [
+    'تجميع محلي حار',
+    'تجميع محلي بارد',
+    'تجميع عوائل',
+    'الحلويات',
+  ],
 };
 
 function readStoredScopes(): Record<string, string[]> {
@@ -68,16 +133,42 @@ export function attachUserSectionScope(rawUser: AuthUser): ScopedAuthUser {
     return { ...userWithSections, assignedSections: [] };
   }
 
+  const candidateKeys = [
+    userWithSections.username,
+    userWithSections.fullName,
+    userWithSections.displayName,
+  ]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => normalizeArabicToken(v));
+
   const storedScopes = readStoredScopes();
-  const key = (rawUser.username || '').trim().toLowerCase();
-  const explicit =
-    Array.isArray(userWithSections.assignedSections) && userWithSections.assignedSections.length > 0
-      ? userWithSections.assignedSections
-      : storedScopes[key] || DEFAULT_USER_SECTIONS[key] || [];
+  let storedSections: string[] = [];
+  for (const [k, list] of Object.entries(storedScopes)) {
+    if (candidateKeys.includes(normalizeArabicToken(k)) && Array.isArray(list)) {
+      storedSections = [...storedSections, ...list];
+    }
+  }
+
+  let defaultSections: string[] = [];
+  for (const [k, list] of Object.entries(DEFAULT_USER_SECTIONS)) {
+    if (candidateKeys.includes(normalizeArabicToken(k)) && Array.isArray(list)) {
+      defaultSections = [...defaultSections, ...list];
+    }
+  }
+
+  const fromUserProp: string[] = Array.isArray(userWithSections.assignedSections)
+    ? userWithSections.assignedSections
+    : Array.isArray((userWithSections as any)?.departmentNames)
+    ? (userWithSections as any).departmentNames
+    : [];
+
+  const merged = Array.from(
+    new Set([...fromUserProp, ...storedSections, ...defaultSections])
+  ).filter((s) => typeof s === 'string' && s.trim().length > 0);
 
   return {
     ...userWithSections,
-    assignedSections: explicit,
+    assignedSections: merged,
   };
 }
 
@@ -188,6 +279,11 @@ export default function App() {
   };
 
   const navigateTo = (view: NavView) => {
+    if (view === 'admin' && user?.role !== 'admin') {
+      setShowMoreMenu(false);
+      setActiveView('home');
+      return;
+    }
     if (view === 'evaluate') {
       setEvalDeptId(undefined);
       setEditingReportId(null);
@@ -273,7 +369,7 @@ export default function App() {
                   <div className="text-[11px] text-[#E5B856]">{ROLE_AR[user.role]}</div>
                   {scopedSectionsLabel && (
                     <div className="text-[10px] text-[#F3E2C1]/85 truncate mt-0.5">
-                      نطاق القسم: {scopedSectionsLabel}
+                      أقسامك: {scopedSectionsLabel}
                     </div>
                   )}
                 </div>
