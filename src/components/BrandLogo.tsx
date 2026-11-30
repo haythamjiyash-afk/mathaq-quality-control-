@@ -38,14 +38,14 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
       >
         {!imgFailed ? (
           <img
-            src="/assets/aistudio/IMG_2026-07-04-13-50-14-125_c0c8994b.jpg"
+            src={`${import.meta.env.BASE_URL}assets/aistudio/IMG_2026-07-04-13-50-14-125_c0c8994b.jpg`}
             alt="شعار مطاعم المذاق اليمني"
             onError={() => setImgFailed(true)}
             className="w-full h-full object-cover object-center scale-110"
           />
         ) : (
           <img
-            src="/icon.svg"
+            src={`${import.meta.env.BASE_URL}icon.svg`}
             alt="شعار مطاعم المذاق اليمني"
             className="w-full h-full object-contain"
           />
