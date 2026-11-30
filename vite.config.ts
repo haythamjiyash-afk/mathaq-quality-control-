@@ -5,9 +5,17 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+// The app is deployed on Netlify at the domain root ("/"), but the GitHub Pages
+// workflow serves it from the repository sub-path. Hardcoding the sub-path made
+// every asset URL 404 on Netlify, leaving a blank white screen.
+const GITHUB_PAGES_BASE = '/mathaq-quality-control-/';
+const base =
+  process.env.VITE_BASE_PATH ||
+  (process.env.GITHUB_ACTIONS === 'true' && !process.env.NETLIFY ? GITHUB_PAGES_BASE : '/');
+
 export default defineConfig(() => {
   return {
-    base: '/mathaq-quality-control-/',
+    base,
     plugins: [
       react(),
       tailwindcss(),
@@ -22,7 +30,7 @@ export default defineConfig(() => {
           'assets/aistudio/IMG_2026-07-04-13-50-14-125_c0c8994b.jpg',
         ],
         manifest: {
-          id: '/mathaq-quality-control-/',
+          id: base,
           name: 'نظام الرقابة والتقييم التشغيلي – مطاعم المذاق اليمني',
           short_name: 'رقابة المذاق',
           description:
@@ -33,23 +41,23 @@ export default defineConfig(() => {
           background_color: '#FAF7F0',
           display: 'standalone',
           orientation: 'any',
-          start_url: '/mathaq-quality-control-/',
-          scope: '/mathaq-quality-control-/',
+          start_url: base,
+          scope: base,
           icons: [
             {
-              src: '/mathaq-quality-control-/pwa-192x192.png',
+              src: 'pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/mathaq-quality-control-/pwa-512x512.png',
+              src: 'pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/mathaq-quality-control-/pwa-maskable-512x512.png',
+              src: 'pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',

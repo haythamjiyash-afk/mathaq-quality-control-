@@ -149,7 +149,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       <div className="relative lg:w-1/2 bg-[#3B1E10] text-[#FAF7F0] flex flex-col justify-between p-6 sm:p-10 lg:p-12 overflow-hidden border-b-4 lg:border-b-0 lg:border-l-4 border-[#C88A1E]">
         {!heroImgFailed && (
           <img
-            src="src/assets/images/almathaq_identity_bg_1795881353881.jpg"
+            src={`${import.meta.env.BASE_URL}src/assets/images/almathaq_identity_bg_1795881353881.jpg`}
             alt="هوية مطاعم المذاق اليمني – التراث والجودة التشغيلية"
             referrerPolicy="no-referrer"
             onError={() => setHeroImgFailed(true)}
