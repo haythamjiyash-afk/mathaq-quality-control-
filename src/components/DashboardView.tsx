@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -15,8 +15,12 @@ import { exportDashboardToExcel } from '../lib/exportUtils';
 import { DepartmentBarChart, PerformanceTrendChart } from './Charts';
 import { ActionStatusLabel, RatingLabel } from './ScoreBadge';
 
+interface ScopedDashboardUser extends AuthUser {
+  assignedSections?: string[];
+}
+
 interface DashboardViewProps {
-  user: AuthUser;
+  user: ScopedDashboardUser;
   onStartEvaluation: (departmentId?: number) => void;
   onOpenCorrectiveActions: () => void;
   onOpenReports: () => void;
@@ -57,6 +61,28 @@ function normalizeDashboardData(raw: any): DashboardData {
   };
 }
 
+function isDepartmentAllowed(
+  user: ScopedDashboardUser,
+  deptName?: string,
+  deptId?: number
+): boolean {
+  if (user.role === 'admin') return true;
+  const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
+  if (assigned.length === 0) return false;
+
+  const cleanName = (deptName || '').trim();
+  const cleanId = deptId !== undefined ? String(deptId) : '';
+
+  return assigned.some((item) => {
+    const token = item.trim();
+    if (!token) return false;
+    return (
+      (cleanName && (cleanName === token || cleanName.includes(token) || token.includes(cleanName))) ||
+      (cleanId && cleanId === token)
+    );
+  });
+}
+
 export const DashboardView: React.FC<DashboardViewProps> = ({
   user,
   onStartEvaluation,
@@ -84,6 +110,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   useEffect(() => {
     loadDashboard(scope);
   }, [scope]);
+
+  const scopedData = useMemo(() => {
+    if (!data) return null;
+    if (user.role === 'admin') return data;
+
+    const filteredRows = data.departmentRows.filter((row) =>
+      isDepartmentAllowed(user, row.departmentName, row.departmentId)
+    );
+    const filteredTop = data.topDepartments.filter((d) =>
+      isDepartmentAllowed(user, d.departmentName, d.departmentId)
+    );
+    const filteredNeeds = data.needsImprovementDepartments.filter((d) =>
+      isDepartmentAllowed(user, d.departmentName, d.departmentId)
+    );
+    const filteredOverdue = data.overdueActions.filter((a) =>
+      isDepartmentAllowed(user, a.departmentName)
+    );
+
+    const totalEvals = filteredRows.reduce((acc, r) => acc + (r.evaluationsCount || 0), 0);
+    const validScoredRows = filteredRows.filter((r) => typeof r.averageScore === 'number');
+    const avgScore =
+      validScoredRows.length > 0
+        ? validScoredRows.reduce((acc, r) => acc + (r.averageScore as number), 0) /
+          validScoredRows.length
+        : null;
+    const avgPct = avgScore !== null ? avgScore * 10 : null;
+
+    return {
+      ...data,
+      departmentRows: filteredRows,
+      topDepartments: filteredTop,
+      needsImprovementDepartments: filteredNeeds,
+      overdueActions: filteredOverdue,
+      kpis: {
+        ...data.kpis,
+        totalActiveDepartments: filteredRows.length,
+        submittedReportsCount: totalEvals,
+        facilityAverageScore: avgScore,
+        facilityAveragePercentage: avgPct,
+      },
+    };
+  }, [data, user]);
 
   if (loading && !data) {
     return (
@@ -113,7 +181,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
   }
 
-  if (!data) return null;
+  if (!scopedData) return null;
 
   const {
     kpis,
@@ -122,7 +190,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     departmentRows,
     trendSeries,
     overdueActions,
-  } = data;
+  } = scopedData;
+
+  const assignedListLabel =
+    user.role !== 'admin' && Array.isArray(user.assignedSections) && user.assignedSections.length > 0
+      ? user.assignedSections.join(' · ')
+      : null;
 
   return (
     <div className="space-y-6">
@@ -133,8 +206,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             لوحة متابعة إنتاج المذاق · فريق الإنتاج
           </h1>
           <p className="text-xs sm:text-sm text-[#6B4B3A] mt-0.5">
-            {user.role === 'supervisor'
-              ? `الأقسام المسندة إلى المشرف في فريق الإنتاج: ${user.fullName}`
+            {user.role !== 'admin'
+              ? `نطاق الصلاحية الخاص بحسابك (${user.fullName}): ${
+                  assignedListLabel || 'لم يتم تحديد قسم بعد'
+                }`
               : 'متابعة مؤشرات الأداء الفعلي لفريق الإنتاج في مطاعم المذاق اليمني عبر المضغوط، الشواية، تجميع الأرز، السفري، المطبخ المركزي، والفحم والمضبي'}
           </p>
         </div>
@@ -185,7 +260,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           <button
             type="button"
-            onClick={() => onStartEvaluation()}
+            onClick={() => onStartEvaluation(departmentRows[0]?.departmentId)}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#9E1B2B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#7F1422] shadow-sm min-h-[40px] whitespace-nowrap"
           >
             <PlusCircle className="w-4 h-4 text-[#E5A93B]" />
@@ -222,7 +297,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* Primary KPI Grid */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 sm:p-5 shadow-xs">
-          <div className="text-xs font-medium text-[#6B4B3A]">متوسط أداء إنتاج المذاق</div>
+          <div className="text-xs font-medium text-[#6B4B3A]">
+            {user.role === 'admin' ? 'متوسط أداء إنتاج المذاق' : 'متوسط أداء القسم المخصص'}
+          </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="font-mono-num text-2xl sm:text-3xl font-bold text-[#9E1B2B]">
               {kpis.facilityAverageScore !== null ? kpis.facilityAverageScore.toFixed(2) : '—'}
@@ -236,17 +313,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="mt-1 text-[11px] text-[#8E6A52]">
             {kpis.facilityAverageScore === null
               ? 'بانتظار إرسال تقييمات فعلية'
-              : 'محسوب من التقارير الفعلية فقط'}
+              : 'محسوب من التقارير الفعلية للقسم فقط'}
           </div>
         </div>
 
         <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 sm:p-5 shadow-xs">
-          <div className="text-xs font-medium text-[#6B4B3A]">إجمالي الأقسام النشطة</div>
+          <div className="text-xs font-medium text-[#6B4B3A]">
+            {user.role === 'admin' ? 'إجمالي الأقسام النشطة' : 'الأقسام المتاحة لحسابك'}
+          </div>
           <div className="mt-2 font-mono-num text-2xl sm:text-3xl font-bold text-[#3B1E10]">
             {kpis.totalActiveDepartments}
           </div>
           <div className="mt-1 text-[11px] text-[#8E6A52]">
-            أقسام إنتاج وتشغيل فعالة
+            {user.role === 'admin' ? 'أقسام إنتاج وتشغيل فعالة' : 'مقيدة بصلاحية حسابك'}
           </div>
         </div>
 
@@ -256,10 +335,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <span className="font-mono-num text-2xl sm:text-3xl font-bold text-[#3B1E10]">
               {kpis.submittedReportsCount}
             </span>
-            <span className="text-xs text-[#8E6A52]">/</span>
-            <span className="font-mono-num text-lg font-bold text-[#C88A1E]">
-              {kpis.approvedReportsCount} معتمد
-            </span>
+            {user.role === 'admin' && (
+              <>
+                <span className="text-xs text-[#8E6A52]">/</span>
+                <span className="font-mono-num text-lg font-bold text-[#C88A1E]">
+                  {kpis.approvedReportsCount} معتمد
+                </span>
+              </>
+            )}
           </div>
           <div className="mt-1 text-[11px] text-[#8E6A52]">
             تستثني المسودات غير المرسلة
@@ -299,7 +382,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Award className="w-4 h-4 text-[#C88A1E]" />
               <h3 className="text-sm font-bold text-[#3B1E10]">الأقسام الأعلى أداءً</h3>
             </div>
-            <span className="text-xs text-[#8E6A52]">أعلى 5 أقسام مقيّمة</span>
+            <span className="text-xs text-[#8E6A52]">
+              {user.role === 'admin' ? 'أعلى 5 أقسام مقيّمة' : 'ضمن نطاق قسمك'}
+            </span>
           </div>
           {topDepartments.length === 0 ? (
             <p className="text-xs text-[#8E6A52] py-6 text-center">
@@ -338,7 +423,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span>
                 {kpis.submittedReportsCount === 0
                   ? 'لا توجد تقييمات فعلية مسجلة بعد.'
-                  : 'جميع الأقسام المقيّمة حاليًا بمستوى جيد أو أعلى.'}
+                  : 'جميع الأقسام المقيّمة ضمن نطاقك حاليًا بمستوى جيد أو أعلى.'}
               </span>
             </div>
           ) : (
@@ -361,7 +446,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="bg-white rounded-xl border border-[#E6DCC8] p-5 shadow-xs">
           <div className="mb-4">
             <h3 className="text-sm font-bold text-[#3B1E10]">مقارنة أداء الأقسام</h3>
-            <p className="text-xs text-[#6B4B3A]">متوسط الأداء العام لكل قسم مقيّم من 10</p>
+            <p className="text-xs text-[#6B4B3A]">متوسط الأداء العام لكل قسم ضمن نطاق صلاحيتك من 10</p>
           </div>
           <DepartmentBarChart items={departmentRows} />
         </div>
@@ -369,7 +454,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="bg-white rounded-xl border border-[#E6DCC8] p-5 shadow-xs">
           <div className="mb-4">
             <h3 className="text-sm font-bold text-[#3B1E10]">تطور الأداء عبر الزمن</h3>
-            <p className="text-xs text-[#6B4B3A]">متوسط الأداء اليومي لإنتاج المذاق لآخر 14 يوم تقييم</p>
+            <p className="text-xs text-[#6B4B3A]">متوسط الأداء اليومي لآخر 14 يوم تقييم</p>
           </div>
           <PerformanceTrendChart points={trendSeries} />
         </div>
@@ -381,7 +466,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div>
             <h3 className="text-sm font-bold text-[#3B1E10]">ملخص أداء أقسام إنتاج المذاق</h3>
             <p className="text-xs text-[#6B4B3A]">
-              الجدول الموحد لمتابعة التقييمات والمشرفين والملاحظات والإجراءات التصحيحية لفريق الإنتاج
+              {user.role === 'admin'
+                ? 'الجدول الموحد لمتابعة التقييمات والمشرفين والملاحظات والإجراءات التصحيحية لفريق الإنتاج'
+                : 'الجدول المخصص لقسمك فقط لمتابعة التقييمات والملاحظات والإجراءات التصحيحية'}
             </p>
           </div>
           <button
@@ -409,54 +496,64 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F2ECE0]">
-              {departmentRows.map((row) => (
-                <tr key={row.departmentId} className="hover:bg-[#FAF7F0]/70 transition-colors">
-                  <td className="py-3 px-4 font-semibold text-[#2A150B] whitespace-nowrap">
-                    {row.departmentName}
-                  </td>
-                  <td className="py-3 px-4 text-[#4A200D] whitespace-nowrap">
-                    {row.supervisorName}
-                  </td>
-                  <td className="py-3 px-4 text-center font-mono-num text-[#3B1E10]">
-                    {row.evaluationsCount}
-                  </td>
-                  <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10] whitespace-nowrap">
-                    {row.averageScore !== null
-                      ? `${row.averageScore.toFixed(2)} / 10 (${row.averagePercentage?.toFixed(0)}%)`
-                      : '—'}
-                  </td>
-                  <td className="py-3 px-4 whitespace-nowrap">
-                    <RatingLabel label={row.ratingLabel} color={row.ratingColor} />
-                  </td>
-                  <td className="py-3 px-4 font-mono-num text-[#6B4B3A] whitespace-nowrap">
-                    {row.lastEvaluationDate || '—'}
-                  </td>
-                  <td className="py-3 px-4 text-[#6B4B3A] max-w-xs truncate">
-                    {row.topHighlightNote || '—'}
-                  </td>
-                  <td className="py-3 px-4 whitespace-nowrap">
-                    {row.overdueCorrectiveActions > 0 ? (
-                      <ActionStatusLabel status="needs_followup" isOverdue />
-                    ) : row.openCorrectiveActions > 0 ? (
-                      <span className="text-xs font-medium text-[#C88A1E]">
-                        {row.openCorrectiveActions} إجراء مفتوح
-                      </span>
-                    ) : (
-                      <span className="text-xs text-[#8E6A52]">لا توجد متطلبات مفتوحة</span>
-                    )}
-                  </td>
-                  <td className="no-print py-3 px-4 text-center whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => onStartEvaluation(row.departmentId)}
-                      className="inline-flex items-center gap-1 rounded-md border border-[#C88A1E]/40 bg-[#FDF6E7] px-2.5 py-1.5 text-[11px] font-semibold text-[#4A200D] hover:bg-[#9E1B2B] hover:text-white hover:border-[#9E1B2B] transition"
-                    >
-                      <ClipboardCheck className="w-3.5 h-3.5" />
-                      <span>تقييم</span>
-                    </button>
+              {departmentRows.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-8 px-4 text-center text-[#8E6A52]">
+                    {user.role === 'admin'
+                      ? 'لا توجد أقسام متاحة حالياً.'
+                      : 'لم يتم إسناد أي قسم لهذا الحساب بعد، يرجى مراجعة مدير النظام.'}
                   </td>
                 </tr>
-              ))}
+              ) : (
+                departmentRows.map((row) => (
+                  <tr key={row.departmentId} className="hover:bg-[#FAF7F0]/70 transition-colors">
+                    <td className="py-3 px-4 font-semibold text-[#2A150B] whitespace-nowrap">
+                      {row.departmentName}
+                    </td>
+                    <td className="py-3 px-4 text-[#4A200D] whitespace-nowrap">
+                      {row.supervisorName}
+                    </td>
+                    <td className="py-3 px-4 text-center font-mono-num text-[#3B1E10]">
+                      {row.evaluationsCount}
+                    </td>
+                    <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10] whitespace-nowrap">
+                      {row.averageScore !== null
+                        ? `${row.averageScore.toFixed(2)} / 10 (${row.averagePercentage?.toFixed(0)}%)`
+                        : '—'}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <RatingLabel label={row.ratingLabel} color={row.ratingColor} />
+                    </td>
+                    <td className="py-3 px-4 font-mono-num text-[#6B4B3A] whitespace-nowrap">
+                      {row.lastEvaluationDate || '—'}
+                    </td>
+                    <td className="py-3 px-4 text-[#6B4B3A] max-w-xs truncate">
+                      {row.topHighlightNote || '—'}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      {row.overdueCorrectiveActions > 0 ? (
+                        <ActionStatusLabel status="needs_followup" isOverdue />
+                      ) : row.openCorrectiveActions > 0 ? (
+                        <span className="text-xs font-medium text-[#C88A1E]">
+                          {row.openCorrectiveActions} إجراء مفتوح
+                        </span>
+                      ) : (
+                        <span className="text-xs text-[#8E6A52]">لا توجد متطلبات مفتوحة</span>
+                      )}
+                    </td>
+                    <td className="no-print py-3 px-4 text-center whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => onStartEvaluation(row.departmentId)}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#C88A1E]/40 bg-[#FDF6E7] px-2.5 py-1.5 text-[11px] font-semibold text-[#4A200D] hover:bg-[#9E1B2B] hover:text-white hover:border-[#9E1B2B] transition"
+                      >
+                        <ClipboardCheck className="w-3.5 h-3.5" />
+                        <span>تقييم</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
