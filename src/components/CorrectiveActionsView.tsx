@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Plus, Save, Wrench } from 'lucide-react';
 import type {
   AuthUser,
@@ -10,10 +10,37 @@ import type {
 import { apiRequest } from '../lib/api';
 import { ActionStatusLabel } from './ScoreBadge';
 
+interface ScopedActionsUser extends AuthUser {
+  assignedSections?: string[];
+}
+
 interface CorrectiveActionsViewProps {
-  user: AuthUser;
+  user: ScopedActionsUser;
   prefillFromReport?: EvaluationReport | null;
   onClearPrefill?: () => void;
+}
+
+function isDepartmentAllowed(
+  user: ScopedActionsUser,
+  deptName?: string,
+  deptId?: number
+): boolean {
+  if (user.role === 'admin') return true;
+  const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
+  if (assigned.length === 0) return false;
+
+  const cleanName = (deptName || '').trim();
+  const cleanId = deptId !== undefined ? String(deptId) : '';
+
+  return assigned.some((item) => {
+    const token = item.trim();
+    if (!token) return false;
+    return (
+      (cleanName &&
+        (cleanName === token || cleanName.includes(token) || token.includes(cleanName))) ||
+      (cleanId && cleanId === token)
+    );
+  });
 }
 
 export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
@@ -27,8 +54,10 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Create form
-  const [showCreate, setShowCreate] = useState(Boolean(prefillFromReport));
+  const canCreateOrClose = user.role === 'admin';
+
+  // Create form (Admin Only)
+  const [showCreate, setShowCreate] = useState(Boolean(prefillFromReport && canCreateOrClose));
   const [departmentId, setDepartmentId] = useState<string>(
     prefillFromReport ? String(prefillFromReport.departmentId) : ''
   );
@@ -52,7 +81,15 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
   const [editVerification, setEditVerification] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const canCreateOrClose = user.role === 'admin' || user.role === 'production_manager';
+  const allowedDepartments = useMemo(() => {
+    if (user.role === 'admin') return departments;
+    return departments.filter((d) => isDepartmentAllowed(user, d.name, d.id));
+  }, [departments, user]);
+
+  const scopedActions = useMemo(() => {
+    if (user.role === 'admin') return actions;
+    return actions.filter((a) => isDepartmentAllowed(user, a.departmentName, a.departmentId));
+  }, [actions, user]);
 
   const loadData = async () => {
     setLoading(true);
@@ -62,8 +99,8 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
         apiRequest<{ actions: CorrectiveAction[] }>('/api/corrective-actions'),
         apiRequest<{ departments: Department[] }>('/api/departments'),
       ]);
-      setActions(actRes.actions);
-      setDepartments(deptRes.departments);
+      setActions(Array.isArray(actRes?.actions) ? actRes.actions : []);
+      setDepartments(Array.isArray(deptRes?.departments) ? deptRes.departments : []);
     } catch (err: any) {
       setError(err.message || 'تعذر تحميل الإجراءات التصحيحية');
     } finally {
@@ -76,17 +113,20 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
   }, []);
 
   useEffect(() => {
-    if (prefillFromReport) {
+    if (prefillFromReport && canCreateOrClose) {
       setShowCreate(true);
       setDepartmentId(String(prefillFromReport.departmentId));
       setReportId(prefillFromReport.id);
-      setProblemDescription(prefillFromReport.notes || `ملاحظة من التقرير ${prefillFromReport.reportNumber}`);
+      setProblemDescription(
+        prefillFromReport.notes || `ملاحظة من التقرير ${prefillFromReport.reportNumber}`
+      );
       setResponsiblePerson(prefillFromReport.supervisorName || '');
     }
-  }, [prefillFromReport]);
+  }, [prefillFromReport, canCreateOrClose]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canCreateOrClose) return;
     setError(null);
     setSaving(true);
     try {
@@ -119,13 +159,21 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
   const handleUpdateAction = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingAction) return;
+    if (
+      user.role !== 'admin' &&
+      !isDepartmentAllowed(user, editingAction.departmentName, editingAction.departmentId)
+    ) {
+      setError('لا تملك صلاحية تعديل إجراء خارج نطاق قسمك.');
+      return;
+    }
+
     setSaving(true);
     setError(null);
     try {
       await apiRequest(`/api/corrective-actions/${editingAction.id}`, {
         method: 'PUT',
         body: JSON.stringify(
-          user.role === 'supervisor'
+          user.role !== 'admin'
             ? { followupNotes: editFollowup }
             : {
                 status: editStatus,
@@ -143,14 +191,14 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
     }
   };
 
-  const filtered = actions.filter((a) => {
+  const filtered = scopedActions.filter((a) => {
     if (filterMode === 'overdue') return a.isOverdue;
     if (filterMode === 'open') return a.status !== 'completed';
     if (filterMode === 'completed') return a.status === 'completed';
     return true;
   });
 
-  const overdueCount = actions.filter((a) => a.isOverdue).length;
+  const overdueCount = scopedActions.filter((a) => a.isOverdue).length;
 
   return (
     <div className="space-y-6">
@@ -160,7 +208,9 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
             إدارة الملاحظات والإجراءات التصحيحية
           </h1>
           <p className="text-xs sm:text-sm text-[#6B4B3A] mt-0.5">
-            توثيق المشكلات التشغيلية، تحليل الأسباب الجذرية، ومتابعة التنفيذ والتحقق من المعالجة
+            {user.role === 'admin'
+              ? 'توثيق المشكلات التشغيلية، تحليل الأسباب الجذرية، ومتابعة التنفيذ والتحقق من المعالجة'
+              : 'متابعة الإجراءات التصحيحية الخاصة بالأقسام المسندة إلى حسابك فقط'}
           </p>
         </div>
 
@@ -189,7 +239,7 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
         </div>
       )}
 
-      {/* Create Corrective Action Form */}
+      {/* Create Corrective Action Form (Admin Only) */}
       {showCreate && canCreateOrClose && (
         <form
           onSubmit={handleCreate}
@@ -219,7 +269,7 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
                 className="w-full rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
               >
                 <option value="">-- اختر القسم --</option>
-                {departments.map((d) => (
+                {allowedDepartments.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name}
                   </option>
@@ -227,7 +277,9 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#4A200D] mb-1">الشخص المسؤول عن التنفيذ *</label>
+              <label className="block text-xs font-semibold text-[#4A200D] mb-1">
+                الشخص المسؤول عن التنفيذ *
+              </label>
               <input
                 type="text"
                 required
@@ -238,7 +290,9 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#4A200D] mb-1">الموعد المستهدف للإنجاز *</label>
+              <label className="block text-xs font-semibold text-[#4A200D] mb-1">
+                الموعد المستهدف للإنجاز *
+              </label>
               <input
                 type="date"
                 required
@@ -261,7 +315,9 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#4A200D] mb-1">سبب المشكلة (السبب الجذري)</label>
+              <label className="block text-xs font-semibold text-[#4A200D] mb-1">
+                سبب المشكلة (السبب الجذري)
+              </label>
               <textarea
                 rows={3}
                 value={rootCause}
@@ -270,7 +326,9 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#4A200D] mb-1">الإجراء المطلوب *</label>
+              <label className="block text-xs font-semibold text-[#4A200D] mb-1">
+                الإجراء المطلوب *
+              </label>
               <textarea
                 rows={3}
                 required
@@ -298,7 +356,7 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
       <div className="flex flex-wrap gap-1.5 p-1 bg-[#F2ECE0] rounded-xl border border-[#E6DCC8] w-fit">
         {(
           [
-            { id: 'all', label: `الكل (${actions.length})` },
+            { id: 'all', label: `الكل (${scopedActions.length})` },
             { id: 'overdue', label: `المتأخرة (${overdueCount})` },
             { id: 'open', label: 'قيد المعالجة' },
             { id: 'completed', label: 'مكتملة' },
@@ -328,7 +386,9 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
             <Wrench className="w-7 h-7 text-[#C88A1E]/60 mx-auto" />
             <p className="text-sm font-semibold text-[#3B1E10]">لا توجد إجراءات تصحيحية مسجلة</p>
             <p className="text-xs text-[#6B4B3A]">
-              يمكن لمسؤول الإنتاج أو مدير النظام تسجيل إجراء تصحيحي عند رصد أي ملاحظة تشغيلية
+              {user.role === 'admin'
+                ? 'يمكن لمدير النظام تسجيل إجراء تصحيحي عند رصد أي ملاحظة تشغيلية'
+                : 'لا توجد إجراءات تصحيحية مسجلة لقسمك حالياً'}
             </p>
           </div>
         ) : (
@@ -357,7 +417,7 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
                     }}
                     className="rounded-lg border border-[#D8CBB3] bg-[#FAF7F0] px-3 py-1.5 text-xs font-semibold text-[#4A200D] hover:bg-[#FDF6E7]"
                   >
-                    متابعة وتحديث
+                    {user.role === 'admin' ? 'متابعة وتحديث' : 'إضافة ملاحظة متابعة'}
                   </button>
                 </div>
               </div>
@@ -378,13 +438,19 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-[#F2ECE0] text-[11px] text-[#6B4B3A]">
-                <span>المسؤول: <strong className="text-[#3B1E10]">{act.responsiblePerson}</strong></span>
+                <span>
+                  المسؤول: <strong className="text-[#3B1E10]">{act.responsiblePerson}</strong>
+                </span>
                 <span className="font-mono-num">تاريخ التسجيل: {act.recordedDate}</span>
-                <span className={`font-mono-num ${act.isOverdue ? 'text-[#9E1B2B] font-bold' : ''}`}>
+                <span
+                  className={`font-mono-num ${act.isOverdue ? 'text-[#9E1B2B] font-bold' : ''}`}
+                >
                   الموعد المستهدف: {act.targetDate}
                 </span>
                 {act.verificationResult && (
-                  <span>التحقق: <strong className="text-emerald-800">{act.verificationResult}</strong></span>
+                  <span>
+                    التحقق: <strong className="text-emerald-800">{act.verificationResult}</strong>
+                  </span>
                 )}
               </div>
             </div>
@@ -405,7 +471,9 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
 
             {canCreateOrClose && (
               <div>
-                <label className="block text-xs font-semibold text-[#4A200D] mb-1">حالة التنفيذ</label>
+                <label className="block text-xs font-semibold text-[#4A200D] mb-1">
+                  حالة التنفيذ
+                </label>
                 <select
                   value={editStatus}
                   onChange={(e) => setEditStatus(e.target.value as CorrectiveActionStatus)}
@@ -421,7 +489,9 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
             )}
 
             <div>
-              <label className="block text-xs font-semibold text-[#4A200D] mb-1">ملاحظات المتابعة</label>
+              <label className="block text-xs font-semibold text-[#4A200D] mb-1">
+                ملاحظات المتابعة
+              </label>
               <textarea
                 rows={3}
                 value={editFollowup}
@@ -432,7 +502,9 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
 
             {canCreateOrClose && (
               <div>
-                <label className="block text-xs font-semibold text-[#4A200D] mb-1">نتيجة التحقق من المعالجة</label>
+                <label className="block text-xs font-semibold text-[#4A200D] mb-1">
+                  نتيجة التحقق من المعالجة
+                </label>
                 <textarea
                   rows={2}
                   value={editVerification}
