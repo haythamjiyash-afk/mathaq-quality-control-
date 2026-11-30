@@ -94,7 +94,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       setAuthToken(`static-session-${user.username}`);
       onAuthenticated(user);
     } catch (err: any) {
-      setError(err?.message || 'تعذر تفعيل النظام');
+      setError(err?.message || 'تعذر تفعيل إنتاج المذاق');
     } finally {
       setLoading(false);
     }
@@ -137,7 +137,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       setAuthToken(`static-session-${user.username}`);
       onAuthenticated(user);
     } catch (err: any) {
-      setError(err?.message || 'فشل تسجيل الدخول');
+      setError(err?.message || 'فشل تسجيل الدخول إلى إنتاج المذاق');
     } finally {
       setLoading(false);
     }
@@ -150,7 +150,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         {!heroImgFailed && (
           <img
             src={`${import.meta.env.BASE_URL}src/assets/images/almathaq_identity_bg_1795881353881.jpg`}
-            alt="هوية مطاعم المذاق اليمني – التراث والجودة التشغيلية"
+            alt="إنتاج المذاق — مطاعم المذاق اليمني"
             referrerPolicy="no-referrer"
             onError={() => setHeroImgFailed(true)}
             className="absolute inset-0 w-full h-full object-cover object-center opacity-45"
@@ -165,14 +165,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
         <div className="relative z-10 my-8 lg:my-0 space-y-5 max-w-xl">
           <div className="inline-block px-3 py-1 rounded-lg bg-[#9E1B2B]/90 border border-[#C88A1E]/50 text-xs font-semibold text-[#FAF7F0]">
-            صالة الإنتاج المركزية · نظام الرقابة والجودة
+            إنتاج المذاق · فريق الإنتاج والرقابة التشغيلية
           </div>
           <h1 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-display leading-snug text-balance text-[#FAF7F0]">
-            نظام الرقابة والتقييم التشغيلي لمطاعم المذاق اليمني
+            إنتاج المذاق — متابعة وجودة فريق الإنتاج في مطاعم المذاق اليمني
           </h1>
           <p className="text-sm sm:text-base text-[#E6DCC8]/90 leading-relaxed">
-            منصة إدارية متكاملة لمتابعة جودة الأداء اليومي عبر الأقسام التسعة عشر، حساب النتائج
-            والمتوسطات تلقائيًا، توثيق الملاحظات، وإدارة الإجراءات التصحيحية بدقة وموثوقية.
+            منصة متكاملة لفريق الإنتاج في شركة مطاعم المذاق اليمني لمتابعة جودة الأداء اليومي،
+            الالتزام، النظافة، وسرعة التجهيز عبر أقسام المضغوط، الشواية، تجميع الأرز، السفري،
+            المطبخ المركزي، والفحم والمضبي، مع حساب النتائج والمتوسطات وتوثيق الملاحظات
+            والإجراءات التصحيحية بدقة وموثوقية.
           </p>
           <div className="grid grid-cols-3 gap-3 pt-4 border-t border-[#C88A1E]/30 text-xs">
             <div>
@@ -191,7 +193,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         </div>
 
         <div className="relative z-10 text-xs text-[#E5A93B]/85 font-medium">
-          المذاق اليمني · الجودة الأصيلة والانضباط التشغيلي
+          إنتاج المذاق · شركة مطاعم المذاق اليمني — الجودة والانضباط التشغيلي
         </div>
       </div>
 
@@ -207,7 +209,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <div className="space-y-1.5">
                 <div className="inline-flex items-center gap-2 text-xs font-bold text-[#9E1B2B]">
                   <ShieldCheck className="w-4 h-4 text-[#C88A1E]" />
-                  <span>التشغيل الأول للنظام</span>
+                  <span>التشغيل الأول لإنتاج المذاق</span>
                 </div>
                 <h2 className="text-xl font-bold font-display text-[#2A150B]">
                   إعداد كلمات المرور الأولية
@@ -251,7 +253,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-[#4A200D] mb-1.5">
-                  كلمة المرور الأولية لمسؤول الإنتاج والمشرفين (اختياري)
+                  كلمة المرور الأولية لفريق الإنتاج والمشرفين (اختياري)
                 </label>
                 <input
                   type={showPassword ? 'text' : 'password'}
@@ -267,7 +269,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 disabled={loading}
                 className="w-full rounded-xl bg-[#9E1B2B] py-3 text-sm font-semibold text-white hover:bg-[#7F1422] transition disabled:opacity-60 min-h-[46px] shadow-sm"
               >
-                {loading ? 'جاري التفعيل...' : 'تفعيل النظام والدخول كمدير النظام'}
+                {loading ? 'جاري التفعيل...' : 'تفعيل إنتاج المذاق والدخول كمدير النظام'}
               </button>
             </form>
           ) : (
@@ -275,13 +277,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <div className="space-y-1">
                 <div className="inline-flex items-center gap-2 text-xs font-bold text-[#9E1B2B]">
                   <Lock className="w-4 h-4 text-[#C88A1E]" />
-                  <span>بوابة الدخول الآمنة</span>
+                  <span>بوابة دخول فريق الإنتاج</span>
                 </div>
                 <h2 className="text-xl font-bold font-display text-[#2A150B]">
-                  تسجيل الدخول إلى النظام
+                  تسجيل الدخول إلى إنتاج المذاق
                 </h2>
                 <p className="text-xs text-[#6B4B3A]">
-                  اختر حسابك الوظيفي وأدخل كلمة المرور للمتابعة
+                  اختر حسابك الوظيفي في فريق الإنتاج وأدخل كلمة المرور للمتابعة
                 </p>
               </div>
 
