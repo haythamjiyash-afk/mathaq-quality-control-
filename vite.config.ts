@@ -27,12 +27,11 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
-          'assets/aistudio/IMG_2026-07-04-13-50-14-125_c0c8994b.jpg',
         ],
         manifest: {
           id: base,
-          name: 'نظام الرقابة والتقييم التشغيلي – مطاعم المذاق اليمني',
-          short_name: 'رقابة المذاق',
+          name: 'إنتاج المذاق',
+          short_name: 'إنتاج المذاق',
           description:
             'نظام إداري وتشغيلي متكامل لمراقبة وتقييم أداء أقسام الإنتاج في مطاعم المذاق اليمني.',
           dir: 'rtl',
