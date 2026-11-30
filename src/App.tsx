@@ -154,7 +154,7 @@ export default function App() {
 
       {initializing ? (
         <div className="min-h-screen flex items-center justify-center bg-[#FAF7F0] text-sm font-medium text-[#6B4B3A]">
-          جاري تهيئة النظام...
+          جاري تهيئة إنتاج المذاق — فريق الإنتاج...
         </div>
       ) : !user ? (
         <LoginView
@@ -247,7 +247,7 @@ export default function App() {
               <BrandLogo size="sm" variant="light" />
               <div className="flex items-center gap-4 text-xs">
                 <span className="text-[#6B4B3A] font-medium">
-                  القسم الحالي:{' '}
+                  إنتاج المذاق · المسار الحالي:{' '}
                   <strong className="text-[#3B1E10]">
                     {navItems.find((i) => i.id === activeView)?.label}
                   </strong>
