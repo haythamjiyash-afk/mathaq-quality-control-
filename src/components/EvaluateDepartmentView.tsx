@@ -35,6 +35,18 @@ interface EvaluateDepartmentViewProps {
   onReportSubmitted?: () => void;
 }
 
+function normalizeArabicToken(value: string): string {
+  return (value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآا]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/\s+/g, ' ');
+}
+
 function isDepartmentAllowed(
   user: ScopedEvalUser,
   deptName?: string,
@@ -44,16 +56,17 @@ function isDepartmentAllowed(
   const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
   if (assigned.length === 0) return false;
 
-  const cleanName = (deptName || '').trim();
-  const cleanId = deptId !== undefined ? String(deptId) : '';
+  const cleanName = normalizeArabicToken(deptName || '');
+  const cleanId = deptId !== undefined ? String(deptId).trim() : '';
 
   return assigned.some((item) => {
-    const token = item.trim();
+    const rawToken = (item || '').trim();
+    const token = normalizeArabicToken(rawToken);
     if (!token) return false;
     return (
       (cleanName &&
         (cleanName === token || cleanName.includes(token) || token.includes(cleanName))) ||
-      (cleanId && cleanId === token)
+      (cleanId && cleanId === rawToken)
     );
   });
 }
