@@ -26,7 +26,7 @@ const STORAGE_KEYS = {
 // قائمة الحسابات التشغيلية الافتراضية برموز PIN مخصصة لكل مشرف
 const BUILTIN_ACCOUNTS: AccountOption[] = [
   { username: 'admin', fullName: 'مدير النظام', role: 'admin', defaultPin: '202600' },
-  { username: 'haytham.jayash', fullName: 'هيثم جياش', role: 'production_manager', defaultPin: '1001' },
+  { username: 'haytham.jayash', fullName: 'هيثم جياش', role: 'supervisor', defaultPin: '1001' },
   { username: 'akram.aljaradi', fullName: 'أكرم الجرادي', role: 'supervisor', defaultPin: '2002' },
   { username: 'haytham.essa', fullName: 'هيثم عيسى', role: 'supervisor', defaultPin: '3003' },
   { username: 'hussam.almahya', fullName: 'حسام المحيا', role: 'supervisor', defaultPin: '4004' },
@@ -62,6 +62,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       map.set(key, {
         ...existing,
         ...acc,
+        role: existing?.role || acc.role,
         defaultPin: existing?.defaultPin,
       });
     }
