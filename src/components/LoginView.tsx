@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Lock, ShieldCheck, User, Eye, EyeOff, Utensils } from 'lucide-react';
 import type { AuthUser, UserRole } from '../../shared/types';
 import { setAuthToken } from '../lib/api';
@@ -36,6 +36,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const isStaticBootstrapped =
     bootstrapped || localStorage.getItem(STORAGE_KEYS.bootstrapped) === 'true';
 
+  const isAdminAccess = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('admin') === '1';
+  }, []);
+
   const defaultAccounts: AccountOption[] =
     accounts.length > 0
       ? accounts
@@ -45,7 +50,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
           { username: 'supervisor', fullName: 'مشرف قسم', role: 'supervisor' },
         ];
 
-  const [username, setUsername] = useState(defaultAccounts[0]?.username || 'admin');
+  // إخفاء حساب admin من القائمة المنسدلة للمشرفين إلا عند الدخول بوضع الإدارة (?admin=1)
+  const visibleAccounts = useMemo(() => {
+    if (isAdminAccess) return defaultAccounts;
+    return defaultAccounts.filter(
+      (acc) => acc.role !== 'admin' && acc.username.toLowerCase() !== 'admin'
+    );
+  }, [defaultAccounts, isAdminAccess]);
+
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [teamPassword, setTeamPassword] = useState('');
@@ -66,7 +79,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     e.preventDefault();
     setError(null);
     if (adminPassword.trim().length < 6) {
-      setError('يجب أن تكون كلمة مرور مدير النظام 6 أحرف على الأقل');
+      setError('يجب أن تكون كلمة مرور الإدارة 6 أحرف على الأقل');
       return;
     }
     setLoading(true);
@@ -103,7 +116,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     e.preventDefault();
     setError(null);
     if (!username.trim() || !password) {
-      setError('يرجى إدخال اسم المستخدم وكلمة المرور');
+      setError('يرجى إدخال اسم المستخدم ورمز الدخول');
       return;
     }
     setLoading(true);
@@ -116,13 +129,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
         creds[cleanUser] = password;
         localStorage.setItem(STORAGE_KEYS.credentials, JSON.stringify(creds));
       } else if (creds[cleanUser] !== password) {
-        setError('كلمة المرور غير صحيحة');
+        setError('رمز الدخول غير صحيح');
         setLoading(false);
         return;
       }
 
       const role: UserRole =
-        matchedAccount?.role || (cleanUser === 'admin' ? 'admin' : 'supervisor');
+        matchedAccount?.role || (cleanUser.toLowerCase() === 'admin' ? 'admin' : 'supervisor');
       const fullName = matchedAccount?.fullName || cleanUser;
 
       const user: AuthUser = {
@@ -185,7 +198,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <form onSubmit={handleBootstrap} className="space-y-4">
                 <div className="flex items-center justify-between gap-2">
                   <h1 className="text-lg font-extrabold font-display text-[#2A140B]">
-                    إعداد كلمات المرور الأولية
+                    إعداد رموز الدخول الأولية
                   </h1>
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#8E1622]/10 px-2.5 py-0.5 text-[11px] font-bold text-[#8E1622]">
                     <ShieldCheck className="w-3.5 h-3.5 text-[#C68B20]" />
@@ -194,8 +207,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 </div>
 
                 <p className="text-xs text-[#6A4A38] leading-relaxed">
-                  يرجى تعيين كلمة مرور مدير النظام، ويمكنك تحديد كلمة مرور أولية لفريق الإنتاج
-                  والمشرفين أو تعديلها لاحقاً من لوحة الإدارة.
+                  يرجى تعيين رمز دخول مدير النظام، ويمكنك تحديد رمز دخول أولي لفريق الإنتاج
+                  والمشرفين أو تعديله لاحقاً من لوحة الإدارة.
                 </p>
 
                 {error && (
@@ -206,7 +219,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
                 <div>
                   <label className="block text-xs font-bold text-[#4A1C16] mb-1">
-                    كلمة مرور مدير النظام (admin) *
+                    رمز دخول مدير النظام *
                   </label>
                   <div className="relative">
                     <input
@@ -222,7 +235,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
                       className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#6A4A38] hover:text-[#2A140B]"
-                      aria-label="إظهار أو إخفاء كلمة المرور"
+                      aria-label="إظهار أو إخفاء رمز الدخول"
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -231,13 +244,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
                 <div>
                   <label className="block text-xs font-bold text-[#4A1C16] mb-1">
-                    كلمة المرور الأولية لفريق الإنتاج والمشرفين (اختياري)
+                    رمز الدخول الأولي لفريق الإنتاج والمشرفين (اختياري)
                   </label>
                   <input
                     type={showPassword ? 'text' : 'password'}
                     value={teamPassword}
                     onChange={(e) => setTeamPassword(e.target.value)}
-                    placeholder="اتركه فارغاً لاستخدام نفس كلمة المرور مؤقتاً"
+                    placeholder="اتركه فارغاً لاستخدام نفس رمز الدخول مؤقتاً"
                     className="w-full rounded-xl border border-[#D9C39A] bg-[#FAF3E3]/50 px-3.5 py-2.5 text-sm text-[#2A140B] focus:border-[#7A111B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D8A33E]/35"
                   />
                 </div>
@@ -268,17 +281,20 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   </div>
                 )}
 
-                {defaultAccounts.length > 0 && (
+                {visibleAccounts.length > 0 && (
                   <div>
                     <label className="block text-xs font-bold text-[#4A1C16] mb-1">
                       الحساب الوظيفي المسجل
                     </label>
                     <select
-                      value={username}
+                      value={
+                        visibleAccounts.some((acc) => acc.username === username) ? username : ''
+                      }
                       onChange={(e) => setUsername(e.target.value)}
                       className="w-full rounded-xl border border-[#D9C39A] bg-[#FAF3E3]/55 px-3.5 py-2.5 text-sm font-medium text-[#2A140B] focus:border-[#7A111B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D8A33E]/35"
                     >
-                      {defaultAccounts.map((acc) => (
+                      <option value="">-- اختر الحساب الوظيفي --</option>
+                      {visibleAccounts.map((acc) => (
                         <option key={acc.username} value={acc.username}>
                           {acc.fullName} — ({ROLE_LABELS[acc.role]})
                         </option>
@@ -298,7 +314,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       onChange={(e) => setUsername(e.target.value)}
                       required
                       dir="ltr"
-                      placeholder="اسم المستخدم"
+                      placeholder="أدخل اسم المستخدم"
                       className="w-full rounded-xl border border-[#D9C39A] bg-[#FAF3E3]/45 pl-3.5 pr-10 py-2.5 text-sm text-left font-mono-num text-[#2A140B] focus:border-[#7A111B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D8A33E]/35"
                     />
                     <User className="w-4 h-4 text-[#7A111B]/75 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
