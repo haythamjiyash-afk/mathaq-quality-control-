@@ -297,7 +297,8 @@ export default function App() {
   const [prefillActionReport, setPrefillActionReport] = useState<EvaluationReport | null>(null);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
 
-  // حالة الإشعارات والمزامنة الفورية عبر Firestore
+  // حالة الإشعارات والمزامنة الفورية عبر Firestore (تُفعّل لغير المشرفين فقط)
+  const canViewNotifications = Boolean(user && user.role !== 'supervisor');
   const [evaluationsFeed, setEvaluationsFeed] = useState<SupervisorEvaluationRecord[]>([]);
   const [showNotificationsDrawer, setShowNotificationsDrawer] = useState(false);
   const [liveToast, setLiveToast] = useState<SupervisorEvaluationRecord | null>(null);
@@ -330,9 +331,9 @@ export default function App() {
     checkSession();
   }, []);
 
-  // الاشتراك الفوري في تقييمات المشرفين عند تسجيل الدخول
+  // الاشتراك الفوري في تقييمات المشرفين لمدير النظام ومسؤول الإنتاج فقط
   useEffect(() => {
-    if (!user) {
+    if (!canViewNotifications) {
       setEvaluationsFeed([]);
       setLiveToast(null);
       setShowNotificationsDrawer(false);
@@ -358,7 +359,7 @@ export default function App() {
 
           if (newlyArrived.length > 0) {
             const latest = newlyArrived[0];
-            const currentActor = normalizeArabicToken(user.fullName || user.username || '');
+            const currentActor = normalizeArabicToken(user?.fullName || user?.username || '');
             const sender = normalizeArabicToken(latest.supervisorName || '');
             if (!currentActor || sender !== currentActor) {
               setLiveToast(latest);
@@ -376,7 +377,7 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [user]);
+  }, [canViewNotifications, user]);
 
   // إخفاء تنبيه الوصول الفوري تلقائياً بعد 6 ثوانٍ
   useEffect(() => {
@@ -387,10 +388,13 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [liveToast]);
 
-  const unreadEvaluations = evaluationsFeed.filter((item) => !item.isRead);
+  const unreadEvaluations = canViewNotifications
+    ? evaluationsFeed.filter((item) => !item.isRead)
+    : [];
   const unreadCount = unreadEvaluations.length;
 
   const handleMarkSingleAsRead = async (id: string) => {
+    if (!canViewNotifications) return;
     try {
       await markEvaluationAsRead(id);
     } catch (err) {
@@ -399,6 +403,7 @@ export default function App() {
   };
 
   const handleMarkAllAsRead = async () => {
+    if (!canViewNotifications) return;
     const ids = unreadEvaluations.map((item) => item.id);
     if (ids.length === 0) return;
     try {
@@ -481,8 +486,8 @@ export default function App() {
         />
       ) : (
         <div className="min-h-screen bg-[#FAF3E3] text-[#3A1C0E] flex flex-col lg:flex-row">
-          {/* تنبيه وصول تقييم جديد لحظياً */}
-          {liveToast && (
+          {/* تنبيه وصول تقييم جديد لحظياً (لغير المشرفين فقط) */}
+          {canViewNotifications && liveToast && (
             <div className="no-print fixed top-16 lg:top-16 left-4 right-4 sm:left-auto sm:right-6 sm:w-96 z-50 bg-[#3A1214] text-[#FAF3E3] border-2 border-[#E5B856] rounded-2xl p-3.5 shadow-2xl flex items-start justify-between gap-3">
               <div className="space-y-1 min-w-0">
                 <div className="text-[11px] font-bold text-[#F7D070]">
@@ -547,28 +552,30 @@ export default function App() {
                 );
               })}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMoreMenu(false);
-                  setShowNotificationsDrawer((prev) => !prev);
-                }}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition whitespace-nowrap ${
-                  showNotificationsDrawer
-                    ? 'bg-gradient-to-r from-[#9E1726] to-[#6E0D18] text-[#F7D070] border border-[#E5B856]/50 shadow-sm'
-                    : 'text-[#FAF3E3]/85 hover:bg-[#541A1D] hover:text-[#F7D070]'
-                }`}
-              >
-                <span className="flex items-center gap-3">
-                  <Bell className="w-5 h-5 text-[#D8A33E]" />
-                  <span>الإشعارات الفورية</span>
-                </span>
-                {unreadCount > 0 && (
-                  <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#E11D48] text-white text-[11px] font-bold flex items-center justify-center">
-                    {unreadCount}
+              {canViewNotifications && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreMenu(false);
+                    setShowNotificationsDrawer((prev) => !prev);
+                  }}
+                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition whitespace-nowrap ${
+                    showNotificationsDrawer
+                      ? 'bg-gradient-to-r from-[#9E1726] to-[#6E0D18] text-[#F7D070] border border-[#E5B856]/50 shadow-sm'
+                      : 'text-[#FAF3E3]/85 hover:bg-[#541A1D] hover:text-[#F7D070]'
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    <Bell className="w-5 h-5 text-[#D8A33E]" />
+                    <span>الإشعارات الفورية</span>
                   </span>
-                )}
-              </button>
+                  {unreadCount > 0 && (
+                    <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#E11D48] text-white text-[11px] font-bold flex items-center justify-center">
+                      {unreadCount}
+                    </span>
+                  )}
+                </button>
+              )}
             </nav>
 
             <div className="p-4 border-t border-[#D8A33E]/25 bg-[#290B0D]/70 space-y-3">
@@ -837,8 +844,8 @@ export default function App() {
             </div>
           </main>
 
-          {/* قائمة الإشعارات الفورية المزامنة مع Firestore */}
-          {showNotificationsDrawer && (
+          {/* قائمة الإشعارات الفورية المزامنة مع Firestore (لغير المشرفين فقط) */}
+          {canViewNotifications && showNotificationsDrawer && (
             <div className="no-print fixed inset-x-0 bottom-16 lg:bottom-auto lg:top-16 lg:left-6 lg:right-auto z-50 px-4 lg:px-0 pb-2">
               <div className="w-full sm:max-w-md lg:w-96 bg-[#FFFDF7] border-2 border-[#E5C992] rounded-2xl shadow-2xl overflow-hidden">
                 <div className="px-4 py-3 bg-[#3A1214] text-[#FAF3E3] flex items-center justify-between gap-2 border-b border-[#D8A33E]/30">
@@ -989,7 +996,11 @@ export default function App() {
             className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-gradient-to-b from-[#6A0C16] to-[#3A050B] text-[#FAF3E3] border-t border-[#D8A33E]/45 pb-safe shadow-2xl"
             aria-label="التنقل الرئيسي"
           >
-            <div className="grid grid-cols-4 h-16 items-center">
+            <div
+              className={`grid ${
+                canViewNotifications ? 'grid-cols-4' : 'grid-cols-3'
+              } h-16 items-center`}
+            >
               <button
                 type="button"
                 onClick={() => navigateTo('home')}
@@ -1004,26 +1015,28 @@ export default function App() {
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMoreMenu(false);
-                  setShowNotificationsDrawer((prev) => !prev);
-                }}
-                className={`relative flex flex-col items-center justify-center gap-1 h-full px-1 transition ${
-                  showNotificationsDrawer ? 'text-[#F7D070] font-bold' : 'text-[#FAF3E3]/80'
-                }`}
-              >
-                <span className="relative">
-                  <Bell className="w-5 h-5" />
-                  {unreadCount > 0 && (
-                    <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#E11D48] text-white text-[10px] font-bold flex items-center justify-center">
-                      {unreadCount}
-                    </span>
-                  )}
-                </span>
-                <span className="text-[11px] leading-tight">الإشعارات</span>
-              </button>
+              {canViewNotifications && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreMenu(false);
+                    setShowNotificationsDrawer((prev) => !prev);
+                  }}
+                  className={`relative flex flex-col items-center justify-center gap-1 h-full px-1 transition ${
+                    showNotificationsDrawer ? 'text-[#F7D070] font-bold' : 'text-[#FAF3E3]/80'
+                  }`}
+                >
+                  <span className="relative">
+                    <Bell className="w-5 h-5" />
+                    {unreadCount > 0 && (
+                      <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#E11D48] text-white text-[10px] font-bold flex items-center justify-center">
+                        {unreadCount}
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[11px] leading-tight">الإشعارات</span>
+                </button>
+              )}
 
               <button
                 type="button"
