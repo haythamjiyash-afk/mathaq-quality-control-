@@ -20,6 +20,7 @@ import type {
   SystemSettings,
 } from '../../shared/types';
 import { apiRequest } from '../lib/api';
+import { publishEvaluationToCloud } from '../services/evaluationSync';
 import { RatingLabel } from './ScoreBadge';
 
 interface ScopedEvalUser extends AuthUser {
@@ -381,6 +382,32 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         setError(null);
         await loadExistingReport(saved.id);
       } else {
+        // مزامنة التقييم فوراً مع Firestore وإطلاق الإشعار لبقية الأجهزة
+        try {
+          const scoreSummary =
+            saved.overallScore !== undefined && saved.overallScore !== null
+              ? `${Number(saved.overallScore).toFixed(2)}/10 (${Number(
+                  saved.overallPercentage ?? 0
+                ).toFixed(1)}%)`
+              : liveCalculation
+              ? `${liveCalculation.overallScore.toFixed(2)}/10 (${liveCalculation.overallPercentage.toFixed(
+                  1
+                )}%)`
+              : '-';
+
+          await publishEvaluationToCloud({
+            department: saved.departmentName || selectedDept?.name || 'قسم الإنتاج',
+            supervisorName: user.fullName || user.username || 'مشرف',
+            score: scoreSummary,
+            notes:
+              notes.trim() ||
+              improvementSuggestions.trim() ||
+              `وردية ${shift === 'morning' ? 'صباحية' : 'مسائية'} · ${evaluationDate}`,
+          });
+        } catch (syncErr) {
+          console.warn('Cloud evaluation sync notice:', syncErr);
+        }
+
         setConfirmedReport(saved);
         setReviewMode(false);
         onReportSubmitted?.();
