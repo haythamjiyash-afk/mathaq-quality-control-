@@ -89,6 +89,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenCorrectiveActions,
   onOpenReports,
 }) => {
+  const isSupervisor = user.role === 'supervisor';
   const [scope, setScope] = useState<'all_submitted' | 'approved_only'>('all_submitted');
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -240,23 +241,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => exportDashboardToExcel(departmentRows)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0] min-h-[40px] whitespace-nowrap"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-[#C88A1E]" />
-            <span>Excel</span>
-          </button>
+          {!isSupervisor && (
+            <>
+              <button
+                type="button"
+                onClick={() => exportDashboardToExcel(departmentRows)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0] min-h-[40px] whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-[#C88A1E]" />
+                <span>Excel</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0] min-h-[40px] whitespace-nowrap"
-          >
-            <Printer className="w-4 h-4 text-[#6B4B3A]" />
-            <span>طباعة</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0] min-h-[40px] whitespace-nowrap"
+              >
+                <Printer className="w-4 h-4 text-[#6B4B3A]" />
+                <span>طباعة</span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -374,72 +379,74 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
-      {/* Top Performing & Needs Improvement */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white rounded-xl border border-[#E6DCC8] p-5 shadow-xs">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
-              <Award className="w-4 h-4 text-[#C88A1E]" />
-              <h3 className="text-sm font-bold text-[#3B1E10]">الأقسام الأعلى أداءً</h3>
-            </div>
-            <span className="text-xs text-[#8E6A52]">
-              {user.role === 'admin' ? 'أعلى 5 أقسام مقيّمة' : 'ضمن نطاق قسمك'}
-            </span>
-          </div>
-          {topDepartments.length === 0 ? (
-            <p className="text-xs text-[#8E6A52] py-6 text-center">
-              لا توجد أقسام مقيّمة بعد لعرض الترتيب.
-            </p>
-          ) : (
-            <div className="divide-y divide-[#F2ECE0]">
-              {topDepartments.map((d, idx) => (
-                <div key={d.departmentId} className="py-2.5 flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-mono-num w-5 h-5 rounded-md bg-[#FDF6E7] border border-[#C88A1E]/40 text-[#4A200D] font-bold flex items-center justify-center">
-                      {idx + 1}
-                    </span>
-                    <span className="font-semibold text-[#2A150B]">{d.departmentName}</span>
-                  </div>
-                  <div className="font-mono-num font-bold text-emerald-700">
-                    {d.averageScore.toFixed(2)} / 10 ({d.averagePercentage.toFixed(0)}%)
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="bg-white rounded-xl border border-[#E6DCC8] p-5 shadow-xs">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
-              <TrendingDown className="w-4 h-4 text-[#9E1B2B]" />
-              <h3 className="text-sm font-bold text-[#3B1E10]">الأقسام التي تحتاج إلى تحسين</h3>
-            </div>
-            <span className="text-xs text-[#8E6A52]">متوسط أقل من 7.0</span>
-          </div>
-          {needsImprovementDepartments.length === 0 ? (
-            <div className="py-6 text-center text-xs text-[#6B4B3A] flex flex-col items-center gap-1.5">
-              <CheckCircle2 className="w-5 h-5 text-[#C88A1E]" />
-              <span>
-                {kpis.submittedReportsCount === 0
-                  ? 'لا توجد تقييمات فعلية مسجلة بعد.'
-                  : 'جميع الأقسام المقيّمة ضمن نطاقك حاليًا بمستوى جيد أو أعلى.'}
+      {/* Top Performing & Needs Improvement (مخفية عن المشرفين) */}
+      {!isSupervisor && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="bg-white rounded-xl border border-[#E6DCC8] p-5 shadow-xs">
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2">
+                <Award className="w-4 h-4 text-[#C88A1E]" />
+                <h3 className="text-sm font-bold text-[#3B1E10]">الأقسام الأعلى أداءً</h3>
+              </div>
+              <span className="text-xs text-[#8E6A52]">
+                {user.role === 'admin' ? 'أعلى 5 أقسام مقيّمة' : 'ضمن نطاق قسمك'}
               </span>
             </div>
-          ) : (
-            <div className="divide-y divide-[#F2ECE0]">
-              {needsImprovementDepartments.map((d) => (
-                <div key={d.departmentId} className="py-2.5 flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#2A150B]">{d.departmentName}</span>
-                  <span className="font-mono-num font-bold text-[#9E1B2B]">
-                    {d.averageScore.toFixed(2)} / 10 ({d.averagePercentage.toFixed(0)}%)
-                  </span>
-                </div>
-              ))}
+            {topDepartments.length === 0 ? (
+              <p className="text-xs text-[#8E6A52] py-6 text-center">
+                لا توجد أقسام مقيّمة بعد لعرض الترتيب.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#F2ECE0]">
+                {topDepartments.map((d, idx) => (
+                  <div key={d.departmentId} className="py-2.5 flex items-center justify-between text-xs">
+                    <div className="flex items-center gap-2.5">
+                      <span className="font-mono-num w-5 h-5 rounded-md bg-[#FDF6E7] border border-[#C88A1E]/40 text-[#4A200D] font-bold flex items-center justify-center">
+                        {idx + 1}
+                      </span>
+                      <span className="font-semibold text-[#2A150B]">{d.departmentName}</span>
+                    </div>
+                    <div className="font-mono-num font-bold text-emerald-700">
+                      {d.averageScore.toFixed(2)} / 10 ({d.averagePercentage.toFixed(0)}%)
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white rounded-xl border border-[#E6DCC8] p-5 shadow-xs">
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2">
+                <TrendingDown className="w-4 h-4 text-[#9E1B2B]" />
+                <h3 className="text-sm font-bold text-[#3B1E10]">الأقسام التي تحتاج إلى تحسين</h3>
+              </div>
+              <span className="text-xs text-[#8E6A52]">متوسط أقل من 7.0</span>
             </div>
-          )}
+            {needsImprovementDepartments.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[#6B4B3A] flex flex-col items-center gap-1.5">
+                <CheckCircle2 className="w-5 h-5 text-[#C88A1E]" />
+                <span>
+                  {kpis.submittedReportsCount === 0
+                    ? 'لا توجد تقييمات فعلية مسجلة بعد.'
+                    : 'جميع الأقسام المقيّمة ضمن نطاقك حاليًا بمستوى جيد أو أعلى.'}
+                </span>
+              </div>
+            ) : (
+              <div className="divide-y divide-[#F2ECE0]">
+                {needsImprovementDepartments.map((d) => (
+                  <div key={d.departmentId} className="py-2.5 flex items-center justify-between text-xs">
+                    <span className="font-semibold text-[#2A150B]">{d.departmentName}</span>
+                    <span className="font-mono-num font-bold text-[#9E1B2B]">
+                      {d.averageScore.toFixed(2)} / 10 ({d.averagePercentage.toFixed(0)}%)
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
