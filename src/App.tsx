@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Bell,
+  CheckCheck,
   ClipboardCheck,
   FileText,
   Home,
@@ -9,6 +10,7 @@ import {
   MoreHorizontal,
   Settings,
   Wrench,
+  X,
 } from 'lucide-react';
 import type { AuthUser, EvaluationReport, UserRole } from '../shared/types';
 import { AdminSettingsView } from './components/AdminSettingsView';
@@ -22,6 +24,12 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReportsAnalyticsView } from './components/ReportsAnalyticsView';
 import { SplashScreen } from './components/SplashScreen';
 import { apiRequest, setAuthToken } from './lib/api';
+import {
+  markAllEvaluationsAsRead,
+  markEvaluationAsRead,
+  subscribeToEvaluations,
+  type SupervisorEvaluationRecord,
+} from './services/evaluationSync';
 
 type NavView = 'home' | 'dashboard' | 'evaluate' | 'reports' | 'actions' | 'admin';
 
@@ -48,6 +56,17 @@ function normalizeArabicToken(value: string): string {
     .replace(/ؤ/g, 'و')
     .replace(/ئ/g, 'ي')
     .replace(/\s+/g, ' ');
+}
+
+function formatRelativeTime(timestampMs: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - timestampMs) / 1000));
+  if (diffSec < 60) return 'الآن';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `منذ ${diffMin} د`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `منذ ${diffHours} س`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `منذ ${diffDays} ي`;
 }
 
 const DEFAULT_USER_SECTIONS: Record<string, string[]> = {
@@ -257,6 +276,12 @@ export default function App() {
   const [prefillActionReport, setPrefillActionReport] = useState<EvaluationReport | null>(null);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
 
+  // حالة الإشعارات والمزامنة الفورية عبر Firestore
+  const [evaluationsFeed, setEvaluationsFeed] = useState<SupervisorEvaluationRecord[]>([]);
+  const [showNotificationsDrawer, setShowNotificationsDrawer] = useState(false);
+  const [liveToast, setLiveToast] = useState<SupervisorEvaluationRecord | null>(null);
+  const [knownIds, setKnownIds] = useState<Set<string>>(new Set());
+
   const checkSession = async () => {
     setInitializing(true);
     try {
@@ -284,6 +309,84 @@ export default function App() {
     checkSession();
   }, []);
 
+  // الاشتراك الفوري في تقييمات المشرفين عند تسجيل الدخول
+  useEffect(() => {
+    if (!user) {
+      setEvaluationsFeed([]);
+      setLiveToast(null);
+      setShowNotificationsDrawer(false);
+      return;
+    }
+
+    let isFirstSnapshot = true;
+
+    const unsubscribe = subscribeToEvaluations(
+      (records) => {
+        setEvaluationsFeed(records);
+
+        if (isFirstSnapshot) {
+          isFirstSnapshot = false;
+          setKnownIds(new Set(records.map((r) => r.id)));
+          return;
+        }
+
+        setKnownIds((prevKnown) => {
+          const updatedKnown = new Set(prevKnown);
+          const newlyArrived = records.filter((item) => !updatedKnown.has(item.id));
+          records.forEach((item) => updatedKnown.add(item.id));
+
+          if (newlyArrived.length > 0) {
+            const latest = newlyArrived[0];
+            const currentActor = normalizeArabicToken(user.fullName || user.username || '');
+            const sender = normalizeArabicToken(latest.supervisorName || '');
+            if (!currentActor || sender !== currentActor) {
+              setLiveToast(latest);
+            }
+          }
+
+          return updatedKnown;
+        });
+      },
+      (err) => {
+        console.warn('Firestore real-time subscription notice:', err.message);
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [user]);
+
+  // إخفاء تنبيه الوصول الفوري تلقائياً بعد 6 ثوانٍ
+  useEffect(() => {
+    if (!liveToast) return;
+    const timer = window.setTimeout(() => {
+      setLiveToast(null);
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [liveToast]);
+
+  const unreadEvaluations = evaluationsFeed.filter((item) => !item.isRead);
+  const unreadCount = unreadEvaluations.length;
+
+  const handleMarkSingleAsRead = async (id: string) => {
+    try {
+      await markEvaluationAsRead(id);
+    } catch (err) {
+      console.error('Failed to mark evaluation as read:', err);
+    }
+  };
+
+  const handleMarkAllAsRead = async () => {
+    const ids = unreadEvaluations.map((item) => item.id);
+    if (ids.length === 0) return;
+    try {
+      await markAllEvaluationsAsRead(ids);
+    } catch (err) {
+      console.error('Failed to mark all evaluations as read:', err);
+    }
+  };
+
   const handleLogout = async () => {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
@@ -293,6 +396,7 @@ export default function App() {
       setAuthToken(null);
       setUser(null);
       setShowMoreMenu(false);
+      setShowNotificationsDrawer(false);
       setActiveView('home');
       await checkSession();
     }
@@ -301,6 +405,7 @@ export default function App() {
   const navigateTo = (view: NavView) => {
     if (view === 'admin' && user?.role !== 'admin') {
       setShowMoreMenu(false);
+      setShowNotificationsDrawer(false);
       setActiveView('home');
       return;
     }
@@ -309,6 +414,7 @@ export default function App() {
       setEditingReportId(null);
     }
     setShowMoreMenu(false);
+    setShowNotificationsDrawer(false);
     setActiveView(view);
   };
 
@@ -354,6 +460,46 @@ export default function App() {
         />
       ) : (
         <div className="min-h-screen bg-[#FAF3E3] text-[#3A1C0E] flex flex-col lg:flex-row">
+          {/* تنبيه وصول تقييم جديد لحظياً */}
+          {liveToast && (
+            <div className="no-print fixed top-16 lg:top-16 left-4 right-4 sm:left-auto sm:right-6 sm:w-96 z-50 bg-[#3A1214] text-[#FAF3E3] border-2 border-[#E5B856] rounded-2xl p-3.5 shadow-2xl flex items-start justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="text-[11px] font-bold text-[#F7D070]">
+                  تقييم جديد ورد الآن · {liveToast.department}
+                </div>
+                <div className="text-xs font-semibold text-white truncate">
+                  بواسطة: {liveToast.supervisorName} — النتيجة: {liveToast.score}
+                </div>
+                {liveToast.notes && (
+                  <div className="text-[11px] text-[#FAF0DC]/85 line-clamp-2">
+                    {liveToast.notes}
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleMarkSingleAsRead(liveToast.id);
+                    setLiveToast(null);
+                    setShowNotificationsDrawer(true);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[#E5B856] text-[#3A1214] text-[11px] font-extrabold hover:brightness-105 transition"
+                >
+                  عرض
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLiveToast(null)}
+                  aria-label="إغلاق التنبيه"
+                  className="p-1 rounded-lg text-[#FAF3E3]/75 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Desktop Right Sidebar */}
           <aside className="no-print hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 lg:right-0 bg-[#3A1214] text-[#FAF3E3] border-l border-[#D8A33E]/35 z-30 shadow-xl">
             <div className="p-5 border-b border-[#D8A33E]/25">
@@ -379,6 +525,29 @@ export default function App() {
                   </button>
                 );
               })}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  setShowNotificationsDrawer((prev) => !prev);
+                }}
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition whitespace-nowrap ${
+                  showNotificationsDrawer
+                    ? 'bg-gradient-to-r from-[#9E1726] to-[#6E0D18] text-[#F7D070] border border-[#E5B856]/50 shadow-sm'
+                    : 'text-[#FAF3E3]/85 hover:bg-[#541A1D] hover:text-[#F7D070]'
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  <Bell className="w-5 h-5 text-[#D8A33E]" />
+                  <span>الإشعارات الفورية</span>
+                </span>
+                {unreadCount > 0 && (
+                  <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#E11D48] text-white text-[11px] font-bold flex items-center justify-center">
+                    {unreadCount}
+                  </span>
+                )}
+              </button>
             </nav>
 
             <div className="p-4 border-t border-[#D8A33E]/25 bg-[#290B0D]/70 space-y-3">
@@ -647,6 +816,108 @@ export default function App() {
             </div>
           </main>
 
+          {/* قائمة الإشعارات الفورية المزامنة مع Firestore */}
+          {showNotificationsDrawer && (
+            <div className="no-print fixed inset-x-0 bottom-16 lg:bottom-auto lg:top-16 lg:left-6 lg:right-auto z-50 px-4 lg:px-0 pb-2">
+              <div className="w-full sm:max-w-md lg:w-96 bg-[#FFFDF7] border-2 border-[#E5C992] rounded-2xl shadow-2xl overflow-hidden">
+                <div className="px-4 py-3 bg-[#3A1214] text-[#FAF3E3] flex items-center justify-between gap-2 border-b border-[#D8A33E]/30">
+                  <div className="flex items-center gap-2">
+                    <Bell className="w-4 h-4 text-[#F7D070]" />
+                    <span className="text-xs font-extrabold">الإشعارات الفورية</span>
+                    {unreadCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-[#E11D48] text-white text-[10px] font-bold">
+                        {unreadCount} جديد
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleMarkAllAsRead}
+                        className="flex items-center gap-1 text-[11px] font-bold text-[#F7D070] hover:underline"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5" />
+                        <span>قراءة الكل</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowNotificationsDrawer(false)}
+                      aria-label="إغلاق الإشعارات"
+                      className="p-1 rounded-lg text-[#FAF3E3]/75 hover:text-white"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="max-h-80 overflow-y-auto divide-y divide-[#EFE0C0]">
+                  {evaluationsFeed.length === 0 ? (
+                    <div className="p-6 text-center text-xs font-semibold text-[#6E4B35]">
+                      لا توجد تقييمات متزامنة حتى الآن. أي تقييم يرسله المشرفون سيظهر هنا فوراً.
+                    </div>
+                  ) : (
+                    evaluationsFeed.map((item) => (
+                      <div
+                        key={item.id}
+                        className={`p-3.5 transition flex items-start justify-between gap-3 ${
+                          item.isRead ? 'bg-[#FFFDF7]' : 'bg-[#FDF4DF]'
+                        }`}
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-extrabold text-[#8E1422] truncate">
+                              {item.department}
+                            </span>
+                            {!item.isRead && (
+                              <span className="w-2 h-2 rounded-full bg-[#E11D48] shrink-0" />
+                            )}
+                          </div>
+                          <div className="text-xs font-semibold text-[#3A1214]">
+                            المشرف: {item.supervisorName} · الدرجة: <strong>{item.score}</strong>
+                          </div>
+                          {item.notes && (
+                            <div className="text-[11px] text-[#5E3A24] line-clamp-2">
+                              {item.notes}
+                            </div>
+                          )}
+                          <div className="text-[10px] text-[#7A563E]">
+                            {formatRelativeTime(item.createdAtMs)}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col items-end gap-1.5 shrink-0">
+                          {!item.isRead && (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkSingleAsRead(item.id)}
+                              className="px-2 py-1 rounded-lg bg-[#8E1422] text-white text-[10px] font-bold hover:brightness-105 transition"
+                            >
+                              تم الاطلاع
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!item.isRead) {
+                                handleMarkSingleAsRead(item.id);
+                              }
+                              navigateTo('reports');
+                            }}
+                            className="text-[10px] font-bold text-[#6E4B35] hover:text-[#8E1422] underline"
+                          >
+                            التقارير
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Extra Options Drawer for Mobile "المزيد" Tab */}
           {showMoreMenu && (
             <div className="no-print lg:hidden fixed inset-x-0 bottom-16 z-40 px-4 pb-2">
@@ -714,16 +985,21 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => navigateTo('actions')}
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  setShowNotificationsDrawer((prev) => !prev);
+                }}
                 className={`relative flex flex-col items-center justify-center gap-1 h-full px-1 transition ${
-                  activeView === 'actions' ? 'text-[#F7D070] font-bold' : 'text-[#FAF3E3]/80'
+                  showNotificationsDrawer ? 'text-[#F7D070] font-bold' : 'text-[#FAF3E3]/80'
                 }`}
               >
                 <span className="relative">
                   <Bell className="w-5 h-5" />
-                  <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#E11D48] text-white text-[10px] font-bold flex items-center justify-center">
-                    3
-                  </span>
+                  {unreadCount > 0 && (
+                    <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#E11D48] text-white text-[10px] font-bold flex items-center justify-center">
+                      {unreadCount}
+                    </span>
+                  )}
                 </span>
                 <span className="text-[11px] leading-tight">الإشعارات</span>
               </button>
@@ -741,7 +1017,10 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setShowMoreMenu((prev) => !prev)}
+                onClick={() => {
+                  setShowNotificationsDrawer(false);
+                  setShowMoreMenu((prev) => !prev);
+                }}
                 className={`relative flex flex-col items-center justify-center gap-1 h-full px-1 transition ${
                   showMoreMenu || activeView === 'dashboard' || activeView === 'admin'
                     ? 'text-[#F7D070] font-bold'
