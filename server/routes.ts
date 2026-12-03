@@ -40,6 +40,67 @@ function getAssignedDepartmentIdsForSupervisor(supervisorId: number | null): num
   return rows.map((r) => r.department_id);
 }
 
+function findDuplicateSubmittedEvaluation(params: {
+  departmentId: number;
+  evaluationDate: string;
+  shift: ShiftType;
+  excludeReportId?: number;
+}): {
+  id: number;
+  reportNumber: string;
+  evaluationDate: string;
+  shift: ShiftType;
+  supervisorName: string;
+  evaluationTime: string;
+} | null {
+  const sql = params.excludeReportId
+    ? `SELECT id, report_number, evaluation_date, shift, supervisor_name_snapshot, evaluation_time
+       FROM reports
+       WHERE department_id = ?
+         AND evaluation_date = ?
+         AND shift = ?
+         AND status != 'draft'
+         AND id != ?
+       ORDER BY id DESC
+       LIMIT 1`
+    : `SELECT id, report_number, evaluation_date, shift, supervisor_name_snapshot, evaluation_time
+       FROM reports
+       WHERE department_id = ?
+         AND evaluation_date = ?
+         AND shift = ?
+         AND status != 'draft'
+       ORDER BY id DESC
+       LIMIT 1`;
+
+  const row = (
+    params.excludeReportId
+      ? db
+          .prepare(sql)
+          .get(params.departmentId, params.evaluationDate, params.shift, params.excludeReportId)
+      : db.prepare(sql).get(params.departmentId, params.evaluationDate, params.shift)
+  ) as
+    | {
+        id: number;
+        report_number: string;
+        evaluation_date: string;
+        shift: ShiftType;
+        supervisor_name_snapshot: string;
+        evaluation_time: string;
+      }
+    | undefined;
+
+  if (!row) return null;
+
+  return {
+    id: row.id,
+    reportNumber: row.report_number,
+    evaluationDate: row.evaluation_date,
+    shift: row.shift,
+    supervisorName: row.supervisor_name_snapshot || '',
+    evaluationTime: row.evaluation_time || '',
+  };
+}
+
 // ============================================================================
 // Health & Auth Routes
 // ============================================================================
@@ -881,6 +942,31 @@ function mapReportRow(r: any) {
   };
 }
 
+apiRouter.get('/reports/check-duplicate', requireAuth, (req: AuthenticatedRequest, res) => {
+  const departmentId = Number(req.query.departmentId);
+  const evaluationDate = String(req.query.evaluationDate || todayDateStr()).slice(0, 10);
+  const shift: ShiftType = req.query.shift === 'evening' ? 'evening' : 'morning';
+  const excludeReportId = req.query.excludeReportId ? Number(req.query.excludeReportId) : undefined;
+
+  if (!departmentId || !Number.isFinite(departmentId)) {
+    res.json({ duplicate: false, existingReport: null });
+    return;
+  }
+
+  const existing = findDuplicateSubmittedEvaluation({
+    departmentId,
+    evaluationDate,
+    shift,
+    excludeReportId,
+  });
+
+  res.json({
+    duplicate: Boolean(existing),
+    message: existing ? 'لقد تم التقييم سابقاً' : null,
+    existingReport: existing,
+  });
+});
+
 apiRouter.get('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
   const user = req.user!;
   const { departmentId, supervisorId, shift, status, ratingLabel, from, to, search } = req.query as Record<
@@ -1076,6 +1162,28 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
     return;
   }
 
+  const evalDate = evaluationDate || todayDateStr();
+  const evalTime = evaluationTime || new Date().toTimeString().slice(0, 5);
+  const evalShift: ShiftType = shift === 'evening' ? 'evening' : 'morning';
+  const isSubmitting = action !== 'draft';
+
+  if (isSubmitting) {
+    const duplicate = findDuplicateSubmittedEvaluation({
+      departmentId: dept.id,
+      evaluationDate: evalDate,
+      shift: evalShift,
+    });
+
+    if (duplicate) {
+      res.status(409).json({
+        error: 'لقد تم التقييم سابقاً',
+        code: 'DUPLICATE_EVALUATION',
+        existingReport: duplicate,
+      });
+      return;
+    }
+  }
+
   const activeCriteria = db
     .prepare(
       `SELECT id, title, description, sort_order, is_required
@@ -1112,7 +1220,6 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
     }
   }
 
-  const isSubmitting = action !== 'draft';
   if (isSubmitting) {
     for (const c of activeCriteria) {
       const entry = scoreMap.get(c.id);
@@ -1171,9 +1278,6 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
     ratingColor = calc.ratingColor;
   }
 
-  const evalDate = evaluationDate || todayDateStr();
-  const evalTime = evaluationTime || new Date().toTimeString().slice(0, 5);
-  const evalShift: ShiftType = shift === 'evening' ? 'evening' : 'morning';
   const supName = user.role === 'supervisor' ? user.fullName : dept.supervisor_name || user.fullName;
   const supId = user.role === 'supervisor' ? user.supervisorId : dept.supervisor_id ?? null;
 
@@ -1315,6 +1419,28 @@ apiRouter.put('/reports/:id', requireAuth, (req: AuthenticatedRequest, res) => {
     action?: 'draft' | 'submit';
   };
 
+  const nextEvalDate = evaluationDate || existing.evaluation_date;
+  const nextShift: ShiftType = shift || existing.shift;
+  const isSubmitting = action !== 'draft';
+
+  if (isSubmitting) {
+    const duplicate = findDuplicateSubmittedEvaluation({
+      departmentId: existing.department_id,
+      evaluationDate: nextEvalDate,
+      shift: nextShift,
+      excludeReportId: reportId,
+    });
+
+    if (duplicate) {
+      res.status(409).json({
+        error: 'لقد تم التقييم سابقاً',
+        code: 'DUPLICATE_EVALUATION',
+        existingReport: duplicate,
+      });
+      return;
+    }
+  }
+
   const snapshots = db
     .prepare(`SELECT * FROM criteria_snapshots WHERE report_id = ? ORDER BY sort_order ASC`)
     .all(reportId) as Array<any>;
@@ -1330,7 +1456,6 @@ apiRouter.put('/reports/:id', requireAuth, (req: AuthenticatedRequest, res) => {
     }
   }
 
-  const isSubmitting = action !== 'draft';
   if (isSubmitting) {
     for (const snap of snapshots) {
       const entry = scoreMap.get(snap.id);
@@ -1384,9 +1509,9 @@ apiRouter.put('/reports/:id', requireAuth, (req: AuthenticatedRequest, res) => {
         updated_at = datetime('now')
        WHERE id = ?`
     ).run(
-      evaluationDate || existing.evaluation_date,
+      nextEvalDate,
       evaluationTime || existing.evaluation_time,
-      shift || existing.shift,
+      nextShift,
       user.id,
       user.fullName,
       criteriaAverage,
