@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -21,6 +21,10 @@ import type {
 } from '../../shared/types';
 import { apiRequest } from '../lib/api';
 import { publishEvaluationToCloud } from '../services/evaluationSync';
+import {
+  DuplicateEvaluationGuardBanner,
+  type DuplicateReportInfo,
+} from './DuplicateEvaluationGuardBanner';
 import { RatingLabel } from './ScoreBadge';
 
 interface ScopedEvalUser extends AuthUser {
@@ -86,7 +90,7 @@ function isDepartmentAllowed(
 ): boolean {
   if (user.role === 'admin') return true;
   const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
-  if (assigned.length === 0) return true; // السماح بالعرض عند عدم وجود إسناد صريح في الجلسة
+  if (assigned.length === 0) return true;
 
   const cleanName = normalizeArabicToken(deptName || '');
   const cleanId = deptId !== undefined ? String(deptId).trim() : '';
@@ -101,6 +105,18 @@ function isDepartmentAllowed(
       (cleanId && cleanId === rawToken)
     );
   });
+}
+
+function isNetworkOnlyError(err: any): boolean {
+  if (!err) return false;
+  if (typeof err.status === 'number' && err.status > 0) return false;
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('load failed')
+  );
 }
 
 export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
@@ -134,6 +150,12 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       : `sub-${Date.now()}-${Math.random()}`
   );
 
+  // Duplicate Guard State
+  const [isDuplicateLocked, setIsDuplicateLocked] = useState(false);
+  const [submittedDuplicateInfo, setSubmittedDuplicateInfo] = useState<DuplicateReportInfo | null>(
+    null
+  );
+
   // UI Flow State
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -152,7 +174,16 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     return drafts.filter((d) => isDepartmentAllowed(user, d.departmentName, d.departmentId));
   }, [drafts, user]);
 
-  // Load initial departments, settings, and existing drafts safely on static hosting
+  const handleDuplicateStatusChange = useCallback((found: boolean) => {
+    setIsDuplicateLocked(found);
+  }, []);
+
+  // Reset duplicate submission lock when department/date/shift changes
+  useEffect(() => {
+    setSubmittedDuplicateInfo(null);
+    setError((prev) => (prev === 'لقد تم التقييم سابقاً' ? null : prev));
+  }, [selectedDeptId, evaluationDate, shift]);
+
   useEffect(() => {
     const loadBase = async () => {
       setLoading(true);
@@ -196,7 +227,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         } else {
           setSelectedDeptId(null);
         }
-      } catch (err: any) {
+      } catch {
         setDepartments(FALLBACK_DEPARTMENTS);
         setSelectedDeptId(initialDepartmentId || FALLBACK_DEPARTMENTS[0]?.id || null);
       } finally {
@@ -249,11 +280,10 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       setCriterionNotes(nextNotes);
       setSnapshotMap(nextSnap);
     } catch (err: any) {
-      setError(err.message || 'تعذر تحميل التقرير المطلوب');
+      setError(err?.message || 'تعذر تحميل التقرير المطلوب');
     }
   };
 
-  // Load criteria whenever department changes (with fallback to 9 standard criteria)
   useEffect(() => {
     if (!selectedDeptId || activeReportId) return;
 
@@ -288,7 +318,6 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     [allowedDepartments, selectedDeptId]
   );
 
-  // Live automatic calculation preview
   const liveCalculation = useMemo(() => {
     if (criteria.length === 0) return null;
     const numericList: number[] = [];
@@ -352,6 +381,9 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   };
 
   const validateForSubmit = (): string | null => {
+    if (isDuplicateLocked || submittedDuplicateInfo) {
+      return 'لقد تم التقييم سابقاً';
+    }
     if (!selectedDeptId || !selectedDept) return 'يرجى اختيار قسم مسموح ضمن صلاحياتك أولاً';
     if (criteria.length === 0) return 'لا توجد معايير تقييم لهذا القسم';
     for (const c of criteria) {
@@ -422,6 +454,8 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
 
   const handleSaveOrSubmit = async (action: 'draft' | 'submit') => {
     setError(null);
+    setSubmittedDuplicateInfo(null);
+
     if (action === 'submit') {
       const validationError = validateForSubmit();
       if (validationError) {
@@ -433,8 +467,8 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     setSubmitting(true);
     try {
       let saved: EvaluationReport = buildLocalReportFallback(action);
+      let persistedViaApi = false;
 
-      // محاولة الحفظ عبر API إن كان متاحاً دون إيقاف الإرسال السحابي عند فشله
       try {
         if (activeReportId) {
           const payload = {
@@ -459,7 +493,10 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
               body: JSON.stringify(payload),
             }
           );
-          if (res?.report) saved = res.report;
+          if (res?.report) {
+            saved = res.report;
+            persistedViaApi = true;
+          }
         } else {
           const payload = {
             departmentId: selectedDeptId,
@@ -483,9 +520,34 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             method: 'POST',
             body: JSON.stringify(payload),
           });
-          if (res?.report) saved = res.report;
+          if (res?.report) {
+            saved = res.report;
+            persistedViaApi = true;
+          }
         }
-      } catch (apiErr) {
+      } catch (apiErr: any) {
+        const msg = apiErr?.message || '';
+        const isDup =
+          apiErr?.status === 409 ||
+          apiErr?.code === 'DUPLICATE_EVALUATION' ||
+          msg.includes('لقد تم التقييم سابقاً');
+
+        if (isDup) {
+          setIsDuplicateLocked(true);
+          if (apiErr?.existingReport) {
+            setSubmittedDuplicateInfo(apiErr.existingReport as DuplicateReportInfo);
+          }
+          setError('لقد تم التقييم سابقاً');
+          setReviewMode(false);
+          return;
+        }
+
+        if (!isNetworkOnlyError(apiErr)) {
+          setError(msg || 'تعذر حفظ أو إرسال التقييم');
+          setReviewMode(false);
+          return;
+        }
+
         console.warn('Static/offline API fallback used:', apiErr);
       }
 
@@ -504,16 +566,18 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
               ).toFixed(1)}%)`
             : '-';
 
-        // النشر المباشر إلى Firestore لإطلاق الإشعار الفوري في بقية الأجهزة
-        await publishEvaluationToCloud({
-          department: saved.departmentName || selectedDept?.name || 'السفري',
-          supervisorName: user.fullName || user.username || selectedDept?.supervisorName || 'مشرف',
-          score: scoreSummary,
-          notes:
-            notes.trim() ||
-            improvementSuggestions.trim() ||
-            `وردية ${shift === 'morning' ? 'صباحية' : 'مسائية'} · ${evaluationDate}`,
-        });
+        if (persistedViaApi || saved.reportNumber) {
+          await publishEvaluationToCloud({
+            department: saved.departmentName || selectedDept?.name || 'السفري',
+            supervisorName:
+              user.fullName || user.username || selectedDept?.supervisorName || 'مشرف',
+            score: scoreSummary,
+            notes:
+              notes.trim() ||
+              improvementSuggestions.trim() ||
+              `وردية ${shift === 'morning' ? 'صباحية' : 'مسائية'} · ${evaluationDate}`,
+          });
+        }
 
         setConfirmedReport(saved);
         setReviewMode(false);
@@ -538,6 +602,8 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     setAttachments([]);
     setReviewMode(false);
     setError(null);
+    setSubmittedDuplicateInfo(null);
+    setIsDuplicateLocked(false);
     setSelectedDeptId(allowedDepartments[0]?.id || null);
     setSubmissionToken(
       typeof crypto !== 'undefined' && crypto.randomUUID
@@ -551,7 +617,6 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     return <div className="p-8 text-center text-sm text-[#6B4B3A]">جاري تحميل نموذج التقييم...</div>;
   }
 
-  // Confirmation Screen after successful submit
   if (confirmedReport) {
     return (
       <div className="max-w-xl mx-auto bg-white rounded-2xl border border-[#E6DCC8] p-6 sm:p-8 text-center space-y-5 shadow-xs">
@@ -750,7 +815,18 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         )}
       </div>
 
-      {error && (
+      {/* Duplicate Guard Banner + General Error */}
+      <DuplicateEvaluationGuardBanner
+        departmentId={selectedDeptId || undefined}
+        evaluationDate={evaluationDate}
+        shift={shift}
+        editingReportId={activeReportId}
+        submitError={error && error.includes('لقد تم التقييم سابقاً') ? error : null}
+        submittedDuplicateInfo={submittedDuplicateInfo}
+        onDuplicateStatusChange={handleDuplicateStatusChange}
+      />
+
+      {error && !error.includes('لقد تم التقييم سابقاً') && (
         <div className="rounded-xl border border-[#9E1B2B]/30 bg-[#FDEEEF] px-4 py-3 flex items-center gap-2 text-xs font-semibold text-[#9E1B2B]">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
@@ -804,7 +880,6 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Quick-tap 0..10 buttons for fast mobile/tablet entry */}
                   <div className="flex flex-wrap gap-1.5 pt-1">
                     {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => {
                       const active = currentVal !== '' && Number(currentVal) === num;
@@ -916,7 +991,6 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
               </div>
             </div>
 
-            {/* Image Attachments */}
             <div className="space-y-2">
               <label className="block text-xs font-semibold text-[#4A200D]">
                 صور توثيقية ومرفقات (اختياري — بحد أقصى 5 صور)
@@ -1011,6 +1085,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
 
               <button
                 type="button"
+                disabled={isDuplicateLocked || Boolean(submittedDuplicateInfo)}
                 onClick={() => {
                   const vErr = validateForSubmit();
                   if (vErr) {
@@ -1021,10 +1096,14 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
                   setReviewMode(true);
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
-                className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-[#9E1B2B] px-6 py-3 text-sm font-semibold text-white hover:bg-[#7F1422] shadow-sm min-h-[46px]"
+                className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-[#9E1B2B] px-6 py-3 text-sm font-semibold text-white hover:bg-[#7F1422] disabled:opacity-50 disabled:cursor-not-allowed shadow-sm min-h-[46px]"
               >
                 <FileCheck2 className="w-4 h-4 text-[#E5A93B]" />
-                <span>مراجعة التقرير قبل الإرسال</span>
+                <span>
+                  {isDuplicateLocked || submittedDuplicateInfo
+                    ? 'لقد تم التقييم سابقاً'
+                    : 'مراجعة التقرير قبل الإرسال'}
+                </span>
               </button>
             </div>
           </div>
@@ -1120,12 +1199,18 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             </button>
             <button
               type="button"
-              disabled={submitting}
+              disabled={submitting || isDuplicateLocked || Boolean(submittedDuplicateInfo)}
               onClick={() => handleSaveOrSubmit('submit')}
               className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-[#9E1B2B] px-6 py-3 text-sm font-semibold text-white hover:bg-[#7F1422] disabled:opacity-60 shadow-sm min-h-[46px]"
             >
               <Send className="w-4 h-4 text-[#E5A93B]" />
-              <span>{submitting ? 'جاري الإرسال والحفظ...' : 'اعتماد وإرسال التقرير نهائيًا'}</span>
+              <span>
+                {submitting
+                  ? 'جاري الإرسال والحفظ...'
+                  : isDuplicateLocked || submittedDuplicateInfo
+                    ? 'لقد تم التقييم سابقاً'
+                    : 'اعتماد وإرسال التقرير نهائيًا'}
+              </span>
             </button>
           </div>
         </div>
