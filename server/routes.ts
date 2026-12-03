@@ -220,6 +220,92 @@ apiRouter.get('/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json({ user: req.user });
 });
 
+apiRouter.post('/auth/change-password', requireAuth, (req: AuthenticatedRequest, res) => {
+  const { currentPassword, newPassword } = req.body as {
+    currentPassword?: string;
+    newPassword?: string;
+  };
+
+  if (!currentPassword || !newPassword) {
+    res.status(400).json({ error: 'يرجى إدخال كلمة المرور الحالية وكلمة المرور الجديدة' });
+    return;
+  }
+
+  const trimmedNew = newPassword.trim();
+  if (trimmedNew.length < 6) {
+    res.status(400).json({ error: 'يجب أن تكون كلمة المرور الجديدة 6 أحرف على الأقل' });
+    return;
+  }
+
+  if (currentPassword === trimmedNew) {
+    res.status(400).json({ error: 'يجب أن تكون كلمة المرور الجديدة مختلفة عن كلمة المرور الحالية' });
+    return;
+  }
+
+  const userRow = db
+    .prepare(
+      `SELECT id, username, full_name, role, password_hash, password_salt, is_active
+       FROM users WHERE id = ?`
+    )
+    .get(req.user!.id) as
+    | {
+        id: number;
+        username: string;
+        full_name: string;
+        role: UserRole;
+        password_hash: string;
+        password_salt: string;
+        is_active: number;
+      }
+    | undefined;
+
+  if (!userRow || !userRow.is_active) {
+    res.status(403).json({ error: 'الحساب غير متاح أو موقوف' });
+    return;
+  }
+
+  const isCurrentValid = verifyPassword(
+    currentPassword,
+    userRow.password_hash,
+    userRow.password_salt
+  );
+
+  if (!isCurrentValid) {
+    res.status(401).json({ error: 'كلمة المرور الحالية غير صحيحة' });
+    return;
+  }
+
+  const nextCreds = hashPassword(trimmedNew);
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE users
+       SET password_hash = ?, password_salt = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nextCreds.hash, nextCreds.salt, userRow.id);
+
+    if (req.sessionTokenHash) {
+      db.prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`).run(
+        userRow.id,
+        req.sessionTokenHash
+      );
+    }
+  });
+  tx();
+
+  writeAuditLog({
+    userId: userRow.id,
+    userName: userRow.full_name,
+    userRole: userRow.role,
+    action: 'CHANGE_PASSWORD',
+    entityType: 'user',
+    entityId: userRow.id,
+    details: `تغيير كلمة المرور ذاتياً للحساب (${userRow.username})`,
+  });
+
+  res.json({ ok: true, message: 'تم تحديث كلمة المرور بنجاح' });
+});
+
 // ============================================================================
 // Dashboard Route
 // ============================================================================
@@ -424,7 +510,6 @@ apiRouter.get('/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
     .sort((a, b) => a.averageScore - b.averageScore)
     .slice(0, 5);
 
-  // Trend series by evaluation_date (last 14 days with data)
   const dateMap = new Map<string, { sum: number; count: number }>();
   for (const r of submittedReports) {
     const existing = dateMap.get(r.evaluation_date) || { sum: 0, count: 0 };
@@ -551,7 +636,7 @@ apiRouter.post('/departments', requireAuth, requireRole('admin'), (req: Authenti
       details: `إضافة قسم جديد: ${cleanName}`,
     });
     res.status(201).json({ id: deptId });
-  } catch (err: any) {
+  } catch {
     res.status(400).json({ error: 'تعذر إضافة القسم، تأكد من عدم تكرار الاسم أو الرمز' });
   }
 });
@@ -725,7 +810,6 @@ apiRouter.delete('/criteria/:id', requireAuth, requireRole('admin'), (req: Authe
     return;
   }
 
-  // Soft-disable so active templates stay clean and historical snapshots remain untouched
   db.prepare(`UPDATE evaluation_criteria SET is_active = 0, updated_at = datetime('now') WHERE id = ?`).run(critId);
 
   writeAuditLog({
@@ -817,7 +901,6 @@ apiRouter.get('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
       params.push(...assigned, user.id);
     }
   } else {
-    // Production manager & Admin don't see other users' unsubmitted private drafts unless explicitly queried or theirs
     if (!status || status !== 'draft') {
       sql += ` AND (status != 'draft' OR created_by_user_id = ?)`;
       params.push(user.id);
@@ -939,7 +1022,7 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
     notes,
     improvementSuggestions,
     attachments,
-    action, // 'draft' | 'submit'
+    action,
     submissionToken,
   } = req.body as {
     departmentId?: number;
@@ -1049,7 +1132,6 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
     }
   }
 
-  // Validate attachments safely
   const safeAttachments: Array<{ fileName: string; mimeType: string; fileDataUrl: string }> = [];
   if (Array.isArray(attachments)) {
     for (const att of attachments.slice(0, 5)) {
@@ -1419,10 +1501,8 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
     .prepare(`SELECT * FROM reports ${whereBase} ORDER BY evaluation_date DESC, id DESC`)
     .all(...params) as Array<any>;
 
-  // Daily
   const dailyReports = allReports.filter((r) => r.evaluation_date === targetDate).map(mapReportRow);
 
-  // Weekly (last 7 days vs prior 7 days)
   const dEnd = new Date(targetDate);
   const dStart = new Date(dEnd);
   dStart.setDate(dStart.getDate() - 6);
@@ -1442,7 +1522,6 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
     (r) => r.evaluation_date >= wPrevStartStr && r.evaluation_date <= wPrevEndStr
   );
 
-  // Monthly (last 30 days)
   const mStart = new Date(dEnd);
   mStart.setDate(mStart.getDate() - 29);
   const mStartStr = mStart.toISOString().slice(0, 10);
@@ -1501,7 +1580,6 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
       };
     });
 
-  // Supervisor Performance Report (separates follow-up activity count from department result averages)
   let supSql = `
     SELECT s.id, s.display_name, u.id as user_id
     FROM supervisors s
@@ -1547,11 +1625,9 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
       supervisorName: sup.display_name,
       assignedDepartmentsCount: assignedDepts.length,
       assignedDepartmentNames: assignedDepts.map((d) => d.name),
-      // Independent follow-up indicator (NOT merged into quality score)
       evaluationsSubmittedCount: supReports.length,
       activeMonitoringDaysCount: activeDates.size,
       approvedReportsCount: supReports.filter((r) => r.status === 'approved').length,
-      // Quality outcome of assigned departments
       departmentsAverageScore,
       departmentsAveragePercentage:
         departmentsAverageScore !== null ? round2((departmentsAverageScore / 10) * 100) : null,
@@ -1822,7 +1898,7 @@ apiRouter.put('/corrective-actions/:id', requireAuth, (req: AuthenticatedRequest
 // Admin Users, Supervisors, Settings & Backup/Restore Routes
 // ============================================================================
 
-apiRouter.get('/supervisors', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.get('/supervisors', requireAuth, (_req, res) => {
   const rows = db
     .prepare(
       `SELECT s.id, s.user_id, u.username, s.display_name, s.phone, s.notes, s.is_active
