@@ -5,6 +5,7 @@ import {
   ClipboardCheck,
   FileText,
   Home,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   MoreHorizontal,
@@ -232,6 +233,184 @@ export function attachUserSectionScope(rawUser: AuthUser): ScopedAuthUser {
   };
 }
 
+function ChangePasswordDialog({
+  isOpen,
+  onClose,
+  userName,
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+  userName: string;
+}) {
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+
+  if (!isOpen) return null;
+
+  const inputType = showPasswords ? 'text' : 'password';
+
+  const handleClose = () => {
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setShowPasswords(false);
+    setError(null);
+    setSuccess(null);
+    onClose();
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccess(null);
+
+    const trimmedNew = newPassword.trim();
+    if (trimmedNew.length < 6) {
+      setError('يجب أن تكون كلمة المرور الجديدة 6 أحرف على الأقل');
+      return;
+    }
+    if (currentPassword === trimmedNew) {
+      setError('اختر كلمة مرور جديدة مختلفة عن كلمة المرور الحالية');
+      return;
+    }
+    if (trimmedNew !== confirmPassword.trim()) {
+      setError('تأكيد كلمة المرور الجديدة غير متطابق');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await apiRequest<{ ok?: boolean; message?: string }>(
+        '/api/auth/change-password',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            currentPassword,
+            newPassword: trimmedNew,
+          }),
+        }
+      );
+
+      setSuccess(res?.message || 'تم تحديث كلمة المرور بنجاح');
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تغيير كلمة المرور، تحقق من كلمة المرور الحالية');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      dir="rtl"
+      className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+    >
+      <div className="w-full max-w-md rounded-2xl bg-[#FFFDF7] border-2 border-[#E2B24E] shadow-2xl overflow-hidden">
+        <div className="px-5 py-3.5 bg-gradient-to-r from-[#8F1523] to-[#570912] text-white flex items-center justify-between border-b border-[#E2B24E]/50">
+          <div>
+            <h2 className="text-base font-extrabold text-[#F7D070]">تغيير كلمة المرور</h2>
+            <p className="text-[11px] text-[#FAF0DC]/85 mt-0.5">الحساب: {userName}</p>
+          </div>
+          <button
+            type="button"
+            onClick={handleClose}
+            aria-label="إغلاق نافذة تغيير كلمة المرور"
+            className="p-1.5 rounded-lg text-[#FAF3E3]/80 hover:bg-white/10 hover:text-white transition"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5 text-[#3A1C0E]">
+          <div>
+            <label className="block text-xs font-bold mb-1">كلمة المرور الحالية</label>
+            <input
+              type={inputType}
+              required
+              autoComplete="current-password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              className="w-full rounded-xl border border-[#DFC086] bg-white px-3 py-2 text-sm focus:border-[#8E1422] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold mb-1">كلمة المرور الجديدة (6 أحرف فأكثر)</label>
+            <input
+              type={inputType}
+              required
+              minLength={6}
+              autoComplete="new-password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              className="w-full rounded-xl border border-[#DFC086] bg-white px-3 py-2 text-sm focus:border-[#8E1422] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold mb-1">تأكيد كلمة المرور الجديدة</label>
+            <input
+              type={inputType}
+              required
+              minLength={6}
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              className="w-full rounded-xl border border-[#DFC086] bg-white px-3 py-2 text-sm focus:border-[#8E1422] focus:outline-none"
+            />
+          </div>
+
+          <label className="flex items-center gap-2 text-xs font-semibold text-[#5E3A24] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={showPasswords}
+              onChange={(e) => setShowPasswords(e.target.checked)}
+              className="rounded border-[#DFC086] text-[#8E1422]"
+            />
+            إظهار كلمات المرور أثناء الكتابة
+          </label>
+
+          {error && (
+            <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-bold text-red-700">
+              {error}
+            </div>
+          )}
+
+          {success && (
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-bold text-emerald-800">
+              {success}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={handleClose}
+              className="rounded-xl border border-[#DFC086] bg-[#FAF3E3] px-4 py-2 text-xs font-bold text-[#5E3A24] hover:bg-[#F3E5C8] transition"
+            >
+              إغلاق
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-xl bg-gradient-to-b from-[#A31929] to-[#6E0D18] border border-[#E5B856]/60 px-5 py-2 text-xs font-extrabold text-white hover:brightness-105 disabled:opacity-60 transition"
+            >
+              {submitting ? 'جاري الحفظ...' : 'حفظ كلمة المرور'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 interface ErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
@@ -296,8 +475,8 @@ export default function App() {
   const [editingReportId, setEditingReportId] = useState<number | null>(null);
   const [prefillActionReport, setPrefillActionReport] = useState<EvaluationReport | null>(null);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
 
-  // حالة الإشعارات والمزامنة الفورية عبر Firestore (تُفعّل لغير المشرفين فقط)
   const canViewNotifications = Boolean(user && user.role !== 'supervisor');
   const [evaluationsFeed, setEvaluationsFeed] = useState<SupervisorEvaluationRecord[]>([]);
   const [showNotificationsDrawer, setShowNotificationsDrawer] = useState(false);
@@ -331,7 +510,6 @@ export default function App() {
     checkSession();
   }, []);
 
-  // الاشتراك الفوري في تقييمات المشرفين لمدير النظام ومسؤول الإنتاج فقط
   useEffect(() => {
     if (!canViewNotifications) {
       setEvaluationsFeed([]);
@@ -379,7 +557,6 @@ export default function App() {
     };
   }, [canViewNotifications, user]);
 
-  // إخفاء تنبيه الوصول الفوري تلقائياً بعد 6 ثوانٍ
   useEffect(() => {
     if (!liveToast) return;
     const timer = window.setTimeout(() => {
@@ -423,6 +600,7 @@ export default function App() {
       setUser(null);
       setShowMoreMenu(false);
       setShowNotificationsDrawer(false);
+      setShowChangePasswordModal(false);
       setActiveView('home');
       await checkSession();
     }
@@ -486,6 +664,12 @@ export default function App() {
         />
       ) : (
         <div className="min-h-screen bg-[#FAF3E3] text-[#3A1C0E] flex flex-col lg:flex-row">
+          <ChangePasswordDialog
+            isOpen={showChangePasswordModal}
+            onClose={() => setShowChangePasswordModal(false)}
+            userName={user.fullName}
+          />
+
           {/* تنبيه وصول تقييم جديد لحظياً (لغير المشرفين فقط) */}
           {canViewNotifications && liveToast && (
             <div className="no-print fixed top-16 lg:top-16 left-4 right-4 sm:left-auto sm:right-6 sm:w-96 z-50 bg-[#3A1214] text-[#FAF3E3] border-2 border-[#E5B856] rounded-2xl p-3.5 shadow-2xl flex items-start justify-between gap-3">
@@ -551,6 +735,15 @@ export default function App() {
                   </button>
                 );
               })}
+
+              <button
+                type="button"
+                onClick={() => setShowChangePasswordModal(true)}
+                className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition whitespace-nowrap text-[#FAF3E3]/85 hover:bg-[#541A1D] hover:text-[#F7D070]"
+              >
+                <KeyRound className="w-5 h-5 text-[#D8A33E]" />
+                <span>تغيير كلمة المرور</span>
+              </button>
 
               {canViewNotifications && (
                 <button
@@ -787,6 +980,15 @@ export default function App() {
                       <span className="block text-[11px] text-[#F7D070]">بخطوات بسيطة وسريعة</span>
                     </span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowChangePasswordModal(true)}
+                    className="w-full rounded-2xl bg-[#FFFDF8] hover:bg-[#FDF5E4] text-[#3A1214] border border-[#E2B24E] py-2.5 px-4 shadow-sm transition flex items-center justify-center gap-2 text-xs font-extrabold"
+                  >
+                    <KeyRound className="w-4 h-4 text-[#8E1422]" />
+                    <span>تغيير كلمة المرور الخاصة بحسابي</span>
+                  </button>
                 </div>
               )}
 
@@ -965,6 +1167,17 @@ export default function App() {
                 >
                   <span>الإجراءات التصحيحية</span>
                   <Wrench className="w-4 h-4 text-[#8E1422]" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreMenu(false);
+                    setShowChangePasswordModal(true);
+                  }}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold text-[#3A1214] hover:bg-[#FAF3E3]"
+                >
+                  <span>تغيير كلمة المرور</span>
+                  <KeyRound className="w-4 h-4 text-[#8E1422]" />
                 </button>
                 {user.role === 'admin' && (
                   <button
