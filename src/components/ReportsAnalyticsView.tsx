@@ -1661,7 +1661,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                   <span className="text-[#6B4B3A]">المشرف: </span>
                   <strong className="text-[#3B1E10]">{selectedReport.supervisorName}</strong>
                   <span className="mx-2 text-[#D8CBB3]">·</span>
-                  <span className="font-mono-num text-[#6B4B3A]">
+                  <span dir="ltr" className="font-mono-num text-[#6B4B3A] inline-block">
                     {selectedReport.evaluationDate} {selectedReport.evaluationTime}
                   </span>
                 </div>
@@ -1677,7 +1677,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
               <div className="grid grid-cols-3 gap-3 text-center">
                 <div className="border border-[#E6DCC8] rounded-xl p-3">
                   <div className="text-[11px] text-[#6B4B3A]">متوسط المعايير</div>
-                  <div className="font-mono-num text-lg font-bold text-[#3B1E10]">
+                  <div dir="ltr" className="font-mono-num text-lg font-bold text-[#3B1E10]">
                     {selectedReport.criteriaAverage !== null &&
                     selectedReport.criteriaAverage !== undefined
                       ? `${Number(selectedReport.criteriaAverage).toFixed(2)} / 10`
@@ -1686,7 +1686,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 </div>
                 <div className="border border-[#E6DCC8] rounded-xl p-3">
                   <div className="text-[11px] text-[#6B4B3A]">درجة الانضباط</div>
-                  <div className="font-mono-num text-lg font-bold text-[#3B1E10]">
+                  <div dir="ltr" className="font-mono-num text-lg font-bold text-[#3B1E10]">
                     {selectedReport.disciplineScore !== null &&
                     selectedReport.disciplineScore !== undefined
                       ? `${Number(selectedReport.disciplineScore).toFixed(2)} / 10`
@@ -1695,7 +1695,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 </div>
                 <div className="border border-[#C88A1E]/50 bg-[#FDF6E7] rounded-xl p-3">
                   <div className="text-[11px] text-[#4A200D]">الأداء العام</div>
-                  <div className="font-mono-num text-lg font-bold text-[#9E1B2B]">
+                  <div dir="ltr" className="font-mono-num text-lg font-bold text-[#9E1B2B]">
                     {selectedReport.overallScore !== null && selectedReport.overallScore !== undefined
                       ? `${Number(selectedReport.overallScore).toFixed(2)} (${Number(
                           selectedReport.overallPercentage ?? 0
@@ -1705,9 +1705,9 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 </div>
               </div>
 
-              <div className="divide-y divide-[#F2ECE0] border border-[#E6DCC8] rounded-xl overflow-hidden text-xs">
-                {(Array.isArray(selectedReport.scores) ? selectedReport.scores : []).map(
-                  (s, idx) => (
+              {Array.isArray(selectedReport.scores) && selectedReport.scores.length > 0 ? (
+                <div className="divide-y divide-[#F2ECE0] border border-[#E6DCC8] rounded-xl overflow-hidden text-xs">
+                  {selectedReport.scores.map((s, idx) => (
                     <div
                       key={s.snapshotCriterionId || idx}
                       className="px-4 py-2.5 flex items-start justify-between gap-4"
@@ -1723,13 +1723,17 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                           </div>
                         )}
                       </div>
-                      <span className="font-mono-num font-bold text-[#3B1E10] shrink-0">
+                      <span dir="ltr" className="font-mono-num font-bold text-[#3B1E10] shrink-0">
                         {s.score !== null && s.score !== undefined ? `${s.score} / 10` : '—'}
                       </span>
                     </div>
-                  )
-                )}
-              </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-[#E6DCC8] bg-[#FAF7F0]/60 px-4 py-3 text-xs text-[#6B4B3A]">
+                  تفاصيل بنود المعايير الفردية غير متوفرة في هذا السجل السحابي؛ الدرجة المعروضة هي الدرجة الإجمالية المسجلة للتقرير.
+                </div>
+              )}
 
               {(selectedReport.notes || selectedReport.improvementSuggestions) && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
