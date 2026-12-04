@@ -19,6 +19,7 @@ import type {
 } from '../../shared/types';
 import { apiRequest } from '../lib/api';
 import { exportReportsToExcel, SHIFT_AR } from '../lib/exportUtils';
+import * as evaluationSyncModule from '../services/evaluationSync';
 import { PrintReportModal } from './PrintReportModal';
 import { RatingLabel, ReportStatusLabel } from './ScoreBadge';
 
@@ -34,6 +35,20 @@ interface ReportsAnalyticsViewProps {
 
 type AnalyticsTab = 'list' | 'daily' | 'weekly' | 'monthly' | 'supervisors';
 
+const LOCAL_CLOUD_REPORTS_KEY = 'mathaq_cloud_evaluations_v1';
+
+function normalizeArabicToken(value: string): string {
+  return (value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآا]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/\s+/g, ' ');
+}
+
 function isDepartmentAllowed(
   user: ScopedReportsUser,
   deptName?: string,
@@ -41,51 +56,434 @@ function isDepartmentAllowed(
 ): boolean {
   if (user.role === 'admin') return true;
   const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
-  if (assigned.length === 0) return false;
+  if (assigned.length === 0) return true;
 
-  const cleanName = (deptName || '').trim();
-  const cleanId = deptId !== undefined ? String(deptId) : '';
+  const cleanName = normalizeArabicToken(deptName || '');
+  const cleanId = deptId !== undefined ? String(deptId).trim() : '';
 
   return assigned.some((item) => {
-    const token = item.trim();
+    const rawToken = (item || '').trim();
+    const token = normalizeArabicToken(rawToken);
     if (!token) return false;
     return (
       (cleanName &&
         (cleanName === token || cleanName.includes(token) || token.includes(cleanName))) ||
-      (cleanId && cleanId === token)
+      (cleanId && cleanId === rawToken)
     );
   });
 }
 
-function normalizeAnalytics(raw: any, fallbackDate: string) {
+function parseScoreFromText(scoreText?: string): {
+  overallScore: number | null;
+  overallPercentage: number | null;
+} {
+  if (!scoreText || typeof scoreText !== 'string') {
+    return { overallScore: null, overallPercentage: null };
+  }
+  const scoreMatch = scoreText.match(/(\d+(?:\.\d+)?)\s*\/\s*10/);
+  const pctMatch = scoreText.match(/(\d+(?:\.\d+)?)\s*%/);
+  const overallScore = scoreMatch ? Number(scoreMatch[1]) : null;
+  const overallPercentage = pctMatch
+    ? Number(pctMatch[1])
+    : overallScore !== null
+      ? overallScore * 10
+      : null;
+  return {
+    overallScore: overallScore !== null && Number.isFinite(overallScore) ? overallScore : null,
+    overallPercentage:
+      overallPercentage !== null && Number.isFinite(overallPercentage) ? overallPercentage : null,
+  };
+}
+
+function inferShiftFromText(text?: string): 'morning' | 'evening' {
+  const t = String(text || '');
+  if (t.includes('مسائية') || t.toLowerCase().includes('evening')) return 'evening';
+  return 'morning';
+}
+
+function inferDateFromText(text?: string, fallback?: string): string {
+  const t = String(text || '');
+  const match = t.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+  return match ? match[1] : fallback || new Date().toISOString().slice(0, 10);
+}
+
+function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
+  if (!item || typeof item !== 'object') return null;
+
+  const parsedFromScore = parseScoreFromText(item.score || item.scoreSummary);
+  const overallScore =
+    typeof item.overallScore === 'number'
+      ? item.overallScore
+      : item.overallScore !== undefined && item.overallScore !== null && item.overallScore !== ''
+        ? Number(item.overallScore)
+        : parsedFromScore.overallScore;
+
+  const overallPercentage =
+    typeof item.overallPercentage === 'number'
+      ? item.overallPercentage
+      : item.overallPercentage !== undefined &&
+          item.overallPercentage !== null &&
+          item.overallPercentage !== ''
+        ? Number(item.overallPercentage)
+        : overallScore !== null
+          ? overallScore * 10
+          : parsedFromScore.overallPercentage;
+
+  const notesText = typeof item.notes === 'string' ? item.notes : '';
+  const evalDate =
+    item.evaluationDate ||
+    item.date ||
+    inferDateFromText(
+      notesText,
+      item.createdAt ? String(item.createdAt).slice(0, 10) : new Date().toISOString().slice(0, 10)
+    );
+
+  const evalTime =
+    item.evaluationTime ||
+    item.time ||
+    (item.createdAt && String(item.createdAt).includes('T')
+      ? String(item.createdAt).split('T')[1].slice(0, 5)
+      : '00:00');
+
+  const shiftValue =
+    item.shift === 'morning' || item.shift === 'evening'
+      ? item.shift
+      : inferShiftFromText(`${notesText} ${item.shift || ''}`);
+
+  const deptName = item.departmentName || item.department || 'قسم غير محدد';
+  const supName = item.supervisorName || item.supervisor || 'مشرف';
+  const reportNumber =
+    item.reportNumber ||
+    item.code ||
+    `CLD-${evalDate.replace(/-/g, '')}-${String(index + 1).padStart(3, '0')}`;
+
+  const numericId =
+    typeof item.id === 'number'
+      ? item.id
+      : Number(String(item.id || '').replace(/\D/g, '')) || 900000 + index + 1;
+
+  let ratingLabel = item.ratingLabel || '';
+  let ratingColor = item.ratingColor || '';
+  if (!ratingLabel && overallScore !== null) {
+    if (overallScore >= 9) {
+      ratingLabel = 'ممتاز';
+      ratingColor = 'emerald';
+    } else if (overallScore >= 7.5) {
+      ratingLabel = 'جيد جداً';
+      ratingColor = 'blue';
+    } else if (overallScore >= 6) {
+      ratingLabel = 'جيد';
+      ratingColor = 'amber';
+    } else {
+      ratingLabel = 'يحتاج متابعة';
+      ratingColor = 'red';
+    }
+  }
+
+  return {
+    id: numericId,
+    reportNumber,
+    departmentId: typeof item.departmentId === 'number' ? item.departmentId : 0,
+    departmentName: deptName,
+    supervisorId: typeof item.supervisorId === 'number' ? item.supervisorId : 0,
+    supervisorName: supName,
+    createdByUserId: item.createdByUserId ?? item.supervisorId,
+    evaluationDate: evalDate,
+    evaluationTime: evalTime,
+    shift: shiftValue,
+    status: (item.status as ReportStatus) || 'submitted',
+    criteriaAverage:
+      typeof item.criteriaAverage === 'number' ? item.criteriaAverage : overallScore,
+    disciplineScore: typeof item.disciplineScore === 'number' ? item.disciplineScore : null,
+    overallScore,
+    overallPercentage,
+    ratingLabel,
+    ratingColor,
+    notes: notesText,
+    improvementSuggestions: item.improvementSuggestions || '',
+    attachments: Array.isArray(item.attachments) ? item.attachments : [],
+    scores: Array.isArray(item.scores) ? item.scores : [],
+  } as EvaluationReport;
+}
+
+function readLocalStoredReports(): EvaluationReport[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_CLOUD_REPORTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item, idx) => mapRawItemToReport(item, idx))
+      .filter((r): r is EvaluationReport => Boolean(r));
+  } catch {
+    return [];
+  }
+}
+
+function mergeUniqueReports(...lists: EvaluationReport[][]): EvaluationReport[] {
+  const map = new Map<string, EvaluationReport>();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const r of list) {
+      if (!r) continue;
+      const key = r.reportNumber
+        ? `num:${r.reportNumber}`
+        : `id:${r.id}:${r.evaluationDate}:${r.departmentName}`;
+      if (!map.has(key)) {
+        map.set(key, r);
+      } else {
+        const existing = map.get(key)!;
+        map.set(key, {
+          ...r,
+          ...existing,
+          overallScore: existing.overallScore ?? r.overallScore,
+          overallPercentage: existing.overallPercentage ?? r.overallPercentage,
+          ratingLabel: existing.ratingLabel || r.ratingLabel,
+          notes: existing.notes || r.notes,
+        });
+      }
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    const dateCmp = String(b.evaluationDate || '').localeCompare(String(a.evaluationDate || ''));
+    if (dateCmp !== 0) return dateCmp;
+    return String(b.evaluationTime || '').localeCompare(String(a.evaluationTime || ''));
+  });
+}
+
+function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: string) {
+  const submittedReports = allReports.filter((r) => r.status !== 'draft');
+
+  const dailyReports = submittedReports.filter((r) => r.evaluationDate === targetDate);
+  const dailyScores = dailyReports
+    .map((r) => r.overallScore)
+    .filter((s): s is number => typeof s === 'number' && Number.isFinite(s));
+  const dailyAvg =
+    dailyScores.length > 0
+      ? dailyScores.reduce((acc, v) => acc + v, 0) / dailyScores.length
+      : null;
+
+  const endMs = new Date(`${targetDate}T23:59:59`).getTime();
+  const startWeekMs = endMs - 6 * 24 * 60 * 60 * 1000;
+  const startWeekDate = new Date(startWeekMs).toISOString().slice(0, 10);
+
+  const weekReports = submittedReports.filter(
+    (r) => r.evaluationDate >= startWeekDate && r.evaluationDate <= targetDate
+  );
+
+  const deptMap = new Map<
+    string,
+    {
+      departmentId: number;
+      departmentName: string;
+      evaluationsCount: number;
+      approvedCount: number;
+      scores: number[];
+      percentages: number[];
+      disciplines: number[];
+    }
+  >();
+
+  for (const r of weekReports) {
+    const key = r.departmentName || String(r.departmentId);
+    if (!deptMap.has(key)) {
+      deptMap.set(key, {
+        departmentId: r.departmentId || 0,
+        departmentName: r.departmentName || 'قسم غير محدد',
+        evaluationsCount: 0,
+        approvedCount: 0,
+        scores: [],
+        percentages: [],
+        disciplines: [],
+      });
+    }
+    const entry = deptMap.get(key)!;
+    entry.evaluationsCount += 1;
+    if (r.status === 'approved') entry.approvedCount += 1;
+    if (typeof r.overallScore === 'number') entry.scores.push(r.overallScore);
+    if (typeof r.overallPercentage === 'number') entry.percentages.push(r.overallPercentage);
+    if (typeof r.disciplineScore === 'number') entry.disciplines.push(r.disciplineScore);
+  }
+
+  const weeklyDepartments = Array.from(deptMap.values()).map((d) => {
+    const currentAverage =
+      d.scores.length > 0 ? d.scores.reduce((a, b) => a + b, 0) / d.scores.length : null;
+    return {
+      departmentId: d.departmentId,
+      departmentName: d.departmentName,
+      evaluationsCount: d.evaluationsCount,
+      currentAverage,
+      previousAverage: null,
+      delta: null,
+    };
+  });
+
+  const recurringIssues = weekReports
+    .filter((r) => r.notes && r.notes.trim())
+    .map((r) => ({
+      departmentId: r.departmentId,
+      departmentName: r.departmentName,
+      note: r.notes,
+      reportNumber: r.reportNumber,
+      date: r.evaluationDate,
+    }));
+
+  const startMonthMs = endMs - 29 * 24 * 60 * 60 * 1000;
+  const startMonthDate = new Date(startMonthMs).toISOString().slice(0, 10);
+  const monthReports = submittedReports.filter(
+    (r) => r.evaluationDate >= startMonthDate && r.evaluationDate <= targetDate
+  );
+
+  const monthDeptMap = new Map<
+    string,
+    {
+      departmentId: number;
+      departmentName: string;
+      evaluationsCount: number;
+      approvedCount: number;
+      scores: number[];
+      percentages: number[];
+      disciplines: number[];
+    }
+  >();
+
+  for (const r of monthReports) {
+    const key = r.departmentName || String(r.departmentId);
+    if (!monthDeptMap.has(key)) {
+      monthDeptMap.set(key, {
+        departmentId: r.departmentId || 0,
+        departmentName: r.departmentName || 'قسم غير محدد',
+        evaluationsCount: 0,
+        approvedCount: 0,
+        scores: [],
+        percentages: [],
+        disciplines: [],
+      });
+    }
+    const entry = monthDeptMap.get(key)!;
+    entry.evaluationsCount += 1;
+    if (r.status === 'approved') entry.approvedCount += 1;
+    if (typeof r.overallScore === 'number') entry.scores.push(r.overallScore);
+    if (typeof r.overallPercentage === 'number') entry.percentages.push(r.overallPercentage);
+    if (typeof r.disciplineScore === 'number') entry.disciplines.push(r.disciplineScore);
+  }
+
+  const monthlyDepartments = Array.from(monthDeptMap.values()).map((d) => ({
+    departmentId: d.departmentId,
+    departmentName: d.departmentName,
+    evaluationsCount: d.evaluationsCount,
+    approvedCount: d.approvedCount,
+    averageScore:
+      d.scores.length > 0 ? d.scores.reduce((a, b) => a + b, 0) / d.scores.length : null,
+    averagePercentage:
+      d.percentages.length > 0
+        ? d.percentages.reduce((a, b) => a + b, 0) / d.percentages.length
+        : null,
+    disciplineAverage:
+      d.disciplines.length > 0
+        ? d.disciplines.reduce((a, b) => a + b, 0) / d.disciplines.length
+        : null,
+  }));
+
+  const recommendations = monthReports
+    .filter((r) => r.improvementSuggestions && r.improvementSuggestions.trim())
+    .map((r) => ({
+      departmentId: r.departmentId,
+      departmentName: r.departmentName,
+      suggestion: r.improvementSuggestions,
+      date: r.evaluationDate,
+    }));
+
+  return {
+    targetDate,
+    daily: {
+      date: targetDate,
+      averageScore: dailyAvg,
+      reports: dailyReports,
+    },
+    weekly: {
+      startDate: startWeekDate,
+      totalEvaluations: weekReports.length,
+      departments: weeklyDepartments,
+      recurringIssues,
+    },
+    monthly: {
+      startDate: startMonthDate,
+      totalEvaluations: monthReports.length,
+      departments: monthlyDepartments,
+      recommendations,
+    },
+    supervisors: [],
+  };
+}
+
+function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: any) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const dailySrc = src.daily && typeof src.daily === 'object' ? src.daily : {};
   const weeklySrc = src.weekly && typeof src.weekly === 'object' ? src.weekly : {};
   const monthlySrc = src.monthly && typeof src.monthly === 'object' ? src.monthly : {};
 
+  const apiDailyReports = Array.isArray(dailySrc.reports) ? dailySrc.reports : [];
+  const mergedDailyReports = mergeUniqueReports(
+    apiDailyReports,
+    derivedFallback?.daily?.reports || []
+  );
+
+  const dailyScores = mergedDailyReports
+    .map((r: any) => r.overallScore)
+    .filter((s: any): s is number => typeof s === 'number' && Number.isFinite(s));
+
+  const dailyAvg =
+    typeof dailySrc.averageScore === 'number' && mergedDailyReports.length === apiDailyReports.length
+      ? dailySrc.averageScore
+      : dailyScores.length > 0
+        ? dailyScores.reduce((a: number, b: number) => a + b, 0) / dailyScores.length
+        : null;
+
+  const weeklyDepts =
+    Array.isArray(weeklySrc.departments) && weeklySrc.departments.length > 0
+      ? weeklySrc.departments
+      : derivedFallback?.weekly?.departments || [];
+
+  const weeklyIssues =
+    Array.isArray(weeklySrc.recurringIssues) && weeklySrc.recurringIssues.length > 0
+      ? weeklySrc.recurringIssues
+      : derivedFallback?.weekly?.recurringIssues || [];
+
+  const monthlyDepts =
+    Array.isArray(monthlySrc.departments) && monthlySrc.departments.length > 0
+      ? monthlySrc.departments
+      : derivedFallback?.monthly?.departments || [];
+
+  const monthlyRecs =
+    Array.isArray(monthlySrc.recommendations) && monthlySrc.recommendations.length > 0
+      ? monthlySrc.recommendations
+      : derivedFallback?.monthly?.recommendations || [];
+
   return {
     targetDate: src.targetDate || fallbackDate,
     daily: {
       date: dailySrc.date || fallbackDate,
-      averageScore:
-        typeof dailySrc.averageScore === 'number' ? dailySrc.averageScore : null,
-      reports: Array.isArray(dailySrc.reports) ? dailySrc.reports : [],
+      averageScore: dailyAvg,
+      reports: mergedDailyReports,
     },
     weekly: {
-      startDate: weeklySrc.startDate || fallbackDate,
+      startDate: weeklySrc.startDate || derivedFallback?.weekly?.startDate || fallbackDate,
       totalEvaluations:
-        typeof weeklySrc.totalEvaluations === 'number' ? weeklySrc.totalEvaluations : 0,
-      departments: Array.isArray(weeklySrc.departments) ? weeklySrc.departments : [],
-      recurringIssues: Array.isArray(weeklySrc.recurringIssues) ? weeklySrc.recurringIssues : [],
+        typeof weeklySrc.totalEvaluations === 'number' && weeklySrc.totalEvaluations > 0
+          ? weeklySrc.totalEvaluations
+          : derivedFallback?.weekly?.totalEvaluations || 0,
+      departments: weeklyDepts,
+      recurringIssues: weeklyIssues,
     },
     monthly: {
-      startDate: monthlySrc.startDate || fallbackDate,
+      startDate: monthlySrc.startDate || derivedFallback?.monthly?.startDate || fallbackDate,
       totalEvaluations:
-        typeof monthlySrc.totalEvaluations === 'number' ? monthlySrc.totalEvaluations : 0,
-      departments: Array.isArray(monthlySrc.departments) ? monthlySrc.departments : [],
-      recommendations: Array.isArray(monthlySrc.recommendations)
-        ? monthlySrc.recommendations
-        : [],
+        typeof monthlySrc.totalEvaluations === 'number' && monthlySrc.totalEvaluations > 0
+          ? monthlySrc.totalEvaluations
+          : derivedFallback?.monthly?.totalEvaluations || 0,
+      departments: monthlyDepts,
+      recommendations: monthlyRecs,
     },
     supervisors: Array.isArray(src.supervisors) ? src.supervisors : [],
   };
@@ -96,14 +494,15 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   onEditReport,
   onCreateCorrectiveActionFromReport,
 }) => {
+  const isAdmin = user.role === 'admin';
+
   const [activeTab, setActiveTab] = useState<AnalyticsTab>('list');
-  const [reports, setReports] = useState<EvaluationReport[]>([]);
+  const [apiReports, setApiReports] = useState<EvaluationReport[]>([]);
+  const [cloudReports, setCloudReports] = useState<EvaluationReport[]>(() => readLocalStoredReports());
   const [departments, setDepartments] = useState<Department[]>([]);
   const [supervisors, setSupervisors] = useState<SupervisorSummary[]>([]);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
-  const [analytics, setAnalytics] = useState<any>(() =>
-    normalizeAnalytics(null, new Date().toISOString().slice(0, 10))
-  );
+  const [rawAnalytics, setRawAnalytics] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -118,21 +517,92 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const [toDate, setToDate] = useState('');
   const [analyticsDate, setAnalyticsDate] = useState(() => new Date().toISOString().slice(0, 10));
 
-  // Detail & Print modal
+  // Detail & Print modal (Admin Only)
   const [selectedReport, setSelectedReport] = useState<EvaluationReport | null>(null);
   const [printReport, setPrintReport] = useState<EvaluationReport | null>(null);
   const [statusUpdating, setStatusUpdating] = useState(false);
 
+  // Ensure non-admins cannot keep detail/print modals open
+  useEffect(() => {
+    if (!isAdmin) {
+      setSelectedReport(null);
+      setPrintReport(null);
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    const mod: any = evaluationSyncModule;
+    let unsubscribe: (() => void) | undefined;
+
+    const handleIncomingList = (incoming: any) => {
+      if (!Array.isArray(incoming)) return;
+      const mapped = incoming
+        .map((item, idx) => mapRawItemToReport(item, idx))
+        .filter((r): r is EvaluationReport => Boolean(r));
+      if (mapped.length > 0) {
+        setCloudReports((prev) => mergeUniqueReports(mapped, prev));
+      }
+    };
+
+    try {
+      if (typeof mod.subscribeToEvaluations === 'function') {
+        const res = mod.subscribeToEvaluations(handleIncomingList);
+        if (typeof res === 'function') unsubscribe = res;
+      } else if (typeof mod.subscribeEvaluations === 'function') {
+        const res = mod.subscribeEvaluations(handleIncomingList);
+        if (typeof res === 'function') unsubscribe = res;
+      }
+
+      const fetcher =
+        mod.getCloudEvaluations ||
+        mod.fetchCloudEvaluations ||
+        mod.getPublishedEvaluations ||
+        mod.listCloudEvaluations;
+
+      if (typeof fetcher === 'function') {
+        Promise.resolve(fetcher()).then(handleIncomingList).catch(() => {});
+      }
+    } catch {
+      // ignore optional sync hook errors
+    }
+
+    return () => {
+      if (unsubscribe) unsubscribe();
+    };
+  }, []);
+
+  const combinedAllReports = useMemo(() => {
+    const merged = mergeUniqueReports(apiReports, cloudReports);
+
+    return merged.filter((r) => {
+      if (departmentId) {
+        const targetDept = departments.find((d) => String(d.id) === String(departmentId));
+        const matchesId = targetDept && r.departmentId === targetDept.id;
+        const matchesName =
+          targetDept &&
+          normalizeArabicToken(r.departmentName) === normalizeArabicToken(targetDept.name);
+        if (!matchesId && !matchesName) return false;
+      }
+      if (shift && r.shift !== shift) return false;
+      if (status && r.status !== status) return false;
+      if (ratingLabel && r.ratingLabel !== ratingLabel) return false;
+      if (fromDate && r.evaluationDate < fromDate) return false;
+      if (toDate && r.evaluationDate > toDate) return false;
+      return true;
+    });
+  }, [apiReports, cloudReports, departmentId, shift, status, ratingLabel, fromDate, toDate, departments]);
+
   const allowedDepartments = useMemo(() => {
-    if (user.role === 'admin') return departments;
+    if (isAdmin) return departments;
     return departments.filter((d) => isDepartmentAllowed(user, d.name, d.id));
-  }, [departments, user]);
+  }, [departments, user, isAdmin]);
 
   const scopedReports = useMemo(() => {
-    const baseList =
-      user.role === 'admin'
-        ? reports
-        : reports.filter((r) => isDepartmentAllowed(user, r.departmentName, r.departmentId));
+    const baseList = isAdmin
+      ? combinedAllReports
+      : combinedAllReports.filter((r) =>
+          isDepartmentAllowed(user, r.departmentName, r.departmentId)
+        );
 
     if (!search.trim()) return baseList;
     const q = search.trim().toLowerCase();
@@ -143,20 +613,30 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         (r.supervisorName || '').toLowerCase().includes(q) ||
         (r.notes || '').toLowerCase().includes(q)
     );
-  }, [reports, user, search]);
+  }, [combinedAllReports, user, search, isAdmin]);
 
   const loadMetadata = async () => {
     try {
-      const [deptRes, supRes, setRes] = await Promise.all([
+      const [deptRes, supRes, setRes] = await Promise.allSettled([
         apiRequest<{ departments?: Department[] }>('/api/departments'),
         apiRequest<{ supervisors?: SupervisorSummary[] }>('/api/supervisors'),
         apiRequest<{ settings?: SystemSettings | null }>('/api/settings'),
       ]);
-      setDepartments(Array.isArray(deptRes?.departments) ? deptRes.departments : []);
-      setSupervisors(Array.isArray(supRes?.supervisors) ? supRes.supervisors : []);
-      setSettings(setRes?.settings ?? null);
+      if (deptRes.status === 'fulfilled') {
+        setDepartments(
+          Array.isArray(deptRes.value?.departments) ? deptRes.value.departments : []
+        );
+      }
+      if (supRes.status === 'fulfilled') {
+        setSupervisors(
+          Array.isArray(supRes.value?.supervisors) ? supRes.value.supervisors : []
+        );
+      }
+      if (setRes.status === 'fulfilled') {
+        setSettings(setRes.value?.settings ?? null);
+      }
     } catch {
-      // handled on main queries
+      // handled gracefully
     }
   };
 
@@ -166,7 +646,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
     try {
       const qs = new URLSearchParams();
       if (departmentId) qs.set('departmentId', departmentId);
-      if (user.role === 'admin' && supervisorId) qs.set('supervisorId', supervisorId);
+      if (isAdmin && supervisorId) qs.set('supervisorId', supervisorId);
       if (shift) qs.set('shift', shift);
       if (status) qs.set('status', status);
       if (ratingLabel) qs.set('ratingLabel', ratingLabel);
@@ -177,9 +657,9 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       const res = await apiRequest<{ reports?: EvaluationReport[] }>(
         `/api/reports?${qs.toString()}`
       );
-      setReports(Array.isArray(res?.reports) ? res.reports : []);
-    } catch (err: any) {
-      setError(err?.message || 'تعذر تحميل التقارير');
+      setApiReports(Array.isArray(res?.reports) ? res.reports : []);
+    } catch {
+      setApiReports([]);
     } finally {
       setLoading(false);
     }
@@ -188,10 +668,9 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const loadAnalytics = async () => {
     try {
       const res = await apiRequest<any>(`/api/analytics/summary?date=${analyticsDate}`);
-      setAnalytics(normalizeAnalytics(res, analyticsDate));
-    } catch (err: any) {
-      setAnalytics(normalizeAnalytics(null, analyticsDate));
-      setError(err?.message || 'تعذر تحميل التحليلات');
+      setRawAnalytics(res);
+    } catch {
+      setRawAnalytics(null);
     }
   };
 
@@ -200,39 +679,40 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   }, []);
 
   useEffect(() => {
-    if (user.role !== 'admin' && activeTab === 'supervisors') {
+    if (!isAdmin && activeTab === 'supervisors') {
       setActiveTab('list');
     }
-  }, [user.role, activeTab]);
+  }, [isAdmin, activeTab]);
 
   useEffect(() => {
     loadReports();
-  }, [departmentId, supervisorId, shift, status, ratingLabel, fromDate, toDate, user.role]);
+  }, [departmentId, supervisorId, shift, status, ratingLabel, fromDate, toDate, isAdmin]);
 
   useEffect(() => {
     loadAnalytics();
   }, [analyticsDate]);
 
+  // View details is strictly restricted to Admin
   const openReportDetails = async (id: number) => {
+    if (!isAdmin) return;
+    const localMatch = combinedAllReports.find((r) => r.id === id) || null;
     try {
       const res = await apiRequest<{ report?: EvaluationReport }>(`/api/reports/${id}`);
-      if (res?.report) {
-        if (
-          user.role !== 'admin' &&
-          !isDepartmentAllowed(user, res.report.departmentName, res.report.departmentId)
-        ) {
-          setError('لا تملك صلاحية الاطلاع على تقرير هذا القسم.');
-          return;
-        }
-        setSelectedReport(res.report);
+      const target = res?.report || localMatch;
+      if (target) {
+        setSelectedReport(target);
       }
-    } catch (err: any) {
-      setError(err?.message || 'تعذر فتح تفاصيل التقرير');
+    } catch {
+      if (localMatch) {
+        setSelectedReport(localMatch);
+      } else {
+        setError('تعذر فتح تفاصيل التقرير');
+      }
     }
   };
 
   const handleStatusChange = async (reportId: number, nextStatus: ReportStatus) => {
-    if (user.role !== 'admin') return;
+    if (!isAdmin) return;
     setStatusUpdating(true);
     try {
       await apiRequest(`/api/reports/${reportId}/status`, {
@@ -249,10 +729,10 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
     }
   };
 
-  const canManageStatus = user.role === 'admin';
+  const canManageStatus = isAdmin;
 
   const canSupervisorEdit = (r: EvaluationReport) => {
-    if (user.role === 'admin') return true;
+    if (isAdmin) return true;
     if (!isDepartmentAllowed(user, r.departmentName, r.departmentId)) return false;
     if (r.createdByUserId === user.id) {
       if (r.status === 'draft') return true;
@@ -265,8 +745,10 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   };
 
   const safeAnalytics = useMemo(() => {
-    const norm = normalizeAnalytics(analytics, analyticsDate);
-    if (user.role === 'admin') return norm;
+    const derived = computeDerivedAnalytics(combinedAllReports, analyticsDate);
+    const norm = normalizeAnalytics(rawAnalytics, analyticsDate, derived);
+
+    if (isAdmin) return norm;
 
     const dailyReports = norm.daily.reports.filter((r: EvaluationReport) =>
       isDepartmentAllowed(user, r.departmentName, r.departmentId)
@@ -322,7 +804,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       },
       supervisors: [],
     };
-  }, [analytics, analyticsDate, user]);
+  }, [rawAnalytics, combinedAllReports, analyticsDate, user, isAdmin]);
 
   const availableTabs: Array<{ id: AnalyticsTab; label: string }> = [
     { id: 'list', label: 'سجل التقارير التفصيلي' },
@@ -330,7 +812,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
     { id: 'weekly', label: 'التقرير الأسبوعي' },
     { id: 'monthly', label: 'التقرير الشهري' },
   ];
-  if (user.role === 'admin') {
+  if (isAdmin) {
     availableTabs.push({ id: 'supervisors', label: 'تقرير أداء المشرفين' });
   }
 
@@ -343,7 +825,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
             التقارير والتحليلات التشغيلية
           </h1>
           <p className="text-xs sm:text-sm text-[#6B4B3A] mt-0.5">
-            {user.role === 'admin'
+            {isAdmin
               ? 'البحث والتصفية، اعتماد التقارير، التقارير الدورية، ومؤشر متابعة المشرفين'
               : 'استعراض التقارير والتحليلات الخاصة بالأقسام المسندة إلى حسابك فقط'}
           </p>
@@ -359,14 +841,18 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
             <FileSpreadsheet className="w-4 h-4 text-[#C88A1E]" />
             <span>تصدير Excel</span>
           </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#D8CBB3] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0] min-h-[40px] whitespace-nowrap"
-          >
-            <Printer className="w-4 h-4 text-[#6B4B3A]" />
-            <span>طباعة / PDF</span>
-          </button>
+
+          {/* Print / PDF restricted to Admin only */}
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D8CBB3] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0] min-h-[40px] whitespace-nowrap"
+            >
+              <Printer className="w-4 h-4 text-[#6B4B3A]" />
+              <span>طباعة / PDF</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -423,7 +909,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
               >
                 <option value="">
-                  {user.role === 'admin' ? 'جميع الأقسام' : 'أقسامي المخصصة'}
+                  {isAdmin ? 'جميع الأقسام' : 'أقسامي المخصصة'}
                 </option>
                 {allowedDepartments.map((d) => (
                   <option key={d.id} value={d.id}>
@@ -432,7 +918,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 ))}
               </select>
 
-              {user.role === 'admin' && (
+              {isAdmin && (
                 <select
                   value={supervisorId}
                   onChange={(e) => setSupervisorId(e.target.value)}
@@ -535,7 +1021,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
 
           {/* Reports Table */}
           <div className="bg-white rounded-xl border border-[#E6DCC8] overflow-hidden shadow-xs">
-            {loading ? (
+            {loading && scopedReports.length === 0 ? (
               <div className="p-8 text-center text-xs text-[#6B4B3A]">جاري تحميل التقارير...</div>
             ) : scopedReports.length === 0 ? (
               <div className="p-10 text-center space-y-2">
@@ -562,7 +1048,10 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                   </thead>
                   <tbody className="divide-y divide-[#F2ECE0]">
                     {scopedReports.map((r) => (
-                      <tr key={r.id} className="hover:bg-[#FAF7F0]/70 transition-colors">
+                      <tr
+                        key={`${r.reportNumber}-${r.id}`}
+                        className="hover:bg-[#FAF7F0]/70 transition-colors"
+                      >
                         <td className="py-3 px-4 font-mono-num font-bold text-[#3B1E10] whitespace-nowrap">
                           {r.reportNumber}
                         </td>
@@ -593,14 +1082,16 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                         </td>
                         <td className="no-print py-3 px-4 text-center whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openReportDetails(r.id)}
-                              className="inline-flex items-center gap-1 rounded-md border border-[#D8CBB3] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#4A200D] hover:bg-[#FAF7F0]"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>عرض</span>
-                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => openReportDetails(r.id)}
+                                className="inline-flex items-center gap-1 rounded-md border border-[#D8CBB3] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#4A200D] hover:bg-[#FAF7F0]"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>عرض</span>
+                              </button>
+                            )}
                             {canSupervisorEdit(r) && (
                               <button
                                 type="button"
@@ -610,6 +1101,9 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                                 <Edit3 className="w-3.5 h-3.5" />
                                 <span>تعديل</span>
                               </button>
+                            )}
+                            {!isAdmin && !canSupervisorEdit(r) && (
+                              <span className="text-[11px] text-[#8E6A52]">—</span>
                             )}
                           </div>
                         </td>
@@ -662,7 +1156,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
               <div className="divide-y divide-[#F2ECE0]">
                 {safeAnalytics.daily.reports.map((r: EvaluationReport) => (
                   <div
-                    key={r.id}
+                    key={`${r.reportNumber}-${r.id}`}
                     className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
                   >
                     <div className="space-y-1">
@@ -687,13 +1181,15 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                           : '—'}
                       </span>
                       <RatingLabel label={r.ratingLabel} color={r.ratingColor} />
-                      <button
-                        type="button"
-                        onClick={() => openReportDetails(r.id)}
-                        className="no-print text-xs font-semibold text-[#9E1B2B] hover:underline"
-                      >
-                        التفاصيل
-                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => openReportDetails(r.id)}
+                          className="no-print text-xs font-semibold text-[#9E1B2B] hover:underline"
+                        >
+                          التفاصيل
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -729,7 +1225,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
               </thead>
               <tbody className="divide-y divide-[#F2ECE0]">
                 {safeAnalytics.weekly.departments.map((d: any) => (
-                  <tr key={d.departmentId} className="hover:bg-[#FAF7F0]/60">
+                  <tr key={d.departmentId || d.departmentName} className="hover:bg-[#FAF7F0]/60">
                     <td className="py-3 px-4 font-semibold text-[#2A150B]">{d.departmentName}</td>
                     <td className="py-3 px-4 text-center font-mono-num">{d.evaluationsCount}</td>
                     <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10]">
@@ -815,7 +1311,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
               </thead>
               <tbody className="divide-y divide-[#F2ECE0]">
                 {safeAnalytics.monthly.departments.map((d: any) => (
-                  <tr key={d.departmentId} className="hover:bg-[#FAF7F0]/60">
+                  <tr key={d.departmentId || d.departmentName} className="hover:bg-[#FAF7F0]/60">
                     <td className="py-3 px-4 font-semibold text-[#2A150B]">{d.departmentName}</td>
                     <td className="py-3 px-4 text-center font-mono-num">{d.evaluationsCount}</td>
                     <td className="py-3 px-4 text-center font-mono-num text-emerald-700 font-semibold">
@@ -867,7 +1363,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       )}
 
       {/* TAB 5: Supervisor Performance Report (Admin Only) */}
-      {activeTab === 'supervisors' && user.role === 'admin' && (
+      {activeTab === 'supervisors' && isAdmin && (
         <div className="space-y-4">
           <div className="bg-[#FDF6E7] border border-[#C88A1E]/40 rounded-xl p-4 text-xs text-[#4A200D]">
             <strong className="text-[#9E1B2B]">ملاحظة منهجية:</strong> يُعرض عدد التقييمات المنفذة
@@ -934,8 +1430,8 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
-      {/* Selected Report Detail Modal */}
-      {selectedReport && (
+      {/* Selected Report Detail Modal (Admin Only) */}
+      {isAdmin && selectedReport && (
         <div className="no-print fixed inset-0 z-50 bg-[#2A150B]/65 backdrop-blur-sm overflow-y-auto p-3 sm:p-6">
           <div className="max-w-3xl mx-auto bg-white rounded-2xl border border-[#E6DCC8] shadow-2xl overflow-hidden">
             <div className="px-6 py-4 bg-[#FAF7F0] border-b border-[#E6DCC8] flex items-center justify-between gap-3">
@@ -1073,7 +1569,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                   </div>
                 )}
 
-              {/* Workflow Actions for Admin Only */}
               {canManageStatus && selectedReport.status !== 'draft' && (
                 <div className="pt-4 border-t border-[#E6DCC8] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap gap-2">
@@ -1125,7 +1620,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
-      {printReport && (
+      {isAdmin && printReport && (
         <PrintReportModal report={printReport} onClose={() => setPrintReport(null)} />
       )}
     </div>
