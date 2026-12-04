@@ -300,6 +300,21 @@ function getRatingInfo(score: number | null): { label: string; color: string } {
   return { label: 'يحتاج متابعة', color: 'red' };
 }
 
+function dedupeRankedDepartments<
+  T extends { departmentId?: number; departmentName?: string; averageScore: number },
+>(items: T[]): T[] {
+  const seen = new Set<string>();
+  const unique: T[] = [];
+  for (const item of items) {
+    const normName = normalizeArabicToken(item?.departmentName || '');
+    const key = normName || `id:${item?.departmentId ?? ''}`;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+  }
+  return unique;
+}
+
 function buildDashboardFromReports(
   reports: EvaluationReport[],
   catalogDepartments: Department[],
@@ -422,7 +437,10 @@ function buildDashboardFromReports(
     } else if (typeof r.overallScore === 'number' && Number.isFinite(r.overallScore)) {
       entry.percentages.push(r.overallScore * 10);
     }
-    if (r.evaluationDate && (!entry.lastEvaluationDate || r.evaluationDate >= entry.lastEvaluationDate)) {
+    if (
+      r.evaluationDate &&
+      (!entry.lastEvaluationDate || r.evaluationDate >= entry.lastEvaluationDate)
+    ) {
       entry.lastEvaluationDate = r.evaluationDate;
       if (r.notes && r.notes.trim()) {
         entry.topHighlightNote = r.notes.trim();
@@ -459,9 +477,11 @@ function buildDashboardFromReports(
     };
   });
 
-  const scoredDepts = departmentRows.filter(
-    (d): d is typeof d & { averageScore: number; averagePercentage: number } =>
-      typeof d.averageScore === 'number' && Number.isFinite(d.averageScore)
+  const scoredDepts = dedupeRankedDepartments(
+    departmentRows.filter(
+      (d): d is typeof d & { averageScore: number; averagePercentage: number } =>
+        typeof d.averageScore === 'number' && Number.isFinite(d.averageScore)
+    )
   );
 
   const topDepartments = [...scoredDepts]
@@ -532,8 +552,7 @@ function buildDashboardFromReports(
     topDepartments,
     needsImprovementDepartments,
     departmentRows,
-    trendSeries:
-      trendSeries.length > 0 ? trendSeries : baseDashboard?.trendSeries || [],
+    trendSeries: trendSeries.length > 0 ? trendSeries : baseDashboard?.trendSeries || [],
     overdueActions: baseDashboard?.overdueActions || [],
   };
 }
@@ -849,7 +868,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {kpis.facilityAverageScore !== null ? kpis.facilityAverageScore.toFixed(2) : '—'}
             </span>
             {kpis.facilityAverageScore !== null && (
-              <span className="font-mono-num text-xs font-semibold text-[#6B4B3A]">
+              <span className="font-mono-num text-xs font-semibold text-[#6B4B3A] whitespace-nowrap">
                 / 10 ({kpis.facilityAveragePercentage?.toFixed(1)}%)
               </span>
             )}
@@ -882,7 +901,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {user.role === 'admin' && (
               <>
                 <span className="text-xs text-[#8E6A52]">/</span>
-                <span className="font-mono-num text-lg font-bold text-[#C88A1E]">
+                <span className="font-mono-num text-lg font-bold text-[#C88A1E] whitespace-nowrap">
                   {kpis.approvedReportsCount} معتمد
                 </span>
               </>
@@ -938,9 +957,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             ) : (
               <div className="divide-y divide-[#F2ECE0]">
                 {topDepartments.map((d, idx) => (
-                  <div key={d.departmentId} className="py-2.5 flex items-center justify-between text-xs">
+                  <div
+                    key={`${normalizeArabicToken(d.departmentName)}-${d.departmentId}-${idx}`}
+                    className="py-2.5 flex items-center justify-between gap-2 text-xs"
+                  >
                     <div className="flex items-center gap-2.5">
-                      <span className="font-mono-num w-5 h-5 rounded-md bg-[#FDF6E7] border border-[#C88A1E]/40 text-[#4A200D] font-bold flex items-center justify-center">
+                      <span className="font-mono-num w-5 h-5 rounded-md bg-[#FDF6E7] border border-[#C88A1E]/40 text-[#4A200D] font-bold flex items-center justify-center shrink-0">
                         {idx + 1}
                       </span>
                       <span className="font-semibold text-[#2A150B]">{d.departmentName}</span>
@@ -973,8 +995,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             ) : (
               <div className="divide-y divide-[#F2ECE0]">
-                {needsImprovementDepartments.map((d) => (
-                  <div key={d.departmentId} className="py-2.5 flex items-center justify-between text-xs">
+                {needsImprovementDepartments.map((d, idx) => (
+                  <div
+                    key={`${normalizeArabicToken(d.departmentName)}-${d.departmentId}-${idx}`}
+                    className="py-2.5 flex items-center justify-between gap-2 text-xs"
+                  >
                     <span className="font-semibold text-[#2A150B]">{d.departmentName}</span>
                     <span className="font-mono-num font-bold text-[#9E1B2B] whitespace-nowrap">
                       {d.averageScore.toFixed(2)} / 10 ({d.averagePercentage.toFixed(0)}%)
@@ -1111,7 +1136,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <h3 className="text-sm font-bold text-[#3B1E10] mb-3">تفاصيل الإجراءات التصحيحية المتأخرة</h3>
           <div className="divide-y divide-[#F2ECE0]">
             {overdueActions.map((act) => (
-              <div key={act.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div
+                key={act.id}
+                className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              >
                 <div>
                   <span className="font-mono-num font-bold text-[#9E1B2B] ml-2">{act.actionCode}</span>
                   <span className="font-semibold text-[#2A150B]">{act.departmentName}</span>
