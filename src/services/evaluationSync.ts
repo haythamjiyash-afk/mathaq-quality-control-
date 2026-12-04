@@ -1,162 +1,140 @@
-import {
-  addDoc,
-  collection,
-  doc,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  updateDoc,
-  writeBatch,
-} from 'firebase/firestore';
-import { db } from '../firebase';
+function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
+  if (!item || typeof item !== 'object') return null;
 
-export type CloudEvaluationStatus =
-  | 'draft'
-  | 'submitted'
-  | 'under_review'
-  | 'approved'
-  | 'needs_corrective_action';
+  const parsedFromScore = parseScoreFromText(item.score || item.scoreSummary);
+  const rawOverall =
+    typeof item.overallScore === 'number'
+      ? item.overallScore
+      : item.overallScore !== undefined && item.overallScore !== null && item.overallScore !== ''
+        ? Number(item.overallScore)
+        : parsedFromScore.overallScore;
 
-export interface SupervisorEvaluationRecord {
-  id: string;
-  department: string;
-  supervisorName: string;
-  score: number | string;
-  notes?: string;
-  status?: CloudEvaluationStatus;
-  createdAtMs: number;
-  isRead: boolean;
-}
+  const fallbackNumericScore =
+    rawOverall !== null && Number.isFinite(rawOverall)
+      ? rawOverall
+      : typeof item.criteriaAverage === 'number' && Number.isFinite(item.criteriaAverage)
+        ? item.criteriaAverage
+        : typeof item.disciplineScore === 'number' && Number.isFinite(item.disciplineScore)
+          ? item.disciplineScore
+          : null;
 
-export interface NewEvaluationInput {
-  department: string;
-  supervisorName: string;
-  score: number | string;
-  notes?: string;
-  status?: CloudEvaluationStatus;
-}
+  const overallScore = fallbackNumericScore;
 
-const EVALUATIONS_COLLECTION = 'evaluations';
+  const overallPercentage =
+    typeof item.overallPercentage === 'number' && Number.isFinite(item.overallPercentage)
+      ? item.overallPercentage
+      : item.overallPercentage !== undefined &&
+          item.overallPercentage !== null &&
+          item.overallPercentage !== '' &&
+          Number.isFinite(Number(item.overallPercentage))
+        ? Number(item.overallPercentage)
+        : overallScore !== null
+          ? overallScore * 10
+          : parsedFromScore.overallPercentage;
 
-function normalizeCloudStatus(raw: unknown): CloudEvaluationStatus {
-  if (
-    raw === 'draft' ||
-    raw === 'submitted' ||
-    raw === 'under_review' ||
-    raw === 'approved' ||
-    raw === 'needs_corrective_action'
-  ) {
-    return raw;
-  }
-  return 'submitted';
-}
+  const notesText = typeof item.notes === 'string' ? item.notes.trim() : '';
 
-/**
- * يرسل التقييم الذي يحفظه المشرف من جهازه إلى Firestore بشكل فوري.
- */
-export async function publishEvaluationToCloud(
-  payload: NewEvaluationInput
-): Promise<string> {
-  if (!db) {
-    throw new Error('قاعدة بيانات Firestore غير مهيأة (db غير متوفر).');
-  }
+  const createdMs =
+    typeof item.createdAtMs === 'number' && Number.isFinite(item.createdAtMs)
+      ? item.createdAtMs
+      : null;
+  const createdDateObj = createdMs !== null ? new Date(createdMs) : null;
+  const createdDateStr = createdDateObj ? toLocalDateStr(createdDateObj) : null;
+  const createdTimeStr = createdDateObj
+    ? `${String(createdDateObj.getHours()).padStart(2, '0')}:${String(
+        createdDateObj.getMinutes()
+      ).padStart(2, '0')}`
+    : null;
 
-  const docRef = await addDoc(collection(db, EVALUATIONS_COLLECTION), {
-    department: payload.department,
-    supervisorName: payload.supervisorName,
-    score: payload.score,
-    notes: payload.notes ?? '',
-    status: normalizeCloudStatus(payload.status),
-    createdAt: serverTimestamp(),
-    createdAtMs: Date.now(),
-    isRead: false,
-  });
+  const evalDate =
+    item.evaluationDate ||
+    item.date ||
+    inferDateFromText(
+      notesText,
+      createdDateStr ||
+        (item.createdAt ? String(item.createdAt).slice(0, 10) : toLocalDateStr(new Date()))
+    );
 
-  return docRef.id;
-}
+  const evalTime =
+    item.evaluationTime ||
+    item.time ||
+    createdTimeStr ||
+    (item.createdAt && String(item.createdAt).includes('T')
+      ? String(item.createdAt).split('T')[1].slice(0, 5)
+      : '00:00');
 
-/**
- * يحدث حالة التقييم في Firestore عند الاعتماد أو المراجعة أو الإجراء التصحيحي.
- */
-export async function updateEvaluationStatus(
-  evaluationId: string,
-  nextStatus: CloudEvaluationStatus
-): Promise<void> {
-  if (!db || !evaluationId) return;
-  await updateDoc(doc(db, EVALUATIONS_COLLECTION, evaluationId), {
-    status: normalizeCloudStatus(nextStatus),
-    updatedAt: serverTimestamp(),
-  });
-}
+  const shiftValue =
+    item.shift === 'morning' || item.shift === 'evening'
+      ? item.shift
+      : inferShiftFromText(`${notesText} ${item.shift || ''}`);
 
-/**
- * يستمع لحظياً لأحدث التقييمات المرفوعة من جميع أجهزة المشرفين.
- */
-export function subscribeToEvaluations(
-  onData: (records: SupervisorEvaluationRecord[]) => void,
-  onError?: (error: Error) => void,
-  maxItems = 50
-): () => void {
-  if (!db) {
-    return () => {};
+  const deptNameRaw = String(item.departmentName || item.department || '').trim();
+  const supNameRaw = String(item.supervisorName || item.supervisor || '').trim();
+
+  const hasRealDept =
+    Boolean(deptNameRaw) && normalizeArabicToken(deptNameRaw) !== 'قسم غير محدد';
+  const hasContent =
+    overallScore !== null ||
+    overallPercentage !== null ||
+    Boolean(notesText) ||
+    (Array.isArray(item.scores) && item.scores.length > 0);
+  if (!hasRealDept && !hasContent) {
+    return null;
   }
 
-  const q = query(
-    collection(db, EVALUATIONS_COLLECTION),
-    orderBy('createdAtMs', 'desc'),
-    limit(maxItems)
-  );
+  const deptName = hasRealDept ? deptNameRaw : 'قسم غير محدد';
+  const supName = supNameRaw || 'مشرف';
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items: SupervisorEvaluationRecord[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          department: String(data.department ?? 'قسم غير محدد'),
-          supervisorName: String(data.supervisorName ?? 'مشرف'),
-          score: data.score ?? '-',
-          notes: typeof data.notes === 'string' ? data.notes : '',
-          status: normalizeCloudStatus(data.status),
-          createdAtMs:
-            typeof data.createdAtMs === 'number' ? data.createdAtMs : Date.now(),
-          isRead: Boolean(data.isRead),
-        };
-      });
-      onData(items);
-    },
-    (error) => {
-      if (onError) {
-        onError(error);
-      }
+  const reportNumber =
+    item.reportNumber ||
+    item.code ||
+    `CLD-${evalDate.replace(/-/g, '')}-${String(index + 1).padStart(3, '0')}`;
+
+  const numericId =
+    typeof item.id === 'number'
+      ? item.id
+      : Number(String(item.id || '').replace(/\D/g, '')) || 900000 + index + 1;
+
+  let ratingLabel = item.ratingLabel || '';
+  let ratingColor = item.ratingColor || '';
+  if (!ratingLabel && overallScore !== null) {
+    if (overallScore >= 9) {
+      ratingLabel = 'ممتاز';
+      ratingColor = 'emerald';
+    } else if (overallScore >= 7.5) {
+      ratingLabel = 'جيد جداً';
+      ratingColor = 'blue';
+    } else if (overallScore >= 6) {
+      ratingLabel = 'جيد';
+      ratingColor = 'amber';
+    } else {
+      ratingLabel = 'يحتاج متابعة';
+      ratingColor = 'red';
     }
-  );
-}
+  }
 
-/**
- * يعلّم إشعاراً واحداً كمقروء.
- */
-export async function markEvaluationAsRead(evaluationId: string): Promise<void> {
-  if (!db || !evaluationId) return;
-  await updateDoc(doc(db, EVALUATIONS_COLLECTION, evaluationId), {
-    isRead: true,
-  });
-}
-
-/**
- * يعلّم جميع الإشعارات غير المقروءة كمقروءة دفعة واحدة.
- */
-export async function markAllEvaluationsAsRead(
-  unreadIds: string[]
-): Promise<void> {
-  if (!db || unreadIds.length === 0) return;
-
-  const batch = writeBatch(db);
-  unreadIds.forEach((id) => {
-    batch.update(doc(db, EVALUATIONS_COLLECTION, id), { isRead: true });
-  });
-  await batch.commit();
+  return {
+    id: numericId,
+    reportNumber,
+    departmentId: typeof item.departmentId === 'number' ? item.departmentId : 0,
+    departmentName: deptName,
+    supervisorId: typeof item.supervisorId === 'number' ? item.supervisorId : 0,
+    supervisorName: supName,
+    createdByUserId: item.createdByUserId ?? item.supervisorId,
+    evaluationDate: evalDate,
+    evaluationTime: evalTime,
+    shift: shiftValue,
+    status: normalizeReportStatus(item.status),
+    criteriaAverage:
+      typeof item.criteriaAverage === 'number' ? item.criteriaAverage : overallScore,
+    disciplineScore: typeof item.disciplineScore === 'number' ? item.disciplineScore : null,
+    overallScore,
+    overallPercentage,
+    ratingLabel,
+    ratingColor,
+    notes: notesText,
+    improvementSuggestions: item.improvementSuggestions || '',
+    attachments: Array.isArray(item.attachments) ? item.attachments : [],
+    scores: Array.isArray(item.scores) ? item.scores : [],
+  } as EvaluationReport;
 }
