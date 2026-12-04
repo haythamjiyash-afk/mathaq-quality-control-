@@ -655,7 +655,15 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const [printReport, setPrintReport] = useState<EvaluationReport | null>(null);
   const [statusUpdating, setStatusUpdating] = useState(false);
 
-  // Ensure non-admins cannot keep detail/print modals open
+  const handleSelectReportForEdit = (report: EvaluationReport) => {
+    try {
+      (window as any).__PENDING_EDIT_REPORT__ = report;
+    } catch {
+      // ignore
+    }
+    onEditReport(report.id);
+  };
+
   useEffect(() => {
     if (!isAdmin) {
       setSelectedReport(null);
@@ -673,7 +681,15 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         .map((item, idx) => mapRawItemToReport(item, idx))
         .filter((r): r is EvaluationReport => Boolean(r));
       if (mapped.length > 0) {
-        setCloudReports((prev) => mergeUniqueReports(mapped, prev));
+        setCloudReports((prev) => {
+          const merged = mergeUniqueReports(mapped, prev);
+          try {
+            localStorage.setItem(LOCAL_CLOUD_REPORTS_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore storage quota errors
+          }
+          return merged;
+        });
       }
     };
 
@@ -825,7 +841,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
     loadAnalytics();
   }, [analyticsDate]);
 
-  // View details is strictly restricted to Admin
   const openReportDetails = async (id: number) => {
     if (!isAdmin) return;
     const localMatch = combinedAllReports.find((r) => r.id === id) || null;
@@ -975,7 +990,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
             <span>تصدير Excel</span>
           </button>
 
-          {/* Print / PDF restricted to Admin only */}
           {isAdmin && (
             <button
               type="button"
@@ -1016,7 +1030,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       {/* TAB 1: Full Filterable Reports List */}
       {activeTab === 'list' && (
         <div className="space-y-4">
-          {/* Filter Panel */}
           <div className="no-print bg-white rounded-xl border border-[#E6DCC8] p-4 space-y-3 shadow-xs">
             <div className="flex items-center gap-2 text-xs font-bold text-[#4A200D]">
               <Filter className="w-4 h-4 text-[#9E1B2B]" />
@@ -1152,7 +1165,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
             </div>
           </div>
 
-          {/* Reports Table */}
           <div className="bg-white rounded-xl border border-[#E6DCC8] overflow-hidden shadow-xs">
             {loading && scopedReports.length === 0 ? (
               <div className="p-8 text-center text-xs text-[#6B4B3A]">جاري تحميل التقارير...</div>
@@ -1228,7 +1240,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                             {canSupervisorEdit(r) && (
                               <button
                                 type="button"
-                                onClick={() => onEditReport(r.id)}
+                                onClick={() => handleSelectReportForEdit(r)}
                                 className="inline-flex items-center gap-1 rounded-md border border-[#C88A1E]/50 bg-[#FDF6E7] px-2.5 py-1.5 text-[11px] font-semibold text-[#4A200D] hover:bg-[#9E1B2B] hover:text-white transition"
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
