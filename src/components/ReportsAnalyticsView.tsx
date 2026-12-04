@@ -1486,7 +1486,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                       {r.notes && <p className="text-[#4A200D]">{r.notes}</p>}
                     </div>
                     <div className="flex items-center gap-3">
-                      <span className="font-mono-num font-bold text-sm text-[#3B1E10]">
+                      <span className="font-mono-num font-bold text-sm text-[#3B1E10] whitespace-nowrap">
                         {r.overallScore !== null && r.overallScore !== undefined
                           ? `${Number(r.overallScore).toFixed(2)} / 10 (${Number(
                               r.overallPercentage ?? 0
@@ -1540,18 +1540,20 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 {safeAnalytics.weekly.departments.map((d: any) => (
                   <tr key={d.departmentId || d.departmentName} className="hover:bg-[#FAF7F0]/60">
                     <td className="py-3 px-4 font-semibold text-[#2A150B]">{d.departmentName}</td>
-                    <td className="py-3 px-4 text-center font-mono-num">{d.evaluationsCount}</td>
-                    <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10]">
+                    <td className="py-3 px-4 text-center font-mono-num whitespace-nowrap">
+                      {d.evaluationsCount}
+                    </td>
+                    <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10] whitespace-nowrap">
                       {d.currentAverage !== null && d.currentAverage !== undefined
                         ? `${Number(d.currentAverage).toFixed(2)} / 10`
                         : '—'}
                     </td>
-                    <td className="py-3 px-4 text-center font-mono-num text-[#6B4B3A]">
+                    <td className="py-3 px-4 text-center font-mono-num text-[#6B4B3A] whitespace-nowrap">
                       {d.previousAverage !== null && d.previousAverage !== undefined
                         ? `${Number(d.previousAverage).toFixed(2)} / 10`
                         : '—'}
                     </td>
-                    <td className="py-3 px-4 text-center font-mono-num font-bold">
+                    <td className="py-3 px-4 text-center font-mono-num font-bold whitespace-nowrap">
                       {d.delta !== null && d.delta !== undefined ? (
                         <span className={d.delta >= 0 ? 'text-emerald-700' : 'text-[#9E1B2B]'}>
                           {d.delta >= 0
@@ -1626,21 +1628,23 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 {safeAnalytics.monthly.departments.map((d: any) => (
                   <tr key={d.departmentId || d.departmentName} className="hover:bg-[#FAF7F0]/60">
                     <td className="py-3 px-4 font-semibold text-[#2A150B]">{d.departmentName}</td>
-                    <td className="py-3 px-4 text-center font-mono-num">{d.evaluationsCount}</td>
-                    <td className="py-3 px-4 text-center font-mono-num text-emerald-700 font-semibold">
+                    <td className="py-3 px-4 text-center font-mono-num whitespace-nowrap">
+                      {d.evaluationsCount}
+                    </td>
+                    <td className="py-3 px-4 text-center font-mono-num text-emerald-700 font-semibold whitespace-nowrap">
                       {d.approvedCount}
                     </td>
-                    <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10]">
+                    <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10] whitespace-nowrap">
                       {d.averageScore !== null && d.averageScore !== undefined
                         ? `${Number(d.averageScore).toFixed(2)} / 10`
                         : '—'}
                     </td>
-                    <td className="py-3 px-4 text-center font-mono-num">
+                    <td className="py-3 px-4 text-center font-mono-num whitespace-nowrap">
                       {d.averagePercentage !== null && d.averagePercentage !== undefined
                         ? `${Number(d.averagePercentage).toFixed(1)}%`
                         : '—'}
                     </td>
-                    <td className="py-3 px-4 text-center font-mono-num">
+                    <td className="py-3 px-4 text-center font-mono-num whitespace-nowrap">
                       {d.disciplineAverage !== null && d.disciplineAverage !== undefined
                         ? `${Number(d.disciplineAverage).toFixed(2)} / 10`
                         : '—'}
@@ -1715,16 +1719,16 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                         : []
                       ).join('، ') || '—'}
                     </td>
-                    <td className="py-3 px-4 text-center font-mono-num font-bold text-[#9E1B2B]">
+                    <td className="py-3 px-4 text-center font-mono-num font-bold text-[#9E1B2B] whitespace-nowrap">
                       {s.evaluationsSubmittedCount ?? 0}
                     </td>
-                    <td className="py-3 px-4 text-center font-mono-num text-[#4A200D]">
+                    <td className="py-3 px-4 text-center font-mono-num text-[#4A200D] whitespace-nowrap">
                       {s.activeMonitoringDaysCount ?? 0} يوم
                     </td>
-                    <td className="py-3 px-4 text-center font-mono-num text-emerald-700 font-semibold">
+                    <td className="py-3 px-4 text-center font-mono-num text-emerald-700 font-semibold whitespace-nowrap">
                       {s.approvedReportsCount ?? 0}
                     </td>
-                    <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10]">
+                    <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10] whitespace-nowrap">
                       {s.departmentsAverageScore !== null &&
                       s.departmentsAverageScore !== undefined
                         ? `${Number(s.departmentsAverageScore).toFixed(2)} / 10 (${Number(
@@ -1732,7 +1736,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                           ).toFixed(0)}%)`
                         : '—'}
                     </td>
-                    <td className="py-3 px-4 font-mono-num text-[#6B4B3A]">
+                    <td className="py-3 px-4 font-mono-num text-[#6B4B3A] whitespace-nowrap">
                       {s.lastSubmissionDate || '—'}
                     </td>
                   </tr>
@@ -1794,22 +1798,10 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 </div>
               </div>
 
-              <div className="rounded-lg border border-dashed border-[#D8CBB3] bg-[#FAF7F0]/60 px-3 py-2 text-[11px] font-mono-num text-[#6B4B3A] flex flex-wrap items-center justify-between gap-2">
-                <span>status: {selectedReport.status}</span>
-                <span>
-                  source:{' '}
-                  {apiReports.some((r) => r.id === selectedReport.id)
-                    ? 'api'
-                    : selectedReport.reportNumber?.startsWith('CLD-')
-                      ? 'cloud/local'
-                      : 'merged'}
-                </span>
-              </div>
-
               <div className="grid grid-cols-3 gap-3 text-center">
                 <div className="border border-[#E6DCC8] rounded-xl p-3">
                   <div className="text-[11px] text-[#6B4B3A]">متوسط المعايير</div>
-                  <div dir="ltr" className="font-mono-num text-lg font-bold text-[#3B1E10]">
+                  <div dir="ltr" className="font-mono-num text-lg font-bold text-[#3B1E10] whitespace-nowrap">
                     {selectedReport.criteriaAverage !== null &&
                     selectedReport.criteriaAverage !== undefined
                       ? `${Number(selectedReport.criteriaAverage).toFixed(2)} / 10`
@@ -1818,7 +1810,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 </div>
                 <div className="border border-[#E6DCC8] rounded-xl p-3">
                   <div className="text-[11px] text-[#6B4B3A]">درجة الانضباط</div>
-                  <div dir="ltr" className="font-mono-num text-lg font-bold text-[#3B1E10]">
+                  <div dir="ltr" className="font-mono-num text-lg font-bold text-[#3B1E10] whitespace-nowrap">
                     {selectedReport.disciplineScore !== null &&
                     selectedReport.disciplineScore !== undefined
                       ? `${Number(selectedReport.disciplineScore).toFixed(2)} / 10`
@@ -1827,7 +1819,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 </div>
                 <div className="border border-[#C88A1E]/50 bg-[#FDF6E7] rounded-xl p-3">
                   <div className="text-[11px] text-[#4A200D]">الأداء العام</div>
-                  <div dir="ltr" className="font-mono-num text-lg font-bold text-[#9E1B2B]">
+                  <div dir="ltr" className="font-mono-num text-lg font-bold text-[#9E1B2B] whitespace-nowrap">
                     {selectedReport.overallScore !== null && selectedReport.overallScore !== undefined
                       ? `${Number(selectedReport.overallScore).toFixed(2)} (${Number(
                           selectedReport.overallPercentage ?? 0
@@ -1855,7 +1847,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                           </div>
                         )}
                       </div>
-                      <span dir="ltr" className="font-mono-num font-bold text-[#3B1E10] shrink-0">
+                      <span dir="ltr" className="font-mono-num font-bold text-[#3B1E10] shrink-0 whitespace-nowrap">
                         {s.score !== null && s.score !== undefined ? `${s.score} / 10` : '—'}
                       </span>
                     </div>
