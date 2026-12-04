@@ -37,6 +37,21 @@ type AnalyticsTab = 'list' | 'daily' | 'weekly' | 'monthly' | 'supervisors';
 
 const LOCAL_CLOUD_REPORTS_KEY = 'mathaq_cloud_evaluations_v1';
 
+const VALID_STATUSES: ReportStatus[] = [
+  'draft',
+  'submitted',
+  'under_review',
+  'approved',
+  'needs_corrective_action',
+];
+
+function normalizeReportStatus(raw: unknown): ReportStatus {
+  if (typeof raw === 'string' && (VALID_STATUSES as string[]).includes(raw)) {
+    return raw as ReportStatus;
+  }
+  return 'submitted';
+}
+
 function normalizeArabicToken(value: string): string {
   return (value || '')
     .trim()
@@ -165,7 +180,6 @@ function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
   const deptNameRaw = String(item.departmentName || item.department || '').trim();
   const supNameRaw = String(item.supervisorName || item.supervisor || '').trim();
 
-  // Skip empty/corrupt placeholder entries that have neither a valid department nor any score/notes
   const hasRealDept =
     Boolean(deptNameRaw) && normalizeArabicToken(deptNameRaw) !== 'قسم غير محدد';
   const hasContent =
@@ -219,7 +233,7 @@ function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
     evaluationDate: evalDate,
     evaluationTime: evalTime,
     shift: shiftValue,
-    status: (item.status as ReportStatus) || 'submitted',
+    status: normalizeReportStatus(item.status),
     criteriaAverage:
       typeof item.criteriaAverage === 'number' ? item.criteriaAverage : overallScore,
     disciplineScore: typeof item.disciplineScore === 'number' ? item.disciplineScore : null,
@@ -258,12 +272,13 @@ function mergeUniqueReports(...lists: EvaluationReport[][]): EvaluationReport[] 
         ? `num:${r.reportNumber}`
         : `id:${r.id}:${r.evaluationDate}:${r.departmentName}`;
       if (!map.has(key)) {
-        map.set(key, r);
+        map.set(key, { ...r, status: normalizeReportStatus(r.status) });
       } else {
         const existing = map.get(key)!;
         map.set(key, {
           ...r,
           ...existing,
+          status: normalizeReportStatus(existing.status ?? r.status),
           overallScore: existing.overallScore ?? r.overallScore,
           overallPercentage: existing.overallPercentage ?? r.overallPercentage,
           ratingLabel: existing.ratingLabel || r.ratingLabel,
@@ -676,6 +691,9 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const [activeTab, setActiveTab] = useState<AnalyticsTab>('list');
   const [apiReports, setApiReports] = useState<EvaluationReport[]>([]);
   const [cloudReports, setCloudReports] = useState<EvaluationReport[]>(() => readLocalStoredReports());
+  const [cloudDocIdByReportNumber, setCloudDocIdByReportNumber] = useState<Record<string, string>>(
+    {}
+  );
   const [departments, setDepartments] = useState<Department[]>([]);
   const [supervisors, setSupervisors] = useState<SupervisorSummary[]>([]);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
@@ -719,6 +737,18 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
 
     const handleIncomingList = (incoming: any) => {
       if (!Array.isArray(incoming)) return;
+
+      const docIdMap: Record<string, string> = {};
+      incoming.forEach((rawItem: any, idx: number) => {
+        const mappedItem = mapRawItemToReport(rawItem, idx);
+        if (mappedItem?.reportNumber && rawItem?.id) {
+          docIdMap[mappedItem.reportNumber] = String(rawItem.id);
+        }
+      });
+      if (Object.keys(docIdMap).length > 0) {
+        setCloudDocIdByReportNumber((prev) => ({ ...prev, ...docIdMap }));
+      }
+
       const mapped = incoming
         .map((item, idx) => mapRawItemToReport(item, idx))
         .filter((r): r is EvaluationReport => Boolean(r));
@@ -930,7 +960,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
             serverReport.status !== effectiveKnownStatus &&
             effectiveKnownStatus === 'approved'
               ? effectiveKnownStatus
-              : baseTarget.status || effectiveKnownStatus || 'submitted',
+              : normalizeReportStatus(baseTarget.status || effectiveKnownStatus || 'submitted'),
         };
         setSelectedReport(mergedTarget);
       }
@@ -938,7 +968,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       if (localMatch) {
         setSelectedReport({
           ...localMatch,
-          status: effectiveKnownStatus || localMatch.status,
+          status: normalizeReportStatus(effectiveKnownStatus || localMatch.status),
         });
       } else {
         setError('تعذر فتح تفاصيل التقرير');
@@ -956,9 +986,9 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         ? selectedReport
         : combinedAllReports.find((r) => r.id === reportId);
 
+    const isApiReport = apiReports.some((r) => r.id === reportId);
     const isCloudOnlyReport =
-      Boolean(currentReport?.reportNumber?.startsWith('CLD-')) &&
-      !apiReports.some((r) => r.id === reportId);
+      Boolean(currentReport?.reportNumber?.startsWith('CLD-')) && !isApiReport;
 
     try {
       if (!isCloudOnlyReport) {
@@ -966,6 +996,13 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
           method: 'PATCH',
           body: JSON.stringify({ status: nextStatus }),
         });
+      }
+
+      const mod: any = evaluationSyncModule;
+      const cloudDocId =
+        currentReport?.reportNumber ? cloudDocIdByReportNumber[currentReport.reportNumber] : undefined;
+      if (cloudDocId && typeof mod.updateEvaluationStatus === 'function') {
+        await mod.updateEvaluationStatus(cloudDocId, nextStatus).catch(() => {});
       }
 
       applyLocalStatusUpdate(reportId, nextStatus, currentReport?.reportNumber);
@@ -1070,6 +1107,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold font-display text-[#3B1E10]">
@@ -1106,6 +1144,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       </div>
 
+      {/* Tabs */}
       <div className="no-print flex flex-wrap gap-1.5 p-1.5 bg-[#F2ECE0] rounded-xl border border-[#E6DCC8]">
         {availableTabs.map((tab) => (
           <button
@@ -1129,6 +1168,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
+      {/* TAB 1: Full Filterable Reports List */}
       {activeTab === 'list' && (
         <div className="space-y-4">
           <div className="no-print bg-white rounded-xl border border-[#E6DCC8] p-4 space-y-3 shadow-xs">
@@ -1363,6 +1403,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
+      {/* TAB 2: Daily Report */}
       {activeTab === 'daily' && (
         <div className="space-y-4">
           <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
@@ -1444,6 +1485,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
+      {/* TAB 3: Weekly Report */}
       {activeTab === 'weekly' && (
         <div className="space-y-4">
           <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 shadow-xs">
@@ -1525,6 +1567,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
+      {/* TAB 4: Monthly Report */}
       {activeTab === 'monthly' && (
         <div className="space-y-4">
           <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 shadow-xs">
@@ -1605,6 +1648,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
+      {/* TAB 5: Supervisor Performance Report (Admin Only) */}
       {activeTab === 'supervisors' && isAdmin && (
         <div className="space-y-4">
           <div className="bg-[#FDF6E7] border border-[#C88A1E]/40 rounded-xl p-4 text-xs text-[#4A200D]">
@@ -1672,6 +1716,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
+      {/* Selected Report Detail Modal (Admin Only) */}
       {isAdmin && selectedReport && (
         <div className="no-print fixed inset-0 z-50 bg-[#2A150B]/65 backdrop-blur-sm overflow-y-auto p-3 sm:p-6">
           <div className="max-w-3xl mx-auto bg-white rounded-2xl border border-[#E6DCC8] shadow-2xl overflow-hidden">
@@ -1720,6 +1765,18 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                     color={selectedReport.ratingColor}
                   />
                 </div>
+              </div>
+
+              <div className="rounded-lg border border-dashed border-[#D8CBB3] bg-[#FAF7F0]/60 px-3 py-2 text-[11px] font-mono-num text-[#6B4B3A] flex flex-wrap items-center justify-between gap-2">
+                <span>status: {selectedReport.status}</span>
+                <span>
+                  source:{' '}
+                  {apiReports.some((r) => r.id === selectedReport.id)
+                    ? 'api'
+                    : selectedReport.reportNumber?.startsWith('CLD-')
+                      ? 'cloud/local'
+                      : 'merged'}
+                </span>
               </div>
 
               <div className="grid grid-cols-3 gap-3 text-center">
