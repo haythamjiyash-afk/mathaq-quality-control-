@@ -9,9 +9,16 @@ import {
   Printer,
   TrendingDown,
 } from 'lucide-react';
-import type { AuthUser, DashboardData } from '../../shared/types';
+import type {
+  AuthUser,
+  DashboardData,
+  Department,
+  EvaluationReport,
+  ReportStatus,
+} from '../../shared/types';
 import { apiRequest } from '../lib/api';
 import { exportDashboardToExcel } from '../lib/exportUtils';
+import * as evaluationSyncModule from '../services/evaluationSync';
 import { DepartmentBarChart, PerformanceTrendChart } from './Charts';
 import { ActionStatusLabel, RatingLabel } from './ScoreBadge';
 
@@ -26,39 +33,33 @@ interface DashboardViewProps {
   onOpenReports: () => void;
 }
 
-function normalizeDashboardData(raw: any): DashboardData {
-  const source = raw && typeof raw === 'object' ? raw : {};
-  const rawKpis = source.kpis && typeof source.kpis === 'object' ? source.kpis : {};
+const LOCAL_CLOUD_REPORTS_KEY = 'mathaq_cloud_evaluations_v1';
 
-  return {
-    kpis: {
-      facilityAverageScore:
-        typeof rawKpis.facilityAverageScore === 'number' ? rawKpis.facilityAverageScore : null,
-      facilityAveragePercentage:
-        typeof rawKpis.facilityAveragePercentage === 'number'
-          ? rawKpis.facilityAveragePercentage
-          : null,
-      totalActiveDepartments:
-        typeof rawKpis.totalActiveDepartments === 'number' ? rawKpis.totalActiveDepartments : 0,
-      submittedReportsCount:
-        typeof rawKpis.submittedReportsCount === 'number' ? rawKpis.submittedReportsCount : 0,
-      approvedReportsCount:
-        typeof rawKpis.approvedReportsCount === 'number' ? rawKpis.approvedReportsCount : 0,
-      dailyReportsCount:
-        typeof rawKpis.dailyReportsCount === 'number' ? rawKpis.dailyReportsCount : 0,
-      weeklyReportsCount:
-        typeof rawKpis.weeklyReportsCount === 'number' ? rawKpis.weeklyReportsCount : 0,
-      monthlyReportsCount:
-        typeof rawKpis.monthlyReportsCount === 'number' ? rawKpis.monthlyReportsCount : 0,
-    },
-    topDepartments: Array.isArray(source.topDepartments) ? source.topDepartments : [],
-    needsImprovementDepartments: Array.isArray(source.needsImprovementDepartments)
-      ? source.needsImprovementDepartments
-      : [],
-    departmentRows: Array.isArray(source.departmentRows) ? source.departmentRows : [],
-    trendSeries: Array.isArray(source.trendSeries) ? source.trendSeries : [],
-    overdueActions: Array.isArray(source.overdueActions) ? source.overdueActions : [],
-  };
+const VALID_STATUSES: ReportStatus[] = [
+  'draft',
+  'submitted',
+  'under_review',
+  'approved',
+  'needs_corrective_action',
+];
+
+function normalizeReportStatus(raw: unknown): ReportStatus {
+  if (typeof raw === 'string' && (VALID_STATUSES as string[]).includes(raw)) {
+    return raw as ReportStatus;
+  }
+  return 'submitted';
+}
+
+function normalizeArabicToken(value: string): string {
+  return (value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآا]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/\s+/g, ' ');
 }
 
 function isDepartmentAllowed(
@@ -70,17 +71,471 @@ function isDepartmentAllowed(
   const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
   if (assigned.length === 0) return false;
 
-  const cleanName = (deptName || '').trim();
-  const cleanId = deptId !== undefined ? String(deptId) : '';
+  const cleanName = normalizeArabicToken(deptName || '');
+  const cleanId = deptId !== undefined ? String(deptId).trim() : '';
 
   return assigned.some((item) => {
-    const token = item.trim();
+    const rawToken = (item || '').trim();
+    const token = normalizeArabicToken(rawToken);
     if (!token) return false;
     return (
-      (cleanName && (cleanName === token || cleanName.includes(token) || token.includes(cleanName))) ||
-      (cleanId && cleanId === token)
+      (cleanName &&
+        (cleanName === token || cleanName.includes(token) || token.includes(cleanName))) ||
+      (cleanId && cleanId === rawToken)
     );
   });
+}
+
+function parseScoreFromText(scoreText?: string): {
+  overallScore: number | null;
+  overallPercentage: number | null;
+} {
+  if (!scoreText || typeof scoreText !== 'string') {
+    return { overallScore: null, overallPercentage: null };
+  }
+  const scoreMatch = scoreText.match(/(\d+(?:\.\d+)?)\s*\/\s*10/);
+  const pctMatch = scoreText.match(/(\d+(?:\.\d+)?)\s*%/);
+  const overallScore = scoreMatch ? Number(scoreMatch[1]) : null;
+  const overallPercentage = pctMatch
+    ? Number(pctMatch[1])
+    : overallScore !== null
+      ? overallScore * 10
+      : null;
+  return {
+    overallScore: overallScore !== null && Number.isFinite(overallScore) ? overallScore : null,
+    overallPercentage:
+      overallPercentage !== null && Number.isFinite(overallPercentage) ? overallPercentage : null,
+  };
+}
+
+function inferShiftFromText(text?: string): 'morning' | 'evening' {
+  const t = String(text || '');
+  if (t.includes('مسائية') || t.toLowerCase().includes('evening')) return 'evening';
+  return 'morning';
+}
+
+function inferDateFromText(text?: string, fallback?: string): string {
+  const t = String(text || '');
+  const match = t.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+  return match ? match[1] : fallback || new Date().toISOString().slice(0, 10);
+}
+
+function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
+  if (!item || typeof item !== 'object') return null;
+
+  const parsedFromScore = parseScoreFromText(item.score || item.scoreSummary);
+  const rawOverall =
+    typeof item.overallScore === 'number'
+      ? item.overallScore
+      : item.overallScore !== undefined && item.overallScore !== null && item.overallScore !== ''
+        ? Number(item.overallScore)
+        : parsedFromScore.overallScore;
+
+  const fallbackNumericScore =
+    rawOverall !== null && Number.isFinite(rawOverall)
+      ? rawOverall
+      : typeof item.criteriaAverage === 'number' && Number.isFinite(item.criteriaAverage)
+        ? item.criteriaAverage
+        : typeof item.disciplineScore === 'number' && Number.isFinite(item.disciplineScore)
+          ? item.disciplineScore
+          : null;
+
+  const overallScore = fallbackNumericScore;
+
+  const overallPercentage =
+    typeof item.overallPercentage === 'number' && Number.isFinite(item.overallPercentage)
+      ? item.overallPercentage
+      : item.overallPercentage !== undefined &&
+          item.overallPercentage !== null &&
+          item.overallPercentage !== '' &&
+          Number.isFinite(Number(item.overallPercentage))
+        ? Number(item.overallPercentage)
+        : overallScore !== null
+          ? overallScore * 10
+          : parsedFromScore.overallPercentage;
+
+  const notesText = typeof item.notes === 'string' ? item.notes.trim() : '';
+  const evalDate =
+    item.evaluationDate ||
+    item.date ||
+    inferDateFromText(
+      notesText,
+      item.createdAt ? String(item.createdAt).slice(0, 10) : new Date().toISOString().slice(0, 10)
+    );
+
+  const evalTime =
+    item.evaluationTime ||
+    item.time ||
+    (item.createdAt && String(item.createdAt).includes('T')
+      ? String(item.createdAt).split('T')[1].slice(0, 5)
+      : '00:00');
+
+  const shiftValue =
+    item.shift === 'morning' || item.shift === 'evening'
+      ? item.shift
+      : inferShiftFromText(`${notesText} ${item.shift || ''}`);
+
+  const deptNameRaw = String(item.departmentName || item.department || '').trim();
+  const supNameRaw = String(item.supervisorName || item.supervisor || '').trim();
+
+  const hasRealDept =
+    Boolean(deptNameRaw) && normalizeArabicToken(deptNameRaw) !== 'قسم غير محدد';
+  const hasContent =
+    overallScore !== null ||
+    overallPercentage !== null ||
+    Boolean(notesText) ||
+    (Array.isArray(item.scores) && item.scores.length > 0);
+  if (!hasRealDept && !hasContent) {
+    return null;
+  }
+
+  const deptName = hasRealDept ? deptNameRaw : 'قسم غير محدد';
+  const supName = supNameRaw || 'مشرف';
+
+  const reportNumber =
+    item.reportNumber ||
+    item.code ||
+    `CLD-${evalDate.replace(/-/g, '')}-${String(index + 1).padStart(3, '0')}`;
+
+  const numericId =
+    typeof item.id === 'number'
+      ? item.id
+      : Number(String(item.id || '').replace(/\D/g, '')) || 900000 + index + 1;
+
+  let ratingLabel = item.ratingLabel || '';
+  let ratingColor = item.ratingColor || '';
+  if (!ratingLabel && overallScore !== null) {
+    if (overallScore >= 9) {
+      ratingLabel = 'ممتاز';
+      ratingColor = 'emerald';
+    } else if (overallScore >= 7.5) {
+      ratingLabel = 'جيد جداً';
+      ratingColor = 'blue';
+    } else if (overallScore >= 6) {
+      ratingLabel = 'جيد';
+      ratingColor = 'amber';
+    } else {
+      ratingLabel = 'يحتاج متابعة';
+      ratingColor = 'red';
+    }
+  }
+
+  return {
+    id: numericId,
+    reportNumber,
+    departmentId: typeof item.departmentId === 'number' ? item.departmentId : 0,
+    departmentName: deptName,
+    supervisorId: typeof item.supervisorId === 'number' ? item.supervisorId : 0,
+    supervisorName: supName,
+    createdByUserId: item.createdByUserId ?? item.supervisorId,
+    evaluationDate: evalDate,
+    evaluationTime: evalTime,
+    shift: shiftValue,
+    status: normalizeReportStatus(item.status),
+    criteriaAverage:
+      typeof item.criteriaAverage === 'number' ? item.criteriaAverage : overallScore,
+    disciplineScore: typeof item.disciplineScore === 'number' ? item.disciplineScore : null,
+    overallScore,
+    overallPercentage,
+    ratingLabel,
+    ratingColor,
+    notes: notesText,
+    improvementSuggestions: item.improvementSuggestions || '',
+    attachments: Array.isArray(item.attachments) ? item.attachments : [],
+    scores: Array.isArray(item.scores) ? item.scores : [],
+  } as EvaluationReport;
+}
+
+function readLocalStoredReports(): EvaluationReport[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_CLOUD_REPORTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item, idx) => mapRawItemToReport(item, idx))
+      .filter((r): r is EvaluationReport => Boolean(r));
+  } catch {
+    return [];
+  }
+}
+
+function mergeUniqueReports(...lists: EvaluationReport[][]): EvaluationReport[] {
+  const map = new Map<string, EvaluationReport>();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const r of list) {
+      if (!r) continue;
+      const key = r.reportNumber
+        ? `num:${r.reportNumber}`
+        : `id:${r.id}:${r.evaluationDate}:${r.departmentName}`;
+      if (!map.has(key)) {
+        map.set(key, { ...r, status: normalizeReportStatus(r.status) });
+      } else {
+        const existing = map.get(key)!;
+        map.set(key, {
+          ...r,
+          ...existing,
+          status: normalizeReportStatus(existing.status ?? r.status),
+          overallScore: existing.overallScore ?? r.overallScore,
+          overallPercentage: existing.overallPercentage ?? r.overallPercentage,
+          ratingLabel: existing.ratingLabel || r.ratingLabel,
+          notes: existing.notes || r.notes,
+        });
+      }
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    const dateCmp = String(b.evaluationDate || '').localeCompare(String(a.evaluationDate || ''));
+    if (dateCmp !== 0) return dateCmp;
+    return String(b.evaluationTime || '').localeCompare(String(a.evaluationTime || ''));
+  });
+}
+
+function getRatingInfo(score: number | null): { label: string; color: string } {
+  if (score === null || !Number.isFinite(score)) return { label: '—', color: 'gray' };
+  if (score >= 9) return { label: 'ممتاز', color: 'emerald' };
+  if (score >= 7.5) return { label: 'جيد جداً', color: 'blue' };
+  if (score >= 6) return { label: 'جيد', color: 'amber' };
+  return { label: 'يحتاج متابعة', color: 'red' };
+}
+
+function buildDashboardFromReports(
+  reports: EvaluationReport[],
+  catalogDepartments: Department[],
+  selectedScope: 'all_submitted' | 'approved_only',
+  baseDashboard: DashboardData | null
+): DashboardData {
+  const nonDraft = reports.filter((r) => r.status !== 'draft');
+  const filteredReports =
+    selectedScope === 'approved_only'
+      ? nonDraft.filter((r) => r.status === 'approved')
+      : nonDraft;
+
+  const latestDate =
+    filteredReports.length > 0
+      ? filteredReports.reduce(
+          (max, r) => (r.evaluationDate && r.evaluationDate > max ? r.evaluationDate : max),
+          filteredReports[0].evaluationDate || new Date().toISOString().slice(0, 10)
+        )
+      : new Date().toISOString().slice(0, 10);
+
+  const endMs = new Date(`${latestDate}T23:59:59`).getTime();
+  const startWeekDate = new Date(endMs - 6 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const startMonthDate = new Date(endMs - 29 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const startTrendDate = new Date(endMs - 13 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  const dailyCount = filteredReports.filter((r) => r.evaluationDate === latestDate).length;
+  const weeklyCount = filteredReports.filter(
+    (r) => r.evaluationDate >= startWeekDate && r.evaluationDate <= latestDate
+  ).length;
+  const monthlyCount = filteredReports.filter(
+    (r) => r.evaluationDate >= startMonthDate && r.evaluationDate <= latestDate
+  ).length;
+
+  const deptMap = new Map<
+    string,
+    {
+      departmentId: number;
+      departmentName: string;
+      supervisorName: string;
+      evaluationsCount: number;
+      scores: number[];
+      percentages: number[];
+      lastEvaluationDate: string;
+      topHighlightNote: string;
+      openCorrectiveActions: number;
+      overdueCorrectiveActions: number;
+    }
+  >();
+
+  for (const dept of catalogDepartments) {
+    if (!dept?.name) continue;
+    const key = normalizeArabicToken(dept.name) || String(dept.id);
+    if (!deptMap.has(key)) {
+      deptMap.set(key, {
+        departmentId: dept.id,
+        departmentName: dept.name,
+        supervisorName: '—',
+        evaluationsCount: 0,
+        scores: [],
+        percentages: [],
+        lastEvaluationDate: '',
+        topHighlightNote: '',
+        openCorrectiveActions: 0,
+        overdueCorrectiveActions: 0,
+      });
+    }
+  }
+
+  for (const baseRow of baseDashboard?.departmentRows || []) {
+    const key = normalizeArabicToken(baseRow.departmentName || '') || String(baseRow.departmentId);
+    const existing = deptMap.get(key);
+    if (existing) {
+      if (baseRow.supervisorName && existing.supervisorName === '—') {
+        existing.supervisorName = baseRow.supervisorName;
+      }
+      existing.openCorrectiveActions =
+        baseRow.openCorrectiveActions ?? existing.openCorrectiveActions;
+      existing.overdueCorrectiveActions =
+        baseRow.overdueCorrectiveActions ?? existing.overdueCorrectiveActions;
+    } else if (baseRow.departmentName) {
+      deptMap.set(key, {
+        departmentId: baseRow.departmentId,
+        departmentName: baseRow.departmentName,
+        supervisorName: baseRow.supervisorName || '—',
+        evaluationsCount: 0,
+        scores: [],
+        percentages: [],
+        lastEvaluationDate: baseRow.lastEvaluationDate || '',
+        topHighlightNote: baseRow.topHighlightNote || '',
+        openCorrectiveActions: baseRow.openCorrectiveActions || 0,
+        overdueCorrectiveActions: baseRow.overdueCorrectiveActions || 0,
+      });
+    }
+  }
+
+  for (const r of filteredReports) {
+    const key = normalizeArabicToken(r.departmentName || '') || String(r.departmentId);
+    if (!deptMap.has(key)) {
+      deptMap.set(key, {
+        departmentId: r.departmentId || 0,
+        departmentName: r.departmentName || 'قسم غير محدد',
+        supervisorName: r.supervisorName || '—',
+        evaluationsCount: 0,
+        scores: [],
+        percentages: [],
+        lastEvaluationDate: '',
+        topHighlightNote: '',
+        openCorrectiveActions: 0,
+        overdueCorrectiveActions: 0,
+      });
+    }
+    const entry = deptMap.get(key)!;
+    entry.evaluationsCount += 1;
+    if (r.supervisorName) entry.supervisorName = r.supervisorName;
+    if (typeof r.overallScore === 'number' && Number.isFinite(r.overallScore)) {
+      entry.scores.push(r.overallScore);
+    }
+    if (typeof r.overallPercentage === 'number' && Number.isFinite(r.overallPercentage)) {
+      entry.percentages.push(r.overallPercentage);
+    } else if (typeof r.overallScore === 'number' && Number.isFinite(r.overallScore)) {
+      entry.percentages.push(r.overallScore * 10);
+    }
+    if (r.evaluationDate && (!entry.lastEvaluationDate || r.evaluationDate >= entry.lastEvaluationDate)) {
+      entry.lastEvaluationDate = r.evaluationDate;
+      if (r.notes && r.notes.trim()) {
+        entry.topHighlightNote = r.notes.trim();
+      }
+    } else if (!entry.topHighlightNote && r.notes && r.notes.trim()) {
+      entry.topHighlightNote = r.notes.trim();
+    }
+  }
+
+  const departmentRows = Array.from(deptMap.values()).map((d) => {
+    const averageScore =
+      d.scores.length > 0 ? d.scores.reduce((a, b) => a + b, 0) / d.scores.length : null;
+    const averagePercentage =
+      d.percentages.length > 0
+        ? d.percentages.reduce((a, b) => a + b, 0) / d.percentages.length
+        : averageScore !== null
+          ? averageScore * 10
+          : null;
+    const rating = getRatingInfo(averageScore);
+
+    return {
+      departmentId: d.departmentId,
+      departmentName: d.departmentName,
+      supervisorName: d.supervisorName,
+      evaluationsCount: d.evaluationsCount,
+      averageScore,
+      averagePercentage,
+      ratingLabel: rating.label,
+      ratingColor: rating.color,
+      lastEvaluationDate: d.lastEvaluationDate || null,
+      topHighlightNote: d.topHighlightNote || null,
+      openCorrectiveActions: d.openCorrectiveActions,
+      overdueCorrectiveActions: d.overdueCorrectiveActions,
+    };
+  });
+
+  const scoredDepts = departmentRows.filter(
+    (d): d is typeof d & { averageScore: number; averagePercentage: number } =>
+      typeof d.averageScore === 'number' && Number.isFinite(d.averageScore)
+  );
+
+  const topDepartments = [...scoredDepts]
+    .sort((a, b) => b.averageScore - a.averageScore)
+    .slice(0, 5)
+    .map((d) => ({
+      departmentId: d.departmentId,
+      departmentName: d.departmentName,
+      averageScore: d.averageScore,
+      averagePercentage: d.averagePercentage,
+    }));
+
+  const needsImprovementDepartments = [...scoredDepts]
+    .filter((d) => d.averageScore < 7.0)
+    .sort((a, b) => a.averageScore - b.averageScore)
+    .map((d) => ({
+      departmentId: d.departmentId,
+      departmentName: d.departmentName,
+      averageScore: d.averageScore,
+      averagePercentage: d.averagePercentage,
+    }));
+
+  const facilityAverageScore =
+    scoredDepts.length > 0
+      ? scoredDepts.reduce((acc, d) => acc + d.averageScore, 0) / scoredDepts.length
+      : null;
+  const facilityAveragePercentage =
+    facilityAverageScore !== null ? facilityAverageScore * 10 : null;
+
+  const approvedCount = nonDraft.filter((r) => r.status === 'approved').length;
+  const totalActiveDepartments =
+    catalogDepartments.length > 0 ? catalogDepartments.length : departmentRows.length;
+
+  const trendByDate = new Map<string, number[]>();
+  for (const r of filteredReports) {
+    if (!r.evaluationDate || r.evaluationDate < startTrendDate || r.evaluationDate > latestDate) {
+      continue;
+    }
+    if (typeof r.overallScore === 'number' && Number.isFinite(r.overallScore)) {
+      if (!trendByDate.has(r.evaluationDate)) trendByDate.set(r.evaluationDate, []);
+      trendByDate.get(r.evaluationDate)!.push(r.overallScore);
+    }
+  }
+
+  const trendSeries = Array.from(trendByDate.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([date, vals]) => {
+      const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+      return {
+        date,
+        averageScore: Number(avg.toFixed(2)),
+        averagePercentage: Number((avg * 10).toFixed(1)),
+        evaluationsCount: vals.length,
+      };
+    });
+
+  return {
+    kpis: {
+      facilityAverageScore,
+      facilityAveragePercentage,
+      totalActiveDepartments,
+      submittedReportsCount: filteredReports.length,
+      approvedReportsCount: approvedCount,
+      dailyReportsCount: dailyCount,
+      weeklyReportsCount: weeklyCount,
+      monthlyReportsCount: monthlyCount,
+    },
+    topDepartments,
+    needsImprovementDepartments,
+    departmentRows,
+    trendSeries:
+      trendSeries.length > 0 ? trendSeries : baseDashboard?.trendSeries || [],
+    overdueActions: baseDashboard?.overdueActions || [],
+  };
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -91,16 +546,87 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 }) => {
   const isSupervisor = user.role === 'supervisor';
   const [scope, setScope] = useState<'all_submitted' | 'approved_only'>('all_submitted');
-  const [data, setData] = useState<DashboardData | null>(null);
+  const [apiDashboard, setApiDashboard] = useState<DashboardData | null>(null);
+  const [apiReports, setApiReports] = useState<EvaluationReport[]>([]);
+  const [cloudReports, setCloudReports] = useState<EvaluationReport[]>(() => readLocalStoredReports());
+  const [departments, setDepartments] = useState<Department[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    apiRequest<{ departments?: Department[] }>('/api/departments')
+      .then((res) => {
+        if (Array.isArray(res?.departments)) {
+          setDepartments(res.departments);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const mod: any = evaluationSyncModule;
+    let unsubscribe: (() => void) | undefined;
+
+    const handleIncomingList = (incoming: any) => {
+      if (!Array.isArray(incoming)) return;
+      const mapped = incoming
+        .map((item, idx) => mapRawItemToReport(item, idx))
+        .filter((r): r is EvaluationReport => Boolean(r));
+      if (mapped.length > 0) {
+        setCloudReports((prev) => {
+          const merged = mergeUniqueReports(mapped, prev);
+          try {
+            localStorage.setItem(LOCAL_CLOUD_REPORTS_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore storage quota errors
+          }
+          return merged;
+        });
+      }
+    };
+
+    try {
+      if (typeof mod.subscribeToEvaluations === 'function') {
+        const res = mod.subscribeToEvaluations(handleIncomingList);
+        if (typeof res === 'function') unsubscribe = res;
+      } else if (typeof mod.subscribeEvaluations === 'function') {
+        const res = mod.subscribeEvaluations(handleIncomingList);
+        if (typeof res === 'function') unsubscribe = res;
+      }
+
+      const fetcher =
+        mod.getCloudEvaluations ||
+        mod.fetchCloudEvaluations ||
+        mod.getPublishedEvaluations ||
+        mod.listCloudEvaluations;
+
+      if (typeof fetcher === 'function') {
+        Promise.resolve(fetcher()).then(handleIncomingList).catch(() => {});
+      }
+    } catch {
+      // ignore optional sync hook errors
+    }
+
+    return () => {
+      if (unsubscribe) unsubscribe();
+    };
+  }, []);
 
   const loadDashboard = async (selectedScope: 'all_submitted' | 'approved_only') => {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<DashboardData>(`/api/dashboard?scope=${selectedScope}`);
-      setData(normalizeDashboardData(res));
+      const [dashRes, repRes] = await Promise.allSettled([
+        apiRequest<DashboardData>(`/api/dashboard?scope=${selectedScope}`),
+        apiRequest<{ reports?: EvaluationReport[] }>('/api/reports'),
+      ]);
+
+      if (dashRes.status === 'fulfilled' && dashRes.value) {
+        setApiDashboard(dashRes.value);
+      }
+      if (repRes.status === 'fulfilled' && Array.isArray(repRes.value?.reports)) {
+        setApiReports(repRes.value.reports);
+      }
     } catch (err: any) {
       setError(err?.message || 'تعذر تحميل بيانات لوحة متابعة إنتاج المذاق');
     } finally {
@@ -112,49 +638,62 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     loadDashboard(scope);
   }, [scope]);
 
-  const scopedData = useMemo(() => {
-    if (!data) return null;
-    if (user.role === 'admin') return data;
+  const combinedReports = useMemo(
+    () => mergeUniqueReports(apiReports, cloudReports),
+    [apiReports, cloudReports]
+  );
 
-    const filteredRows = data.departmentRows.filter((row) =>
-      isDepartmentAllowed(user, row.departmentName, row.departmentId)
+  const builtDashboard = useMemo(() => {
+    const derived = buildDashboardFromReports(combinedReports, departments, scope, apiDashboard);
+    const apiKpis = apiDashboard?.kpis;
+
+    const hasApiReports = (apiKpis?.submittedReportsCount ?? 0) > 0;
+    if (hasApiReports && derived.kpis.submittedReportsCount === 0) {
+      return apiDashboard!;
+    }
+
+    return {
+      ...derived,
+      kpis: {
+        ...derived.kpis,
+        totalActiveDepartments:
+          derived.kpis.totalActiveDepartments > 0
+            ? derived.kpis.totalActiveDepartments
+            : apiKpis?.totalActiveDepartments ?? 0,
+      },
+    };
+  }, [combinedReports, departments, scope, apiDashboard]);
+
+  const scopedData = useMemo(() => {
+    if (!builtDashboard) return null;
+    if (user.role === 'admin') return builtDashboard;
+
+    const allowedReports = combinedReports.filter((r) =>
+      isDepartmentAllowed(user, r.departmentName, r.departmentId)
     );
-    const filteredTop = data.topDepartments.filter((d) =>
-      isDepartmentAllowed(user, d.departmentName, d.departmentId)
+    const allowedDepts = departments.filter((d) => isDepartmentAllowed(user, d.name, d.id));
+    const filteredForRole = buildDashboardFromReports(
+      allowedReports,
+      allowedDepts,
+      scope,
+      builtDashboard
     );
-    const filteredNeeds = data.needsImprovementDepartments.filter((d) =>
-      isDepartmentAllowed(user, d.departmentName, d.departmentId)
-    );
-    const filteredOverdue = data.overdueActions.filter((a) =>
+
+    const filteredOverdue = builtDashboard.overdueActions.filter((a) =>
       isDepartmentAllowed(user, a.departmentName)
     );
 
-    const totalEvals = filteredRows.reduce((acc, r) => acc + (r.evaluationsCount || 0), 0);
-    const validScoredRows = filteredRows.filter((r) => typeof r.averageScore === 'number');
-    const avgScore =
-      validScoredRows.length > 0
-        ? validScoredRows.reduce((acc, r) => acc + (r.averageScore as number), 0) /
-          validScoredRows.length
-        : null;
-    const avgPct = avgScore !== null ? avgScore * 10 : null;
-
     return {
-      ...data,
-      departmentRows: filteredRows,
-      topDepartments: filteredTop,
-      needsImprovementDepartments: filteredNeeds,
+      ...filteredForRole,
       overdueActions: filteredOverdue,
       kpis: {
-        ...data.kpis,
-        totalActiveDepartments: filteredRows.length,
-        submittedReportsCount: totalEvals,
-        facilityAverageScore: avgScore,
-        facilityAveragePercentage: avgPct,
+        ...filteredForRole.kpis,
+        totalActiveDepartments: allowedDepts.length || filteredForRole.departmentRows.length,
       },
     };
-  }, [data, user]);
+  }, [builtDashboard, user, combinedReports, departments, scope]);
 
-  if (loading && !data) {
+  if (loading && !scopedData) {
     return (
       <div className="space-y-6 animate-pulse">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -167,7 +706,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
   }
 
-  if (error) {
+  if (error && !scopedData) {
     return (
       <div className="rounded-xl border border-[#9E1B2B]/30 bg-[#FDEEEF] p-6 text-center space-y-3">
         <p className="text-sm font-semibold text-[#9E1B2B]">{error}</p>
@@ -406,7 +945,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </span>
                       <span className="font-semibold text-[#2A150B]">{d.departmentName}</span>
                     </div>
-                    <div className="font-mono-num font-bold text-emerald-700">
+                    <div className="font-mono-num font-bold text-emerald-700 whitespace-nowrap">
                       {d.averageScore.toFixed(2)} / 10 ({d.averagePercentage.toFixed(0)}%)
                     </div>
                   </div>
@@ -437,7 +976,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {needsImprovementDepartments.map((d) => (
                   <div key={d.departmentId} className="py-2.5 flex items-center justify-between text-xs">
                     <span className="font-semibold text-[#2A150B]">{d.departmentName}</span>
-                    <span className="font-mono-num font-bold text-[#9E1B2B]">
+                    <span className="font-mono-num font-bold text-[#9E1B2B] whitespace-nowrap">
                       {d.averageScore.toFixed(2)} / 10 ({d.averagePercentage.toFixed(0)}%)
                     </span>
                   </div>
