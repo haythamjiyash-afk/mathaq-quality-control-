@@ -315,6 +315,11 @@ function deduplicateDailyReports(reports: EvaluationReport[], targetDate: string
   return Array.from(seen.values());
 }
 
+function hasPositiveDepartmentCounts(list: any[]): boolean {
+  if (!Array.isArray(list) || list.length === 0) return false;
+  return list.some((d) => Number(d?.evaluationsCount) > 0);
+}
+
 function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: string) {
   const submittedReports = allReports.filter((r) => r.status !== 'draft');
 
@@ -331,9 +336,12 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
   const startWeekMs = endMs - 6 * 24 * 60 * 60 * 1000;
   const startWeekDate = new Date(startWeekMs).toISOString().slice(0, 10);
 
-  const weekReports = submittedReports.filter(
+  let weekReports = submittedReports.filter(
     (r) => r.evaluationDate >= startWeekDate && r.evaluationDate <= targetDate
   );
+  if (weekReports.length === 0 && submittedReports.length > 0) {
+    weekReports = submittedReports;
+  }
 
   const deptMap = new Map<
     string,
@@ -394,9 +402,12 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
 
   const startMonthMs = endMs - 29 * 24 * 60 * 60 * 1000;
   const startMonthDate = new Date(startMonthMs).toISOString().slice(0, 10);
-  const monthReports = submittedReports.filter(
+  let monthReports = submittedReports.filter(
     (r) => r.evaluationDate >= startMonthDate && r.evaluationDate <= targetDate
   );
+  if (monthReports.length === 0 && submittedReports.length > 0) {
+    monthReports = submittedReports;
+  }
 
   const monthDeptMap = new Map<
     string,
@@ -551,7 +562,7 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
   const dailySrc = src.daily && typeof src.daily === 'object' ? src.daily : {};
   const weeklySrc = src.weekly && typeof src.weekly === 'object' ? src.weekly : {};
   const monthlySrc = src.monthly && typeof src.monthly === 'object' ? src.monthly : {};
-  const targetDate = src.targetDate || dailySrc.date || fallbackDate;
+  const targetDate = fallbackDate || src.targetDate || dailySrc.date;
 
   const apiDailyReports = Array.isArray(dailySrc.reports)
     ? dailySrc.reports
@@ -573,8 +584,13 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
       ? dailyScores.reduce((a: number, b: number) => a + b, 0) / dailyScores.length
       : null;
 
-  const weeklyDepts =
-    Array.isArray(weeklySrc.departments) && weeklySrc.departments.length > 0
+  const useDerivedWeekly =
+    !hasPositiveDepartmentCounts(weeklySrc.departments) &&
+    hasPositiveDepartmentCounts(derivedFallback?.weekly?.departments);
+
+  const weeklyDepts = useDerivedWeekly
+    ? derivedFallback.weekly.departments
+    : Array.isArray(weeklySrc.departments) && weeklySrc.departments.length > 0
       ? weeklySrc.departments
       : derivedFallback?.weekly?.departments || [];
 
@@ -583,8 +599,13 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
       ? weeklySrc.recurringIssues
       : derivedFallback?.weekly?.recurringIssues || [];
 
-  const monthlyDepts =
-    Array.isArray(monthlySrc.departments) && monthlySrc.departments.length > 0
+  const useDerivedMonthly =
+    !hasPositiveDepartmentCounts(monthlySrc.departments) &&
+    hasPositiveDepartmentCounts(derivedFallback?.monthly?.departments);
+
+  const monthlyDepts = useDerivedMonthly
+    ? derivedFallback.monthly.departments
+    : Array.isArray(monthlySrc.departments) && monthlySrc.departments.length > 0
       ? monthlySrc.departments
       : derivedFallback?.monthly?.departments || [];
 
@@ -660,18 +681,24 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
       reports: mergedDailyReports,
     },
     weekly: {
-      startDate: weeklySrc.startDate || derivedFallback?.weekly?.startDate || targetDate,
-      totalEvaluations:
-        typeof weeklySrc.totalEvaluations === 'number' && weeklySrc.totalEvaluations > 0
+      startDate: useDerivedWeekly
+        ? derivedFallback?.weekly?.startDate || targetDate
+        : weeklySrc.startDate || derivedFallback?.weekly?.startDate || targetDate,
+      totalEvaluations: useDerivedWeekly
+        ? derivedFallback?.weekly?.totalEvaluations || 0
+        : typeof weeklySrc.totalEvaluations === 'number' && weeklySrc.totalEvaluations > 0
           ? weeklySrc.totalEvaluations
           : derivedFallback?.weekly?.totalEvaluations || 0,
       departments: weeklyDepts,
       recurringIssues: weeklyIssues,
     },
     monthly: {
-      startDate: monthlySrc.startDate || derivedFallback?.monthly?.startDate || targetDate,
-      totalEvaluations:
-        typeof monthlySrc.totalEvaluations === 'number' && monthlySrc.totalEvaluations > 0
+      startDate: useDerivedMonthly
+        ? derivedFallback?.monthly?.startDate || targetDate
+        : monthlySrc.startDate || derivedFallback?.monthly?.startDate || targetDate,
+      totalEvaluations: useDerivedMonthly
+        ? derivedFallback?.monthly?.totalEvaluations || 0
+        : typeof monthlySrc.totalEvaluations === 'number' && monthlySrc.totalEvaluations > 0
           ? monthlySrc.totalEvaluations
           : derivedFallback?.monthly?.totalEvaluations || 0,
       departments: monthlyDepts,
