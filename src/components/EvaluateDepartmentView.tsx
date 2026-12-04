@@ -39,6 +39,8 @@ interface EvaluateDepartmentViewProps {
   onReportSubmitted?: () => void;
 }
 
+const LOCAL_CLOUD_REPORTS_KEY = 'mathaq_cloud_evaluations_v1';
+
 const FALLBACK_DEPARTMENTS: Department[] = [
   { id: 1, name: 'قسم المضغوط', supervisorName: 'أكرم الجرادي' },
   { id: 2, name: 'قسم الشواية', supervisorName: 'أكرم الجرادي' },
@@ -49,6 +51,7 @@ const FALLBACK_DEPARTMENTS: Department[] = [
 ] as Department[];
 
 function buildFallbackCriteria(deptId: number): EvaluationCriterion[] {
+  const safeDeptId = Number.isFinite(Number(deptId)) && Number(deptId) > 0 ? Number(deptId) : 1;
   const titles = [
     'جودة المنتج النهائي والمذاق',
     'الالتزام بالوصفات والمعايير القياسية',
@@ -61,8 +64,8 @@ function buildFallbackCriteria(deptId: number): EvaluationCriterion[] {
     'الالتزام بمعايير التغليف والتسليم',
   ];
   return titles.map((title, index) => ({
-    id: deptId * 100 + index + 1,
-    departmentId: deptId,
+    id: safeDeptId * 100 + index + 1,
+    departmentId: safeDeptId,
     title,
     description: `تقييم معيار (${title}) أثناء الوردية التشغيلية`,
     sortOrder: index + 1,
@@ -88,15 +91,16 @@ function isDepartmentAllowed(
   deptName?: string,
   deptId?: number
 ): boolean {
+  if (!user) return false;
   if (user.role === 'admin') return true;
   const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
   if (assigned.length === 0) return true;
 
   const cleanName = normalizeArabicToken(deptName || '');
-  const cleanId = deptId !== undefined ? String(deptId).trim() : '';
+  const cleanId = deptId !== undefined && deptId !== null ? String(deptId).trim() : '';
 
   return assigned.some((item) => {
-    const rawToken = (item || '').trim();
+    const rawToken = String(item || '').trim();
     const token = normalizeArabicToken(rawToken);
     if (!token) return false;
     return (
@@ -117,6 +121,102 @@ function isNetworkOnlyError(err: any): boolean {
     msg.includes('network request failed') ||
     msg.includes('load failed')
   );
+}
+
+function findLocalReportById(
+  reportId: number,
+  departmentsList: Department[]
+): EvaluationReport | null {
+  try {
+    const raw = localStorage.getItem(LOCAL_CLOUD_REPORTS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+
+    const match = parsed.find((item: any, idx: number) => {
+      if (!item || typeof item !== 'object') return false;
+      const numericId =
+        typeof item.id === 'number'
+          ? item.id
+          : Number(String(item.id || '').replace(/\D/g, '')) || 900000 + idx + 1;
+      return numericId === reportId || Number(item.id) === reportId;
+    });
+
+    if (!match) return null;
+
+    const deptName = match.departmentName || match.department || '';
+    const matchedDept = departmentsList.find(
+      (d) =>
+        d &&
+        (d.id === match.departmentId ||
+          (deptName &&
+            normalizeArabicToken(d.name) === normalizeArabicToken(deptName)))
+    );
+
+    const deptId =
+      typeof match.departmentId === 'number' && match.departmentId > 0
+        ? match.departmentId
+        : matchedDept?.id || 1;
+
+    const fallbackCrits = buildFallbackCriteria(deptId);
+    const rawScores = Array.isArray(match.scores) ? match.scores.filter(Boolean) : [];
+    const scores =
+      rawScores.length > 0
+        ? rawScores.map((s: any, i: number) => ({
+            snapshotCriterionId:
+              typeof s.snapshotCriterionId === 'number' && s.snapshotCriterionId > 0
+                ? s.snapshotCriterionId
+                : typeof s.criterionId === 'number' && s.criterionId > 0
+                  ? s.criterionId
+                  : fallbackCrits[i]?.id || deptId * 100 + i + 1,
+            title: s.title || fallbackCrits[i]?.title || `معيار ${i + 1}`,
+            description: s.description || fallbackCrits[i]?.description || '',
+            sortOrder: typeof s.sortOrder === 'number' ? s.sortOrder : i + 1,
+            isRequired: s.isRequired !== false,
+            score: s.score !== null && s.score !== undefined && s.score !== '' ? Number(s.score) : null,
+            criterionNote: s.criterionNote || '',
+          }))
+        : fallbackCrits.map((c) => ({
+            snapshotCriterionId: c.id,
+            title: c.title,
+            description: c.description,
+            sortOrder: c.sortOrder,
+            isRequired: c.isRequired,
+            score:
+              typeof match.overallScore === 'number' && Number.isFinite(match.overallScore)
+                ? Number(match.overallScore)
+                : null,
+            criterionNote: '',
+          }));
+
+    return {
+      id: reportId,
+      reportNumber: match.reportNumber || `RPT-${reportId}`,
+      departmentId: deptId,
+      departmentName: deptName || matchedDept?.name || 'قسم غير محدد',
+      supervisorId: typeof match.supervisorId === 'number' ? match.supervisorId : 0,
+      supervisorName: match.supervisorName || match.supervisor || 'مشرف',
+      evaluationDate: match.evaluationDate || new Date().toISOString().slice(0, 10),
+      evaluationTime: match.evaluationTime || '00:00',
+      shift: match.shift === 'evening' ? 'evening' : 'morning',
+      status: match.status || 'submitted',
+      criteriaAverage:
+        typeof match.criteriaAverage === 'number' ? match.criteriaAverage : null,
+      disciplineScore:
+        typeof match.disciplineScore === 'number' ? match.disciplineScore : null,
+      overallScore: typeof match.overallScore === 'number' ? match.overallScore : null,
+      overallPercentage:
+        typeof match.overallPercentage === 'number' ? match.overallPercentage : null,
+      ratingLabel: match.ratingLabel || '',
+      ratingColor: match.ratingColor || '',
+      notes: match.notes || '',
+      improvementSuggestions: match.improvementSuggestions || '',
+      attachments: Array.isArray(match.attachments) ? match.attachments.filter(Boolean) : [],
+      scores,
+    } as EvaluationReport;
+  } catch {
+    return null;
+  }
 }
 
 export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
@@ -164,18 +264,20 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   const [confirmedReport, setConfirmedReport] = useState<EvaluationReport | null>(null);
 
   const allowedDepartments = useMemo(() => {
-    if (user.role === 'admin') return departments;
-    const filtered = departments.filter((d) => isDepartmentAllowed(user, d.name, d.id));
-    return filtered.length > 0 ? filtered : departments;
+    const cleanDepts = (Array.isArray(departments) ? departments : []).filter(Boolean);
+    if (user?.role === 'admin') return cleanDepts;
+    const filtered = cleanDepts.filter((d) => isDepartmentAllowed(user, d?.name, d?.id));
+    return filtered.length > 0 ? filtered : cleanDepts;
   }, [departments, user]);
 
   const allowedDrafts = useMemo(() => {
-    if (user.role === 'admin') return drafts;
-    return drafts.filter((d) => isDepartmentAllowed(user, d.departmentName, d.departmentId));
+    const cleanDrafts = (Array.isArray(drafts) ? drafts : []).filter(Boolean);
+    if (user?.role === 'admin') return cleanDrafts;
+    return cleanDrafts.filter((d) => isDepartmentAllowed(user, d?.departmentName, d?.departmentId));
   }, [drafts, user]);
 
   const handleDuplicateStatusChange = useCallback((found: boolean) => {
-    setIsDuplicateLocked(found);
+    setIsDuplicateLocked(Boolean(found));
   }, []);
 
   // Reset duplicate submission lock when department/date/shift changes
@@ -183,6 +285,172 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     setSubmittedDuplicateInfo(null);
     setError((prev) => (prev === 'لقد تم التقييم سابقاً' ? null : prev));
   }, [selectedDeptId, evaluationDate, shift]);
+
+  const applyReportToForm = useCallback(
+    async (r: EvaluationReport, scopedDepts?: Department[]) => {
+      if (!r || typeof r !== 'object') {
+        setError('تعذر قراءة بيانات التقرير المطلوب تعديله');
+        return;
+      }
+
+      const listToCheck = (Array.isArray(scopedDepts) ? scopedDepts : allowedDepartments).filter(
+        Boolean
+      );
+      let resolvedDeptId =
+        typeof r.departmentId === 'number' && r.departmentId > 0 ? r.departmentId : null;
+
+      if (!resolvedDeptId && r.departmentName) {
+        const matched = listToCheck.find(
+          (d) => normalizeArabicToken(d?.name || '') === normalizeArabicToken(r.departmentName)
+        );
+        if (matched?.id) resolvedDeptId = matched.id;
+      }
+
+      if (
+        user?.role !== 'admin' &&
+        resolvedDeptId &&
+        listToCheck.length > 0 &&
+        !listToCheck.some((d) => d?.id === resolvedDeptId)
+      ) {
+        setError('لا تملك صلاحية الوصول إلى تقرير هذا القسم.');
+        return;
+      }
+
+      const targetDeptId = resolvedDeptId || listToCheck[0]?.id || 1;
+      setActiveReportId(r.id || editingReportId || null);
+      setSelectedDeptId(targetDeptId);
+      setEvaluationDate(r.evaluationDate || new Date().toISOString().slice(0, 10));
+      setEvaluationTime(r.evaluationTime || '00:00');
+      setShift(r.shift === 'evening' ? 'evening' : 'morning');
+      setNotes(r.notes || '');
+      setImprovementSuggestions(r.improvementSuggestions || '');
+      setDisciplineScore(
+        r.disciplineScore !== null && r.disciplineScore !== undefined
+          ? String(r.disciplineScore)
+          : ''
+      );
+      setAttachments(Array.isArray(r.attachments) ? r.attachments.filter(Boolean) : []);
+
+      let rawScores = Array.isArray(r.scores) ? r.scores.filter(Boolean) : [];
+      if (rawScores.length === 0) {
+        try {
+          const critRes = await apiRequest<{ criteria: EvaluationCriterion[] }>(
+            `/api/departments/${targetDeptId}/criteria`
+          );
+          const deptCrits =
+            Array.isArray(critRes?.criteria) && critRes.criteria.length > 0
+              ? critRes.criteria.filter(Boolean)
+              : buildFallbackCriteria(targetDeptId);
+          rawScores = deptCrits.map((c, idx) => ({
+            snapshotCriterionId: c.id || targetDeptId * 100 + idx + 1,
+            title: c.title,
+            description: c.description,
+            sortOrder: c.sortOrder || idx + 1,
+            isRequired: c.isRequired !== false,
+            score:
+              typeof r.overallScore === 'number' && Number.isFinite(r.overallScore)
+                ? Number(r.overallScore)
+                : null,
+            criterionNote: '',
+          }));
+        } catch {
+          const deptCrits = buildFallbackCriteria(targetDeptId);
+          rawScores = deptCrits.map((c, idx) => ({
+            snapshotCriterionId: c.id || targetDeptId * 100 + idx + 1,
+            title: c.title,
+            description: c.description,
+            sortOrder: c.sortOrder || idx + 1,
+            isRequired: c.isRequired !== false,
+            score:
+              typeof r.overallScore === 'number' && Number.isFinite(r.overallScore)
+                ? Number(r.overallScore)
+                : null,
+            criterionNote: '',
+          }));
+        }
+      }
+
+      const mappedCriteria: EvaluationCriterion[] = rawScores.map((s: any, idx: number) => {
+        const critId =
+          typeof s?.snapshotCriterionId === 'number' && s.snapshotCriterionId > 0
+            ? s.snapshotCriterionId
+            : typeof s?.criterionId === 'number' && s.criterionId > 0
+              ? s.criterionId
+              : targetDeptId * 100 + idx + 1;
+        return {
+          id: critId,
+          departmentId: targetDeptId,
+          title: s?.title || `معيار ${idx + 1}`,
+          description: s?.description || '',
+          sortOrder: typeof s?.sortOrder === 'number' ? s.sortOrder : idx + 1,
+          isRequired: s?.isRequired !== false,
+          isActive: true,
+        };
+      });
+
+      setCriteria(mappedCriteria);
+
+      const nextScores: Record<number, string> = {};
+      const nextNotes: Record<number, string> = {};
+      const nextSnap: Record<number, number> = {};
+
+      rawScores.forEach((s: any, idx: number) => {
+        const critId = mappedCriteria[idx]?.id;
+        if (!critId) return;
+        nextScores[critId] =
+          s?.score !== null && s?.score !== undefined && s?.score !== ''
+            ? String(s.score)
+            : '';
+        nextNotes[critId] = s?.criterionNote || '';
+        nextSnap[critId] =
+          typeof s?.snapshotCriterionId === 'number' && s.snapshotCriterionId > 0
+            ? s.snapshotCriterionId
+            : critId;
+      });
+
+      setScores(nextScores);
+      setCriterionNotes(nextNotes);
+      setSnapshotMap(nextSnap);
+      setReviewMode(false);
+      setError(null);
+    },
+    [allowedDepartments, editingReportId, user]
+  );
+
+  const loadExistingReport = useCallback(
+    async (reportId: number, scopedDepts?: Department[], allDepts?: Department[]) => {
+      if (!reportId) return;
+      try {
+        const res = await apiRequest<{ report: EvaluationReport }>(`/api/reports/${reportId}`);
+        if (res?.report) {
+          await applyReportToForm(res.report, scopedDepts);
+          return;
+        }
+      } catch (err: any) {
+        const localMatch = findLocalReportById(
+          reportId,
+          allDepts || departments || FALLBACK_DEPARTMENTS
+        );
+        if (localMatch) {
+          await applyReportToForm(localMatch, scopedDepts);
+          return;
+        }
+        setError(err?.message || 'تعذر تحميل التقرير المطلوب');
+        return;
+      }
+
+      const localMatch = findLocalReportById(
+        reportId,
+        allDepts || departments || FALLBACK_DEPARTMENTS
+      );
+      if (localMatch) {
+        await applyReportToForm(localMatch, scopedDepts);
+      } else {
+        setError('تعذر العثور على بيانات التقرير المطلوب');
+      }
+    },
+    [applyReportToForm, departments]
+  );
 
   useEffect(() => {
     const loadBase = async () => {
@@ -197,14 +465,14 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
 
         const apiDepts =
           deptSettled.status === 'fulfilled' && Array.isArray(deptSettled.value?.departments)
-            ? deptSettled.value.departments
+            ? deptSettled.value.departments.filter(Boolean)
             : [];
         const allDepts = apiDepts.length > 0 ? apiDepts : FALLBACK_DEPARTMENTS;
 
         const scopedDepts =
-          user.role === 'admin'
+          user?.role === 'admin'
             ? allDepts
-            : allDepts.filter((d) => isDepartmentAllowed(user, d.name, d.id));
+            : allDepts.filter((d) => isDepartmentAllowed(user, d?.name, d?.id));
         const effectiveDepts = scopedDepts.length > 0 ? scopedDepts : allDepts;
 
         setDepartments(allDepts);
@@ -212,18 +480,18 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
           setSettings(setSettled.value.settings);
         }
         if (draftSettled.status === 'fulfilled' && Array.isArray(draftSettled.value?.reports)) {
-          setDrafts(draftSettled.value.reports);
+          setDrafts(draftSettled.value.reports.filter(Boolean));
         }
 
         if (editingReportId) {
-          await loadExistingReport(editingReportId, effectiveDepts);
+          await loadExistingReport(editingReportId, effectiveDepts, allDepts);
         } else if (
           initialDepartmentId &&
-          effectiveDepts.some((d) => d.id === initialDepartmentId)
+          effectiveDepts.some((d) => d?.id === initialDepartmentId)
         ) {
           setSelectedDeptId(initialDepartmentId);
         } else if (effectiveDepts.length > 0) {
-          setSelectedDeptId(effectiveDepts[0].id);
+          setSelectedDeptId(effectiveDepts[0]?.id || null);
         } else {
           setSelectedDeptId(null);
         }
@@ -235,54 +503,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       }
     };
     loadBase();
-  }, [initialDepartmentId, editingReportId, user]);
-
-  const loadExistingReport = async (reportId: number, scopedDepts?: Department[]) => {
-    try {
-      const res = await apiRequest<{ report: EvaluationReport }>(`/api/reports/${reportId}`);
-      const r = res.report;
-      const listToCheck = scopedDepts || allowedDepartments;
-      if (user.role !== 'admin' && !listToCheck.some((d) => d.id === r.departmentId)) {
-        setError('لا تملك صلاحية الوصول إلى تقرير هذا القسم.');
-        return;
-      }
-
-      setActiveReportId(r.id);
-      setSelectedDeptId(r.departmentId);
-      setEvaluationDate(r.evaluationDate);
-      setEvaluationTime(r.evaluationTime);
-      setShift(r.shift);
-      setNotes(r.notes || '');
-      setImprovementSuggestions(r.improvementSuggestions || '');
-      setDisciplineScore(r.disciplineScore !== null ? String(r.disciplineScore) : '');
-      setAttachments(r.attachments || []);
-
-      const mappedCriteria: EvaluationCriterion[] = (r.scores || []).map((s) => ({
-        id: s.snapshotCriterionId,
-        departmentId: r.departmentId,
-        title: s.title,
-        description: s.description,
-        sortOrder: s.sortOrder,
-        isRequired: s.isRequired,
-        isActive: true,
-      }));
-      setCriteria(mappedCriteria);
-
-      const nextScores: Record<number, string> = {};
-      const nextNotes: Record<number, string> = {};
-      const nextSnap: Record<number, number> = {};
-      (r.scores || []).forEach((s) => {
-        nextScores[s.snapshotCriterionId] = s.score !== null ? String(s.score) : '';
-        nextNotes[s.snapshotCriterionId] = s.criterionNote || '';
-        nextSnap[s.snapshotCriterionId] = s.snapshotCriterionId;
-      });
-      setScores(nextScores);
-      setCriterionNotes(nextNotes);
-      setSnapshotMap(nextSnap);
-    } catch (err: any) {
-      setError(err?.message || 'تعذر تحميل التقرير المطلوب');
-    }
-  };
+  }, [initialDepartmentId, editingReportId, user, loadExistingReport]);
 
   useEffect(() => {
     if (!selectedDeptId || activeReportId) return;
@@ -295,7 +516,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         );
         const list =
           Array.isArray(res?.criteria) && res.criteria.length > 0
-            ? res.criteria
+            ? res.criteria.filter(Boolean)
             : buildFallbackCriteria(selectedDeptId);
         setCriteria(list);
       } catch {
@@ -314,14 +535,15 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   }, [selectedDeptId, activeReportId]);
 
   const selectedDept = useMemo(
-    () => allowedDepartments.find((d) => d.id === selectedDeptId) || null,
+    () => allowedDepartments.find((d) => d?.id === selectedDeptId) || null,
     [allowedDepartments, selectedDeptId]
   );
 
   const liveCalculation = useMemo(() => {
-    if (criteria.length === 0) return null;
+    if (!Array.isArray(criteria) || criteria.length === 0) return null;
     const numericList: number[] = [];
     for (const c of criteria) {
+      if (!c) continue;
       const raw = scores[c.id];
       if (raw === undefined || raw === '') return null;
       const num = Number(raw);
@@ -336,6 +558,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   }, [criteria, scores, disciplineScore, settings]);
 
   const handleScoreChange = (criterionId: number, value: string) => {
+    if (!criterionId) return;
     if (value === '') {
       setScores((prev) => ({ ...prev, [criterionId]: '' }));
       return;
@@ -381,12 +604,15 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   };
 
   const validateForSubmit = (): string | null => {
-    if (isDuplicateLocked || submittedDuplicateInfo) {
+    if (!activeReportId && (isDuplicateLocked || submittedDuplicateInfo)) {
       return 'لقد تم التقييم سابقاً';
     }
     if (!selectedDeptId || !selectedDept) return 'يرجى اختيار قسم مسموح ضمن صلاحياتك أولاً';
-    if (criteria.length === 0) return 'لا توجد معايير تقييم لهذا القسم';
+    if (!Array.isArray(criteria) || criteria.length === 0) {
+      return 'لا توجد معايير تقييم لهذا القسم';
+    }
     for (const c of criteria) {
+      if (!c) continue;
       const val = scores[c.id];
       if (c.isRequired && (val === undefined || val === '')) {
         return `يرجى إدخال درجة المعيار الإلزامي: ${c.title}`;
@@ -416,7 +642,10 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     const discNum = disciplineScore !== '' ? Number(disciplineScore) : 0;
     const calc = calculateEvaluationMetrics(numericList, discNum, settings?.ratingThresholds);
     const deptName = selectedDept?.name || 'السفري';
-    const supName = user.fullName || user.username || selectedDept?.supervisorName || 'مشرف';
+    const supName =
+      user?.role === 'admin'
+        ? selectedDept?.supervisorName || user?.fullName || user?.username || 'مشرف'
+        : user?.fullName || user?.username || selectedDept?.supervisorName || 'مشرف';
 
     return {
       id: activeReportId || Date.now(),
@@ -425,7 +654,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       )}`,
       departmentId: selectedDeptId || 0,
       departmentName: deptName,
-      supervisorId: user.id || 0,
+      supervisorId: user?.id || 0,
       supervisorName: supName,
       evaluationDate,
       evaluationTime,
@@ -440,12 +669,12 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       notes,
       improvementSuggestions,
       attachments,
-      scores: criteria.map((c) => ({
-        snapshotCriterionId: snapshotMap[c.id] || c.id,
+      scores: criteria.map((c, idx) => ({
+        snapshotCriterionId: snapshotMap[c.id] || c.id || idx + 1,
         title: c.title,
         description: c.description,
-        sortOrder: c.sortOrder,
-        isRequired: c.isRequired,
+        sortOrder: c.sortOrder || idx + 1,
+        isRequired: c.isRequired !== false,
         score: scores[c.id] !== undefined && scores[c.id] !== '' ? Number(scores[c.id]) : null,
         criterionNote: criterionNotes[c.id] || '',
       })),
@@ -472,11 +701,12 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       try {
         if (activeReportId) {
           const payload = {
+            departmentId: selectedDeptId,
             evaluationDate,
             evaluationTime,
             shift,
-            scores: criteria.map((c) => ({
-              snapshotCriterionId: snapshotMap[c.id] || c.id,
+            scores: criteria.map((c, idx) => ({
+              snapshotCriterionId: snapshotMap[c.id] || c.id || idx + 1,
               score:
                 scores[c.id] !== undefined && scores[c.id] !== '' ? Number(scores[c.id]) : null,
               criterionNote: criterionNotes[c.id] || '',
@@ -484,6 +714,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             disciplineScore: disciplineScore !== '' ? Number(disciplineScore) : null,
             notes,
             improvementSuggestions,
+            attachments,
             action,
           };
           const res = await apiRequest<{ report: EvaluationReport }>(
@@ -528,9 +759,10 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       } catch (apiErr: any) {
         const msg = apiErr?.message || '';
         const isDup =
-          apiErr?.status === 409 ||
-          apiErr?.code === 'DUPLICATE_EVALUATION' ||
-          msg.includes('لقد تم التقييم سابقاً');
+          !activeReportId &&
+          (apiErr?.status === 409 ||
+            apiErr?.code === 'DUPLICATE_EVALUATION' ||
+            msg.includes('لقد تم التقييم سابقاً'));
 
         if (isDup) {
           setIsDuplicateLocked(true);
@@ -542,19 +774,20 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
           return;
         }
 
-        if (!isNetworkOnlyError(apiErr)) {
+        if (!isNetworkOnlyError(apiErr) && activeReportId) {
+          // Allow local fallback update for reports stored in cloud/local when API returns non-network error
+          console.warn('API edit fallback used:', apiErr);
+        } else if (!isNetworkOnlyError(apiErr)) {
           setError(msg || 'تعذر حفظ أو إرسال التقييم');
           setReviewMode(false);
           return;
         }
-
-        console.warn('Static/offline API fallback used:', apiErr);
       }
 
       if (action === 'draft') {
         setActiveReportId(saved.id);
         setDrafts((prev) => {
-          const withoutCurrent = prev.filter((item) => item.id !== saved.id);
+          const withoutCurrent = prev.filter((item) => item?.id !== saved.id);
           return [saved, ...withoutCurrent];
         });
         setError(null);
@@ -570,7 +803,11 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
           await publishEvaluationToCloud({
             department: saved.departmentName || selectedDept?.name || 'السفري',
             supervisorName:
-              user.fullName || user.username || selectedDept?.supervisorName || 'مشرف',
+              saved.supervisorName ||
+              user?.fullName ||
+              user?.username ||
+              selectedDept?.supervisorName ||
+              'مشرف',
             score: scoreSummary,
             notes:
               notes.trim() ||
@@ -668,7 +905,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             onClick={resetForNew}
             className="flex-1 rounded-xl bg-[#9E1B2B] py-3 text-sm font-semibold text-white hover:bg-[#7F1422] shadow-sm min-h-[44px]"
           >
-            {user.role === 'admin' ? 'إنشاء تقييم لقسم آخر' : 'إنشاء تقييم جديد لقسمك'}
+            {user?.role === 'admin' ? 'إنشاء تقييم لقسم آخر' : 'إنشاء تقييم جديد لقسمك'}
           </button>
         </div>
       </div>
@@ -681,12 +918,14 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold font-display text-[#3B1E10]">
-            تقييم الأقسام التشغيلية
+            {activeReportId ? 'تعديل تقييم تشغيلي' : 'تقييم الأقسام التشغيلية'}
           </h1>
           <p className="text-xs sm:text-sm text-[#6B4B3A] mt-0.5">
-            {user.role !== 'admin'
+            {user?.role !== 'admin'
               ? `الأقسام المسندة إلى حسابك (${allowedDepartments.length} قسم)`
-              : 'اختر القسم لبدء التقييم وفق معاييره المتخصصة التسعة'}
+              : activeReportId
+                ? 'تعديل بيانات التقييم والدرجات والملاحظات والتاريخ والوردية مباشرة'
+                : 'اختر القسم لبدء التقييم وفق معاييره المتخصصة التسعة'}
           </p>
         </div>
 
@@ -731,7 +970,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             <span className="text-xs text-[#6B4B3A]">
               المشرف المسؤول:{' '}
               <strong className="text-[#3B1E10]">
-                {user.fullName || selectedDept.supervisorName || user.username}
+                {selectedDept.supervisorName || user?.fullName || user?.username}
               </strong>
             </span>
           )}
@@ -747,7 +986,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
               <label className="block text-xs font-semibold text-[#4A200D] mb-1">القسم *</label>
               <select
                 value={selectedDeptId || ''}
-                disabled={Boolean(activeReportId)}
+                disabled={Boolean(activeReportId) && user?.role !== 'admin'}
                 onChange={(e) => setSelectedDeptId(Number(e.target.value) || null)}
                 className="w-full rounded-xl border border-[#D8CBB3] bg-white px-3 py-2.5 text-sm text-[#2A150B] focus:border-[#9E1B2B] focus:outline-none disabled:bg-[#FAF7F0]"
               >
@@ -848,7 +1087,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
               const currentVal = scores[c.id] ?? '';
               return (
                 <div
-                  key={c.id}
+                  key={c.id || idx}
                   className="bg-white rounded-xl border border-[#E6DCC8] p-4 sm:p-5 space-y-3 shadow-xs"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -1085,7 +1324,9 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
 
               <button
                 type="button"
-                disabled={isDuplicateLocked || Boolean(submittedDuplicateInfo)}
+                disabled={
+                  !activeReportId && (isDuplicateLocked || Boolean(submittedDuplicateInfo))
+                }
                 onClick={() => {
                   const vErr = validateForSubmit();
                   if (vErr) {
@@ -1100,9 +1341,11 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
               >
                 <FileCheck2 className="w-4 h-4 text-[#E5A93B]" />
                 <span>
-                  {isDuplicateLocked || submittedDuplicateInfo
+                  {!activeReportId && (isDuplicateLocked || submittedDuplicateInfo)
                     ? 'لقد تم التقييم سابقاً'
-                    : 'مراجعة التقرير قبل الإرسال'}
+                    : activeReportId
+                      ? 'مراجعة التعديلات قبل الحفظ'
+                      : 'مراجعة التقرير قبل الإرسال'}
                 </span>
               </button>
             </div>
@@ -1116,10 +1359,14 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
           <div className="border-b border-[#E6DCC8] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h2 className="text-lg font-bold font-display text-[#3B1E10]">
-                مراجعة التقرير النهائية قبل الإرسال
+                {activeReportId
+                  ? 'مراجعة التعديلات النهائية قبل الاعتماد'
+                  : 'مراجعة التقرير النهائية قبل الإرسال'}
               </h2>
               <p className="text-xs text-[#6B4B3A]">
-                تأكد من صحة جميع الدرجات والملاحظات؛ سيتم إصدار رقم تقرير متسلسل آليًا عند الإرسال.
+                {activeReportId
+                  ? 'تأكد من صحة التعديلات على الدرجات والملاحظات والتاريخ والوردية قبل حفظها.'
+                  : 'تأكد من صحة جميع الدرجات والملاحظات؛ سيتم إصدار رقم تقرير متسلسل آليًا عند الإرسال.'}
               </p>
             </div>
             <RatingLabel
@@ -1157,7 +1404,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
           <div className="divide-y divide-[#F2ECE0] border border-[#E6DCC8] rounded-xl overflow-hidden">
             {criteria.map((c, idx) => (
               <div
-                key={c.id}
+                key={c.id || idx}
                 className="px-4 py-2.5 flex items-center justify-between text-xs bg-white"
               >
                 <span className="text-[#2A150B]">
@@ -1199,7 +1446,10 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             </button>
             <button
               type="button"
-              disabled={submitting || isDuplicateLocked || Boolean(submittedDuplicateInfo)}
+              disabled={
+                submitting ||
+                (!activeReportId && (isDuplicateLocked || Boolean(submittedDuplicateInfo)))
+              }
               onClick={() => handleSaveOrSubmit('submit')}
               className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-[#9E1B2B] px-6 py-3 text-sm font-semibold text-white hover:bg-[#7F1422] disabled:opacity-60 shadow-sm min-h-[46px]"
             >
@@ -1207,9 +1457,11 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
               <span>
                 {submitting
                   ? 'جاري الإرسال والحفظ...'
-                  : isDuplicateLocked || submittedDuplicateInfo
+                  : !activeReportId && (isDuplicateLocked || submittedDuplicateInfo)
                     ? 'لقد تم التقييم سابقاً'
-                    : 'اعتماد وإرسال التقرير نهائيًا'}
+                    : activeReportId
+                      ? 'حفظ التعديلات واعتماد التقرير'
+                      : 'اعتماد وإرسال التقرير نهائيًا'}
               </span>
             </button>
           </div>
