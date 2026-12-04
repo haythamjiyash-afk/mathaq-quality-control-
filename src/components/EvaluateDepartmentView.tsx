@@ -284,7 +284,6 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     setIsDuplicateLocked(Boolean(found));
   }, []);
 
-  // Reset duplicate submission lock when department/date/shift changes
   useEffect(() => {
     setSubmittedDuplicateInfo(null);
     setError((prev) => (prev === 'لقد تم التقييم سابقاً' ? null : prev));
@@ -337,7 +336,9 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       setDisciplineScore(
         r.disciplineScore !== null && r.disciplineScore !== undefined
           ? String(r.disciplineScore)
-          : ''
+          : r.overallScore !== null && r.overallScore !== undefined
+            ? String(r.overallScore)
+            : ''
       );
       setAttachments(Array.isArray(r.attachments) ? r.attachments.filter(Boolean) : []);
 
@@ -414,6 +415,22 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
           : departmentsRef.current.length > 0
             ? departmentsRef.current
             : FALLBACK_DEPARTMENTS;
+
+      try {
+        const pendingReport = (window as any)?.__PENDING_EDIT_REPORT__ as
+          | EvaluationReport
+          | undefined;
+        if (
+          pendingReport &&
+          (pendingReport.id === reportId || Number(pendingReport.id) === reportId)
+        ) {
+          delete (window as any).__PENDING_EDIT_REPORT__;
+          await applyReportToForm(pendingReport, scopedDepts);
+          return;
+        }
+      } catch {
+        // ignore
+      }
 
       try {
         const res = await apiRequest<{ report: EvaluationReport }>(`/api/reports/${reportId}`);
