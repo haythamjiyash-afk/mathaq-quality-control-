@@ -71,6 +71,16 @@ function getCurrentTimeStr(): string {
   return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 }
 
+function getDefaultShiftByTime(timeStr?: string): 'morning' | 'evening' {
+  if (timeStr && timeStr.includes(':')) {
+    const hour = Number(timeStr.split(':')[0]);
+    if (Number.isFinite(hour)) {
+      return hour >= 14 ? 'evening' : 'morning';
+    }
+  }
+  return new Date().getHours() >= 14 ? 'evening' : 'morning';
+}
+
 function normalizeArabicToken(value: string): string {
   return (value || '')
     .trim()
@@ -193,9 +203,12 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     [allowedDepartments, selectedDeptId]
   );
 
+  const initialTime = useMemo(() => getCurrentTimeStr(), []);
   const [evaluationDate, setEvaluationDate] = useState<string>(() => toLocalDateStr(new Date()));
-  const [evaluationTime, setEvaluationTime] = useState<string>(() => getCurrentTimeStr());
-  const [shift, setShift] = useState<'morning' | 'evening'>('morning');
+  const [evaluationTime, setEvaluationTime] = useState<string>(initialTime);
+  const [shift, setShift] = useState<'morning' | 'evening'>(() =>
+    getDefaultShiftByTime(initialTime)
+  );
   const [supervisorName, setSupervisorName] = useState<string>(
     user?.fullName || user?.username || 'مشرف الإنتاج'
   );
@@ -289,7 +302,6 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         })),
       } as EvaluationReport;
 
-      // محاولة الحفظ في الخادم إن كان متوفراً
       try {
         await apiRequest('/api/reports', {
           method: 'POST',
@@ -299,7 +311,6 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         // المتابعة عبر المزامنة السحابية والتخزين المحلي
       }
 
-      // نشر التقييم لحظياً عبر Firestore إن لم يكن مسودة
       if (targetStatus !== 'draft') {
         try {
           await publishEvaluationToCloud({
@@ -356,7 +367,10 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         <div className="flex items-center gap-2">
           <div className="rounded-lg bg-[#FAF7F0] border border-[#E6DCC8] px-3.5 py-2 text-center">
             <div className="text-[10px] text-[#6B4B3A]">النتيجة التقديرية</div>
-            <div className="font-mono-num text-base font-bold text-[#9E1B2B]">
+            <div
+              dir="ltr"
+              className="font-mono-num text-base font-bold text-[#9E1B2B]"
+            >
               {overallScore.toFixed(2)} / 10 ({overallPercentage.toFixed(0)}%)
             </div>
           </div>
