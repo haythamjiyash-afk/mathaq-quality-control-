@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -173,7 +173,8 @@ function findLocalReportById(
             description: s.description || fallbackCrits[i]?.description || '',
             sortOrder: typeof s.sortOrder === 'number' ? s.sortOrder : i + 1,
             isRequired: s.isRequired !== false,
-            score: s.score !== null && s.score !== undefined && s.score !== '' ? Number(s.score) : null,
+            score:
+              s.score !== null && s.score !== undefined && s.score !== '' ? Number(s.score) : null,
             criterionNote: s.criterionNote || '',
           }))
         : fallbackCrits.map((c) => ({
@@ -263,6 +264,9 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   const [reviewMode, setReviewMode] = useState(false);
   const [confirmedReport, setConfirmedReport] = useState<EvaluationReport | null>(null);
 
+  const departmentsRef = useRef<Department[]>([]);
+  const isEditingMountRef = useRef(false);
+
   const allowedDepartments = useMemo(() => {
     const cleanDepts = (Array.isArray(departments) ? departments : []).filter(Boolean);
     if (user?.role === 'admin') return cleanDepts;
@@ -293,9 +297,14 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         return;
       }
 
-      const listToCheck = (Array.isArray(scopedDepts) ? scopedDepts : allowedDepartments).filter(
-        Boolean
-      );
+      const listToCheck = (
+        Array.isArray(scopedDepts) && scopedDepts.length > 0
+          ? scopedDepts
+          : departmentsRef.current.length > 0
+            ? departmentsRef.current
+            : FALLBACK_DEPARTMENTS
+      ).filter(Boolean);
+
       let resolvedDeptId =
         typeof r.departmentId === 'number' && r.departmentId > 0 ? r.departmentId : null;
 
@@ -317,6 +326,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       }
 
       const targetDeptId = resolvedDeptId || listToCheck[0]?.id || 1;
+      isEditingMountRef.current = true;
       setActiveReportId(r.id || editingReportId || null);
       setSelectedDeptId(targetDeptId);
       setEvaluationDate(r.evaluationDate || new Date().toISOString().slice(0, 10));
@@ -333,41 +343,19 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
 
       let rawScores = Array.isArray(r.scores) ? r.scores.filter(Boolean) : [];
       if (rawScores.length === 0) {
-        try {
-          const critRes = await apiRequest<{ criteria: EvaluationCriterion[] }>(
-            `/api/departments/${targetDeptId}/criteria`
-          );
-          const deptCrits =
-            Array.isArray(critRes?.criteria) && critRes.criteria.length > 0
-              ? critRes.criteria.filter(Boolean)
-              : buildFallbackCriteria(targetDeptId);
-          rawScores = deptCrits.map((c, idx) => ({
-            snapshotCriterionId: c.id || targetDeptId * 100 + idx + 1,
-            title: c.title,
-            description: c.description,
-            sortOrder: c.sortOrder || idx + 1,
-            isRequired: c.isRequired !== false,
-            score:
-              typeof r.overallScore === 'number' && Number.isFinite(r.overallScore)
-                ? Number(r.overallScore)
-                : null,
-            criterionNote: '',
-          }));
-        } catch {
-          const deptCrits = buildFallbackCriteria(targetDeptId);
-          rawScores = deptCrits.map((c, idx) => ({
-            snapshotCriterionId: c.id || targetDeptId * 100 + idx + 1,
-            title: c.title,
-            description: c.description,
-            sortOrder: c.sortOrder || idx + 1,
-            isRequired: c.isRequired !== false,
-            score:
-              typeof r.overallScore === 'number' && Number.isFinite(r.overallScore)
-                ? Number(r.overallScore)
-                : null,
-            criterionNote: '',
-          }));
-        }
+        const fallbackCrits = buildFallbackCriteria(targetDeptId);
+        rawScores = fallbackCrits.map((c, idx) => ({
+          snapshotCriterionId: c.id || targetDeptId * 100 + idx + 1,
+          title: c.title,
+          description: c.description,
+          sortOrder: c.sortOrder || idx + 1,
+          isRequired: c.isRequired !== false,
+          score:
+            typeof r.overallScore === 'number' && Number.isFinite(r.overallScore)
+              ? Number(r.overallScore)
+              : null,
+          criterionNote: '',
+        }));
       }
 
       const mappedCriteria: EvaluationCriterion[] = rawScores.map((s: any, idx: number) => {
@@ -414,45 +402,42 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       setReviewMode(false);
       setError(null);
     },
-    [allowedDepartments, editingReportId, user]
+    [editingReportId, user?.role]
   );
 
   const loadExistingReport = useCallback(
     async (reportId: number, scopedDepts?: Department[], allDepts?: Department[]) => {
       if (!reportId) return;
+      const deptPool =
+        allDepts && allDepts.length > 0
+          ? allDepts
+          : departmentsRef.current.length > 0
+            ? departmentsRef.current
+            : FALLBACK_DEPARTMENTS;
+
       try {
         const res = await apiRequest<{ report: EvaluationReport }>(`/api/reports/${reportId}`);
         if (res?.report) {
           await applyReportToForm(res.report, scopedDepts);
           return;
         }
-      } catch (err: any) {
-        const localMatch = findLocalReportById(
-          reportId,
-          allDepts || departments || FALLBACK_DEPARTMENTS
-        );
-        if (localMatch) {
-          await applyReportToForm(localMatch, scopedDepts);
-          return;
-        }
-        setError(err?.message || 'تعذر تحميل التقرير المطلوب');
-        return;
+      } catch {
+        // Fallback to local/cloud storage if API report lookup is unavailable
       }
 
-      const localMatch = findLocalReportById(
-        reportId,
-        allDepts || departments || FALLBACK_DEPARTMENTS
-      );
+      const localMatch = findLocalReportById(reportId, deptPool);
       if (localMatch) {
         await applyReportToForm(localMatch, scopedDepts);
       } else {
-        setError('تعذر العثور على بيانات التقرير المطلوب');
+        setError('تعذر العثور على بيانات التقرير المطلوب تعديله');
       }
     },
-    [applyReportToForm, departments]
+    [applyReportToForm]
   );
 
   useEffect(() => {
+    let cancelled = false;
+
     const loadBase = async () => {
       setLoading(true);
       setError(null);
@@ -463,11 +448,14 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
           apiRequest<{ reports: EvaluationReport[] }>('/api/reports?status=draft'),
         ]);
 
+        if (cancelled) return;
+
         const apiDepts =
           deptSettled.status === 'fulfilled' && Array.isArray(deptSettled.value?.departments)
             ? deptSettled.value.departments.filter(Boolean)
             : [];
         const allDepts = apiDepts.length > 0 ? apiDepts : FALLBACK_DEPARTMENTS;
+        departmentsRef.current = allDepts;
 
         const scopedDepts =
           user?.role === 'admin'
@@ -496,42 +484,63 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
           setSelectedDeptId(null);
         }
       } catch {
+        if (cancelled) return;
+        departmentsRef.current = FALLBACK_DEPARTMENTS;
         setDepartments(FALLBACK_DEPARTMENTS);
         setSelectedDeptId(initialDepartmentId || FALLBACK_DEPARTMENTS[0]?.id || null);
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     };
+
     loadBase();
-  }, [initialDepartmentId, editingReportId, user, loadExistingReport]);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialDepartmentId, editingReportId, user?.role, user?.username]);
 
   useEffect(() => {
-    if (!selectedDeptId || activeReportId) return;
+    if (!selectedDeptId || activeReportId || isEditingMountRef.current) {
+      isEditingMountRef.current = false;
+      return;
+    }
 
+    let cancelled = false;
     const loadCriteria = async () => {
       setError(null);
       try {
         const res = await apiRequest<{ criteria: EvaluationCriterion[] }>(
           `/api/departments/${selectedDeptId}/criteria`
         );
+        if (cancelled) return;
         const list =
           Array.isArray(res?.criteria) && res.criteria.length > 0
             ? res.criteria.filter(Boolean)
             : buildFallbackCriteria(selectedDeptId);
         setCriteria(list);
       } catch {
+        if (cancelled) return;
         setCriteria(buildFallbackCriteria(selectedDeptId));
       } finally {
-        setScores({});
-        setCriterionNotes({});
-        setDisciplineScore('');
-        setNotes('');
-        setImprovementSuggestions('');
-        setAttachments([]);
-        setReviewMode(false);
+        if (!cancelled) {
+          setScores({});
+          setCriterionNotes({});
+          setDisciplineScore('');
+          setNotes('');
+          setImprovementSuggestions('');
+          setAttachments([]);
+          setReviewMode(false);
+        }
       }
     };
+
     loadCriteria();
+    return () => {
+      cancelled = true;
+    };
   }, [selectedDeptId, activeReportId]);
 
   const selectedDept = useMemo(
@@ -775,7 +784,6 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         }
 
         if (!isNetworkOnlyError(apiErr) && activeReportId) {
-          // Allow local fallback update for reports stored in cloud/local when API returns non-network error
           console.warn('API edit fallback used:', apiErr);
         } else if (!isNetworkOnlyError(apiErr)) {
           setError(msg || 'تعذر حفظ أو إرسال التقييم');
