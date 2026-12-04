@@ -303,7 +303,6 @@ function deduplicateDailyReports(reports: EvaluationReport[], targetDate: string
 function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: string) {
   const submittedReports = allReports.filter((r) => r.status !== 'draft');
 
-  // 1. Daily (strictly matching targetDate + deduplicated)
   const dailyReports = deduplicateDailyReports(submittedReports, targetDate);
   const dailyScores = dailyReports
     .map((r) => r.overallScore)
@@ -313,7 +312,6 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
       ? dailyScores.reduce((acc, v) => acc + v, 0) / dailyScores.length
       : null;
 
-  // 2. Weekly (last 7 days up to targetDate)
   const endMs = new Date(`${targetDate}T23:59:59`).getTime();
   const startWeekMs = endMs - 6 * 24 * 60 * 60 * 1000;
   const startWeekDate = new Date(startWeekMs).toISOString().slice(0, 10);
@@ -379,7 +377,6 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
       date: r.evaluationDate,
     }));
 
-  // 3. Monthly (last 30 days up to targetDate)
   const startMonthMs = endMs - 29 * 24 * 60 * 60 * 1000;
   const startMonthDate = new Date(startMonthMs).toISOString().slice(0, 10);
   const monthReports = submittedReports.filter(
@@ -446,7 +443,6 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
       date: r.evaluationDate,
     }));
 
-  // 4. Supervisors summary from submitted reports
   const supMap = new Map<
     string,
     {
@@ -687,7 +683,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Filters
   const [search, setSearch] = useState('');
   const [departmentId, setDepartmentId] = useState('');
   const [supervisorId, setSupervisorId] = useState('');
@@ -698,7 +693,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const [toDate, setToDate] = useState('');
   const [analyticsDate, setAnalyticsDate] = useState(() => new Date().toISOString().slice(0, 10));
 
-  // Detail & Print modal (Admin Only)
   const [selectedReport, setSelectedReport] = useState<EvaluationReport | null>(null);
   const [printReport, setPrintReport] = useState<EvaluationReport | null>(null);
   const [statusUpdating, setStatusUpdating] = useState(false);
@@ -889,18 +883,63 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
     loadAnalytics();
   }, [analyticsDate]);
 
-  const openReportDetails = async (id: number) => {
+  const applyLocalStatusUpdate = (
+    reportId: number,
+    nextStatus: ReportStatus,
+    reportNumber?: string
+  ) => {
+    const matchesTarget = (r: EvaluationReport) =>
+      r.id === reportId || (Boolean(reportNumber) && r.reportNumber === reportNumber);
+
+    setSelectedReport((prev) =>
+      prev && matchesTarget(prev) ? { ...prev, status: nextStatus } : prev
+    );
+
+    setApiReports((prev) =>
+      prev.map((r) => (matchesTarget(r) ? { ...r, status: nextStatus } : r))
+    );
+
+    setCloudReports((prev) => {
+      const updated = prev.map((r) => (matchesTarget(r) ? { ...r, status: nextStatus } : r));
+      try {
+        localStorage.setItem(LOCAL_CLOUD_REPORTS_KEY, JSON.stringify(updated));
+      } catch {
+        // ignore storage quota errors
+      }
+      return updated;
+    });
+  };
+
+  const openReportDetails = async (id: number, knownStatus?: ReportStatus) => {
     if (!isAdmin) return;
     const localMatch = combinedAllReports.find((r) => r.id === id) || null;
+    const effectiveKnownStatus = knownStatus ?? selectedReport?.status;
+
     try {
       const res = await apiRequest<{ report?: EvaluationReport }>(`/api/reports/${id}`);
-      const target = res?.report || localMatch;
-      if (target) {
-        setSelectedReport(target);
+      const serverReport = res?.report;
+      const baseTarget = serverReport || localMatch;
+
+      if (baseTarget) {
+        const mergedTarget: EvaluationReport = {
+          ...localMatch,
+          ...baseTarget,
+          status:
+            effectiveKnownStatus &&
+            serverReport?.status &&
+            serverReport.status !== effectiveKnownStatus &&
+            effectiveKnownStatus === 'approved'
+              ? effectiveKnownStatus
+              : baseTarget.status || effectiveKnownStatus || 'submitted',
+        };
+        setSelectedReport(mergedTarget);
       }
     } catch {
       if (localMatch) {
-        setSelectedReport(localMatch);
+        setSelectedReport({
+          ...localMatch,
+          status: effectiveKnownStatus || localMatch.status,
+        });
       } else {
         setError('تعذر فتح تفاصيل التقرير');
       }
@@ -909,15 +948,32 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
 
   const handleStatusChange = async (reportId: number, nextStatus: ReportStatus) => {
     if (!isAdmin) return;
+    setError(null);
     setStatusUpdating(true);
+
+    const currentReport =
+      selectedReport && selectedReport.id === reportId
+        ? selectedReport
+        : combinedAllReports.find((r) => r.id === reportId);
+
+    const isCloudOnlyReport =
+      Boolean(currentReport?.reportNumber?.startsWith('CLD-')) &&
+      !apiReports.some((r) => r.id === reportId);
+
     try {
-      await apiRequest(`/api/reports/${reportId}/status`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status: nextStatus }),
-      });
-      await openReportDetails(reportId);
-      await loadReports();
-      await loadAnalytics();
+      if (!isCloudOnlyReport) {
+        await apiRequest(`/api/reports/${reportId}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: nextStatus }),
+        });
+      }
+
+      applyLocalStatusUpdate(reportId, nextStatus, currentReport?.reportNumber);
+
+      if (!isCloudOnlyReport) {
+        await openReportDetails(reportId, nextStatus);
+        await Promise.allSettled([loadReports(), loadAnalytics()]);
+      }
     } catch (err: any) {
       setError(err?.message || 'تعذر تحديث حالة التقرير');
     } finally {
@@ -1014,7 +1070,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold font-display text-[#3B1E10]">
@@ -1051,7 +1106,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       </div>
 
-      {/* Tabs */}
       <div className="no-print flex flex-wrap gap-1.5 p-1.5 bg-[#F2ECE0] rounded-xl border border-[#E6DCC8]">
         {availableTabs.map((tab) => (
           <button
@@ -1075,7 +1129,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 1: Full Filterable Reports List */}
       {activeTab === 'list' && (
         <div className="space-y-4">
           <div className="no-print bg-white rounded-xl border border-[#E6DCC8] p-4 space-y-3 shadow-xs">
@@ -1310,7 +1363,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 2: Daily Report */}
       {activeTab === 'daily' && (
         <div className="space-y-4">
           <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
@@ -1392,7 +1444,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 3: Weekly Report */}
       {activeTab === 'weekly' && (
         <div className="space-y-4">
           <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 shadow-xs">
@@ -1474,7 +1525,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 4: Monthly Report */}
       {activeTab === 'monthly' && (
         <div className="space-y-4">
           <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 shadow-xs">
@@ -1555,7 +1605,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 5: Supervisor Performance Report (Admin Only) */}
       {activeTab === 'supervisors' && isAdmin && (
         <div className="space-y-4">
           <div className="bg-[#FDF6E7] border border-[#C88A1E]/40 rounded-xl p-4 text-xs text-[#4A200D]">
@@ -1623,7 +1672,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         </div>
       )}
 
-      {/* Selected Report Detail Modal (Admin Only) */}
       {isAdmin && selectedReport && (
         <div className="no-print fixed inset-0 z-50 bg-[#2A150B]/65 backdrop-blur-sm overflow-y-auto p-3 sm:p-6">
           <div className="max-w-3xl mx-auto bg-white rounded-2xl border border-[#E6DCC8] shadow-2xl overflow-hidden">
