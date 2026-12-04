@@ -43,6 +43,13 @@ const VALID_STATUSES: ReportStatus[] = [
   'needs_corrective_action',
 ];
 
+function toLocalDateStr(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 function normalizeReportStatus(raw: unknown): ReportStatus {
   if (typeof raw === 'string' && (VALID_STATUSES as string[]).includes(raw)) {
     return raw as ReportStatus;
@@ -117,7 +124,7 @@ function inferShiftFromText(text?: string): 'morning' | 'evening' {
 function inferDateFromText(text?: string, fallback?: string): string {
   const t = String(text || '');
   const match = t.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-  return match ? match[1] : fallback || new Date().toISOString().slice(0, 10);
+  return match ? match[1] : fallback || toLocalDateStr(new Date());
 }
 
 function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
@@ -160,7 +167,7 @@ function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
     item.date ||
     inferDateFromText(
       notesText,
-      item.createdAt ? String(item.createdAt).slice(0, 10) : new Date().toISOString().slice(0, 10)
+      item.createdAt ? String(item.createdAt).slice(0, 10) : toLocalDateStr(new Date())
     );
 
   const evalTime =
@@ -327,25 +334,27 @@ function buildDashboardFromReports(
       ? nonDraft.filter((r) => r.status === 'approved')
       : nonDraft;
 
-  const latestDate =
+  const todayStr = toLocalDateStr(new Date());
+  const todayEndMs = new Date(`${todayStr}T23:59:59`).getTime();
+  const startWeekDate = toLocalDateStr(new Date(todayEndMs - 6 * 24 * 60 * 60 * 1000));
+  const startMonthDate = toLocalDateStr(new Date(todayEndMs - 29 * 24 * 60 * 60 * 1000));
+
+  const trendAnchorDate =
     filteredReports.length > 0
       ? filteredReports.reduce(
           (max, r) => (r.evaluationDate && r.evaluationDate > max ? r.evaluationDate : max),
-          filteredReports[0].evaluationDate || new Date().toISOString().slice(0, 10)
+          filteredReports[0].evaluationDate || todayStr
         )
-      : new Date().toISOString().slice(0, 10);
+      : todayStr;
+  const trendEndMs = new Date(`${trendAnchorDate}T23:59:59`).getTime();
+  const startTrendDate = toLocalDateStr(new Date(trendEndMs - 13 * 24 * 60 * 60 * 1000));
 
-  const endMs = new Date(`${latestDate}T23:59:59`).getTime();
-  const startWeekDate = new Date(endMs - 6 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  const startMonthDate = new Date(endMs - 29 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  const startTrendDate = new Date(endMs - 13 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-
-  const dailyCount = filteredReports.filter((r) => r.evaluationDate === latestDate).length;
+  const dailyCount = filteredReports.filter((r) => r.evaluationDate === todayStr).length;
   const weeklyCount = filteredReports.filter(
-    (r) => r.evaluationDate >= startWeekDate && r.evaluationDate <= latestDate
+    (r) => r.evaluationDate >= startWeekDate && r.evaluationDate <= todayStr
   ).length;
   const monthlyCount = filteredReports.filter(
-    (r) => r.evaluationDate >= startMonthDate && r.evaluationDate <= latestDate
+    (r) => r.evaluationDate >= startMonthDate && r.evaluationDate <= todayStr
   ).length;
 
   const deptMap = new Map<
@@ -517,7 +526,11 @@ function buildDashboardFromReports(
 
   const trendByDate = new Map<string, number[]>();
   for (const r of filteredReports) {
-    if (!r.evaluationDate || r.evaluationDate < startTrendDate || r.evaluationDate > latestDate) {
+    if (
+      !r.evaluationDate ||
+      r.evaluationDate < startTrendDate ||
+      r.evaluationDate > trendAnchorDate
+    ) {
       continue;
     }
     if (typeof r.overallScore === 'number' && Number.isFinite(r.overallScore)) {
@@ -876,7 +889,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="mt-1 text-[11px] text-[#8E6A52]">
             {kpis.facilityAverageScore === null
               ? 'بانتظار إرسال تقييمات فعلية'
-              : 'محسوب من التقارير الفعلية للقسم فقط'}
+              : 'محسوب من التقارير الفعلية ضمن نطاق الصلاحيات'}
           </div>
         </div>
 
