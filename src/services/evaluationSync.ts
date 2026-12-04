@@ -12,12 +12,20 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 
+export type CloudEvaluationStatus =
+  | 'draft'
+  | 'submitted'
+  | 'under_review'
+  | 'approved'
+  | 'needs_corrective_action';
+
 export interface SupervisorEvaluationRecord {
   id: string;
   department: string;
   supervisorName: string;
   score: number | string;
   notes?: string;
+  status?: CloudEvaluationStatus;
   createdAtMs: number;
   isRead: boolean;
 }
@@ -27,9 +35,23 @@ export interface NewEvaluationInput {
   supervisorName: string;
   score: number | string;
   notes?: string;
+  status?: CloudEvaluationStatus;
 }
 
 const EVALUATIONS_COLLECTION = 'evaluations';
+
+function normalizeCloudStatus(raw: unknown): CloudEvaluationStatus {
+  if (
+    raw === 'draft' ||
+    raw === 'submitted' ||
+    raw === 'under_review' ||
+    raw === 'approved' ||
+    raw === 'needs_corrective_action'
+  ) {
+    return raw;
+  }
+  return 'submitted';
+}
 
 /**
  * يرسل التقييم الذي يحفظه المشرف من جهازه إلى Firestore بشكل فوري.
@@ -46,12 +68,27 @@ export async function publishEvaluationToCloud(
     supervisorName: payload.supervisorName,
     score: payload.score,
     notes: payload.notes ?? '',
+    status: normalizeCloudStatus(payload.status),
     createdAt: serverTimestamp(),
     createdAtMs: Date.now(),
     isRead: false,
   });
 
   return docRef.id;
+}
+
+/**
+ * يحدث حالة التقييم في Firestore عند الاعتماد أو المراجعة أو الإجراء التصحيحي.
+ */
+export async function updateEvaluationStatus(
+  evaluationId: string,
+  nextStatus: CloudEvaluationStatus
+): Promise<void> {
+  if (!db || !evaluationId) return;
+  await updateDoc(doc(db, EVALUATIONS_COLLECTION, evaluationId), {
+    status: normalizeCloudStatus(nextStatus),
+    updatedAt: serverTimestamp(),
+  });
 }
 
 /**
@@ -83,6 +120,7 @@ export function subscribeToEvaluations(
           supervisorName: String(data.supervisorName ?? 'مشرف'),
           score: data.score ?? '-',
           notes: typeof data.notes === 'string' ? data.notes : '',
+          status: normalizeCloudStatus(data.status),
           createdAtMs:
             typeof data.createdAtMs === 'number' ? data.createdAtMs : Date.now(),
           isRead: Boolean(data.isRead),
