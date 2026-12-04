@@ -254,6 +254,7 @@ function mergeUniqueReports(...lists: EvaluationReport[][]): EvaluationReport[] 
 function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: string) {
   const submittedReports = allReports.filter((r) => r.status !== 'draft');
 
+  // 1. Daily
   const dailyReports = submittedReports.filter((r) => r.evaluationDate === targetDate);
   const dailyScores = dailyReports
     .map((r) => r.overallScore)
@@ -263,6 +264,7 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
       ? dailyScores.reduce((acc, v) => acc + v, 0) / dailyScores.length
       : null;
 
+  // 2. Weekly (last 7 days up to targetDate)
   const endMs = new Date(`${targetDate}T23:59:59`).getTime();
   const startWeekMs = endMs - 6 * 24 * 60 * 60 * 1000;
   const startWeekDate = new Date(startWeekMs).toISOString().slice(0, 10);
@@ -285,7 +287,7 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
   >();
 
   for (const r of weekReports) {
-    const key = r.departmentName || String(r.departmentId);
+    const key = normalizeArabicToken(r.departmentName || '') || String(r.departmentId);
     if (!deptMap.has(key)) {
       deptMap.set(key, {
         departmentId: r.departmentId || 0,
@@ -328,6 +330,7 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
       date: r.evaluationDate,
     }));
 
+  // 3. Monthly (last 30 days up to targetDate)
   const startMonthMs = endMs - 29 * 24 * 60 * 60 * 1000;
   const startMonthDate = new Date(startMonthMs).toISOString().slice(0, 10);
   const monthReports = submittedReports.filter(
@@ -348,7 +351,7 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
   >();
 
   for (const r of monthReports) {
-    const key = r.departmentName || String(r.departmentId);
+    const key = normalizeArabicToken(r.departmentName || '') || String(r.departmentId);
     if (!monthDeptMap.has(key)) {
       monthDeptMap.set(key, {
         departmentId: r.departmentId || 0,
@@ -394,6 +397,72 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
       date: r.evaluationDate,
     }));
 
+  // 4. Supervisors summary from submitted reports
+  const supMap = new Map<
+    string,
+    {
+      supervisorId: number | string;
+      supervisorName: string;
+      assignedDepartmentNames: Set<string>;
+      evaluationsSubmittedCount: number;
+      activeDays: Set<string>;
+      approvedReportsCount: number;
+      scores: number[];
+      percentages: number[];
+      lastSubmissionDate: string;
+    }
+  >();
+
+  for (const r of submittedReports) {
+    const supName = (r.supervisorName || 'مشرف').trim();
+    const key = normalizeArabicToken(supName) || String(r.supervisorId || 'sup');
+    if (!supMap.has(key)) {
+      supMap.set(key, {
+        supervisorId: r.supervisorId || key,
+        supervisorName: supName,
+        assignedDepartmentNames: new Set<string>(),
+        evaluationsSubmittedCount: 0,
+        activeDays: new Set<string>(),
+        approvedReportsCount: 0,
+        scores: [],
+        percentages: [],
+        lastSubmissionDate: '',
+      });
+    }
+    const entry = supMap.get(key)!;
+    entry.evaluationsSubmittedCount += 1;
+    if (r.departmentName) entry.assignedDepartmentNames.add(r.departmentName);
+    if (r.evaluationDate) {
+      entry.activeDays.add(r.evaluationDate);
+      if (!entry.lastSubmissionDate || r.evaluationDate > entry.lastSubmissionDate) {
+        entry.lastSubmissionDate = r.evaluationDate;
+      }
+    }
+    if (r.status === 'approved') entry.approvedReportsCount += 1;
+    if (typeof r.overallScore === 'number' && Number.isFinite(r.overallScore)) {
+      entry.scores.push(r.overallScore);
+    }
+    if (typeof r.overallPercentage === 'number' && Number.isFinite(r.overallPercentage)) {
+      entry.percentages.push(r.overallPercentage);
+    }
+  }
+
+  const derivedSupervisors = Array.from(supMap.values()).map((s) => ({
+    supervisorId: s.supervisorId,
+    supervisorName: s.supervisorName,
+    assignedDepartmentNames: Array.from(s.assignedDepartmentNames),
+    evaluationsSubmittedCount: s.evaluationsSubmittedCount,
+    activeMonitoringDaysCount: s.activeDays.size,
+    approvedReportsCount: s.approvedReportsCount,
+    departmentsAverageScore:
+      s.scores.length > 0 ? s.scores.reduce((a, b) => a + b, 0) / s.scores.length : null,
+    departmentsAveragePercentage:
+      s.percentages.length > 0
+        ? s.percentages.reduce((a, b) => a + b, 0) / s.percentages.length
+        : null,
+    lastSubmissionDate: s.lastSubmissionDate || null,
+  }));
+
   return {
     targetDate,
     daily: {
@@ -413,7 +482,7 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
       departments: monthlyDepartments,
       recommendations,
     },
-    supervisors: [],
+    supervisors: derivedSupervisors,
   };
 }
 
@@ -423,7 +492,12 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
   const weeklySrc = src.weekly && typeof src.weekly === 'object' ? src.weekly : {};
   const monthlySrc = src.monthly && typeof src.monthly === 'object' ? src.monthly : {};
 
-  const apiDailyReports = Array.isArray(dailySrc.reports) ? dailySrc.reports : [];
+  const apiDailyReports = Array.isArray(dailySrc.reports)
+    ? dailySrc.reports
+        .map((item: any, idx: number) => mapRawItemToReport(item, idx))
+        .filter((r: EvaluationReport | null): r is EvaluationReport => Boolean(r))
+    : [];
+
   const mergedDailyReports = mergeUniqueReports(
     apiDailyReports,
     derivedFallback?.daily?.reports || []
@@ -434,10 +508,10 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
     .filter((s: any): s is number => typeof s === 'number' && Number.isFinite(s));
 
   const dailyAvg =
-    typeof dailySrc.averageScore === 'number' && mergedDailyReports.length === apiDailyReports.length
-      ? dailySrc.averageScore
-      : dailyScores.length > 0
-        ? dailyScores.reduce((a: number, b: number) => a + b, 0) / dailyScores.length
+    dailyScores.length > 0
+      ? dailyScores.reduce((a: number, b: number) => a + b, 0) / dailyScores.length
+      : typeof dailySrc.averageScore === 'number'
+        ? dailySrc.averageScore
         : null;
 
   const weeklyDepts =
@@ -459,6 +533,65 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
     Array.isArray(monthlySrc.recommendations) && monthlySrc.recommendations.length > 0
       ? monthlySrc.recommendations
       : derivedFallback?.monthly?.recommendations || [];
+
+  const apiSups = Array.isArray(src.supervisors) ? src.supervisors : [];
+  const derivedSups: any[] = Array.isArray(derivedFallback?.supervisors)
+    ? derivedFallback.supervisors
+    : [];
+
+  const supMergedMap = new Map<string, any>();
+  for (const dSup of derivedSups) {
+    const k =
+      normalizeArabicToken(dSup.supervisorName || dSup.displayName || '') ||
+      String(dSup.supervisorId);
+    supMergedMap.set(k, { ...dSup });
+  }
+  for (const aSup of apiSups) {
+    const name = aSup.supervisorName || aSup.displayName || '';
+    const k = normalizeArabicToken(name) || String(aSup.supervisorId || aSup.id);
+    const prev = supMergedMap.get(k);
+    if (prev) {
+      supMergedMap.set(k, {
+        ...prev,
+        ...aSup,
+        supervisorName: name || prev.supervisorName,
+        assignedDepartmentNames:
+          Array.isArray(aSup.assignedDepartmentNames) && aSup.assignedDepartmentNames.length > 0
+            ? aSup.assignedDepartmentNames
+            : prev.assignedDepartmentNames,
+        evaluationsSubmittedCount:
+          Number(aSup.evaluationsSubmittedCount) > 0
+            ? aSup.evaluationsSubmittedCount
+            : prev.evaluationsSubmittedCount,
+        activeMonitoringDaysCount:
+          Number(aSup.activeMonitoringDaysCount) > 0
+            ? aSup.activeMonitoringDaysCount
+            : prev.activeMonitoringDaysCount,
+        approvedReportsCount:
+          Number(aSup.approvedReportsCount) > 0
+            ? aSup.approvedReportsCount
+            : prev.approvedReportsCount,
+        departmentsAverageScore:
+          aSup.departmentsAverageScore !== null && aSup.departmentsAverageScore !== undefined
+            ? aSup.departmentsAverageScore
+            : prev.departmentsAverageScore,
+        departmentsAveragePercentage:
+          aSup.departmentsAveragePercentage !== null &&
+          aSup.departmentsAveragePercentage !== undefined
+            ? aSup.departmentsAveragePercentage
+            : prev.departmentsAveragePercentage,
+        lastSubmissionDate: aSup.lastSubmissionDate || prev.lastSubmissionDate,
+      });
+    } else {
+      supMergedMap.set(k, {
+        ...aSup,
+        supervisorName: name,
+        evaluationsSubmittedCount: Number(aSup.evaluationsSubmittedCount) || 0,
+        activeMonitoringDaysCount: Number(aSup.activeMonitoringDaysCount) || 0,
+        approvedReportsCount: Number(aSup.approvedReportsCount) || 0,
+      });
+    }
+  }
 
   return {
     targetDate: src.targetDate || fallbackDate,
@@ -485,7 +618,7 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
       departments: monthlyDepts,
       recommendations: monthlyRecs,
     },
-    supervisors: Array.isArray(src.supervisors) ? src.supervisors : [],
+    supervisors: Array.from(supMergedMap.values()),
   };
 }
 
