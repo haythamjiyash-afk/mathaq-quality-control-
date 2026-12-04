@@ -111,25 +111,37 @@ function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
   if (!item || typeof item !== 'object') return null;
 
   const parsedFromScore = parseScoreFromText(item.score || item.scoreSummary);
-  const overallScore =
+  const rawOverall =
     typeof item.overallScore === 'number'
       ? item.overallScore
       : item.overallScore !== undefined && item.overallScore !== null && item.overallScore !== ''
         ? Number(item.overallScore)
         : parsedFromScore.overallScore;
 
+  const fallbackNumericScore =
+    rawOverall !== null && Number.isFinite(rawOverall)
+      ? rawOverall
+      : typeof item.criteriaAverage === 'number' && Number.isFinite(item.criteriaAverage)
+        ? item.criteriaAverage
+        : typeof item.disciplineScore === 'number' && Number.isFinite(item.disciplineScore)
+          ? item.disciplineScore
+          : null;
+
+  const overallScore = fallbackNumericScore;
+
   const overallPercentage =
-    typeof item.overallPercentage === 'number'
+    typeof item.overallPercentage === 'number' && Number.isFinite(item.overallPercentage)
       ? item.overallPercentage
       : item.overallPercentage !== undefined &&
           item.overallPercentage !== null &&
-          item.overallPercentage !== ''
+          item.overallPercentage !== '' &&
+          Number.isFinite(Number(item.overallPercentage))
         ? Number(item.overallPercentage)
         : overallScore !== null
           ? overallScore * 10
           : parsedFromScore.overallPercentage;
 
-  const notesText = typeof item.notes === 'string' ? item.notes : '';
+  const notesText = typeof item.notes === 'string' ? item.notes.trim() : '';
   const evalDate =
     item.evaluationDate ||
     item.date ||
@@ -150,8 +162,24 @@ function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
       ? item.shift
       : inferShiftFromText(`${notesText} ${item.shift || ''}`);
 
-  const deptName = item.departmentName || item.department || 'قسم غير محدد';
-  const supName = item.supervisorName || item.supervisor || 'مشرف';
+  const deptNameRaw = String(item.departmentName || item.department || '').trim();
+  const supNameRaw = String(item.supervisorName || item.supervisor || '').trim();
+
+  // Skip empty/corrupt placeholder entries that have neither a valid department nor any score/notes
+  const hasRealDept =
+    Boolean(deptNameRaw) && normalizeArabicToken(deptNameRaw) !== 'قسم غير محدد';
+  const hasContent =
+    overallScore !== null ||
+    overallPercentage !== null ||
+    Boolean(notesText) ||
+    (Array.isArray(item.scores) && item.scores.length > 0);
+  if (!hasRealDept && !hasContent) {
+    return null;
+  }
+
+  const deptName = hasRealDept ? deptNameRaw : 'قسم غير محدد';
+  const supName = supNameRaw || 'مشرف';
+
   const reportNumber =
     item.reportNumber ||
     item.code ||
@@ -251,11 +279,32 @@ function mergeUniqueReports(...lists: EvaluationReport[][]): EvaluationReport[] 
   });
 }
 
+function deduplicateDailyReports(reports: EvaluationReport[], targetDate: string): EvaluationReport[] {
+  const exactDateList = reports.filter((r) => r && r.evaluationDate === targetDate);
+  const seen = new Map<string, EvaluationReport>();
+
+  for (const r of exactDateList) {
+    const deptKey = normalizeArabicToken(r.departmentName || '') || String(r.departmentId || '');
+    const scoreKey =
+      r.overallScore !== null && r.overallScore !== undefined
+        ? Number(r.overallScore).toFixed(2)
+        : 'none';
+    const noteKey = normalizeArabicToken(r.notes || '');
+    const dupSignature = `${r.evaluationDate}|${r.shift}|${deptKey}|${scoreKey}|${noteKey}`;
+
+    if (!seen.has(dupSignature)) {
+      seen.set(dupSignature, r);
+    }
+  }
+
+  return Array.from(seen.values());
+}
+
 function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: string) {
   const submittedReports = allReports.filter((r) => r.status !== 'draft');
 
-  // 1. Daily
-  const dailyReports = submittedReports.filter((r) => r.evaluationDate === targetDate);
+  // 1. Daily (strictly matching targetDate + deduplicated)
+  const dailyReports = deduplicateDailyReports(submittedReports, targetDate);
   const dailyScores = dailyReports
     .map((r) => r.overallScore)
     .filter((s): s is number => typeof s === 'number' && Number.isFinite(s));
@@ -491,6 +540,7 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
   const dailySrc = src.daily && typeof src.daily === 'object' ? src.daily : {};
   const weeklySrc = src.weekly && typeof src.weekly === 'object' ? src.weekly : {};
   const monthlySrc = src.monthly && typeof src.monthly === 'object' ? src.monthly : {};
+  const targetDate = src.targetDate || dailySrc.date || fallbackDate;
 
   const apiDailyReports = Array.isArray(dailySrc.reports)
     ? dailySrc.reports
@@ -498,9 +548,9 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
         .filter((r: EvaluationReport | null): r is EvaluationReport => Boolean(r))
     : [];
 
-  const mergedDailyReports = mergeUniqueReports(
-    apiDailyReports,
-    derivedFallback?.daily?.reports || []
+  const mergedDailyReports = deduplicateDailyReports(
+    mergeUniqueReports(apiDailyReports, derivedFallback?.daily?.reports || []),
+    targetDate
   );
 
   const dailyScores = mergedDailyReports
@@ -510,9 +560,7 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
   const dailyAvg =
     dailyScores.length > 0
       ? dailyScores.reduce((a: number, b: number) => a + b, 0) / dailyScores.length
-      : typeof dailySrc.averageScore === 'number'
-        ? dailySrc.averageScore
-        : null;
+      : null;
 
   const weeklyDepts =
     Array.isArray(weeklySrc.departments) && weeklySrc.departments.length > 0
@@ -594,14 +642,14 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
   }
 
   return {
-    targetDate: src.targetDate || fallbackDate,
+    targetDate,
     daily: {
-      date: dailySrc.date || fallbackDate,
+      date: targetDate,
       averageScore: dailyAvg,
       reports: mergedDailyReports,
     },
     weekly: {
-      startDate: weeklySrc.startDate || derivedFallback?.weekly?.startDate || fallbackDate,
+      startDate: weeklySrc.startDate || derivedFallback?.weekly?.startDate || targetDate,
       totalEvaluations:
         typeof weeklySrc.totalEvaluations === 'number' && weeklySrc.totalEvaluations > 0
           ? weeklySrc.totalEvaluations
@@ -610,7 +658,7 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
       recurringIssues: weeklyIssues,
     },
     monthly: {
-      startDate: monthlySrc.startDate || derivedFallback?.monthly?.startDate || fallbackDate,
+      startDate: monthlySrc.startDate || derivedFallback?.monthly?.startDate || targetDate,
       totalEvaluations:
         typeof monthlySrc.totalEvaluations === 'number' && monthlySrc.totalEvaluations > 0
           ? monthlySrc.totalEvaluations
