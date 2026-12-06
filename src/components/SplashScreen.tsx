@@ -22,11 +22,18 @@ export const SplashScreen: React.FC = () => {
       }`}
     >
       <div className="flex flex-col items-center gap-5 px-6 text-center">
-        <div className="w-28 h-28 rounded-3xl overflow-hidden shadow-2xl ring-2 ring-[#C88A1E] bg-[#FAF7F0] flex items-center justify-center">
+        <div className="w-28 h-28 rounded-3xl overflow-hidden shadow-2xl ring-2 ring-[#C88A1E] bg-[#F4F1E0] flex items-center justify-center p-1">
           <img
-            src={`${import.meta.env.BASE_URL}assets/aistudio/IMG_2026-07-04-13-50-14-125_c0c8994b.jpg`}
+            src={`${import.meta.env.BASE_URL}logo-mathaq.png`}
             alt="شعار مطاعم المذاق اليمني"
-            className="w-full h-full object-cover scale-110"
+            onError={(e) => {
+              const target = e.currentTarget;
+              if (!target.dataset.fallback) {
+                target.dataset.fallback = '1';
+                target.src = `${import.meta.env.BASE_URL}pwa-192x192.png`;
+              }
+            }}
+            className="w-full h-full object-contain"
           />
         </div>
         <div className="space-y-1.5">

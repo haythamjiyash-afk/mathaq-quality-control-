@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import fs from 'fs';
 import path from 'path';
 import { DEFAULT_RATING_THRESHOLDS } from '../shared/calculations.js';
@@ -12,7 +12,75 @@ if (!fs.existsSync(DATA_DIR)) {
 
 const DB_PATH = path.join(DATA_DIR, 'almathaq.db');
 
-export const db = new Database(DB_PATH);
+type SqliteParam = null | number | bigint | string | Uint8Array;
+
+function normalizeParams(params: unknown[]): SqliteParam[] {
+  return params.map((value) => {
+    if (value === undefined || value === null) return null;
+    if (typeof value === 'boolean') return value ? 1 : 0;
+    if (
+      typeof value === 'number' ||
+      typeof value === 'bigint' ||
+      typeof value === 'string' ||
+      value instanceof Uint8Array
+    ) {
+      return value;
+    }
+    return String(value);
+  });
+}
+
+function createSqliteWrapper(filename: string) {
+  const raw = new DatabaseSync(filename);
+  let txDepth = 0;
+
+  return {
+    exec(sql: string) {
+      raw.exec(sql);
+    },
+    pragma(pragmaSql: string) {
+      raw.exec(`PRAGMA ${pragmaSql}`);
+    },
+    prepare(sql: string) {
+      const stmt = raw.prepare(sql);
+      return {
+        get(...params: unknown[]) {
+          return stmt.get(...normalizeParams(params));
+        },
+        all(...params: unknown[]) {
+          return stmt.all(...normalizeParams(params));
+        },
+        run(...params: unknown[]) {
+          return stmt.run(...normalizeParams(params));
+        },
+      };
+    },
+    transaction<TArgs extends unknown[], TResult>(fn: (...args: TArgs) => TResult) {
+      return (...args: TArgs): TResult => {
+        const isRoot = txDepth === 0;
+        const savepoint = `sp_${txDepth}`;
+        txDepth += 1;
+        raw.exec(isRoot ? 'BEGIN' : `SAVEPOINT ${savepoint}`);
+        try {
+          const result = fn(...args);
+          raw.exec(isRoot ? 'COMMIT' : `RELEASE ${savepoint}`);
+          return result;
+        } catch (err) {
+          try {
+            raw.exec(isRoot ? 'ROLLBACK' : `ROLLBACK TO ${savepoint}`);
+          } catch {
+            // ignore rollback error
+          }
+          throw err;
+        } finally {
+          txDepth -= 1;
+        }
+      };
+    },
+  };
+}
+
+export const db = createSqliteWrapper(DB_PATH);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 

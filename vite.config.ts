@@ -23,6 +23,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',
+          'logo-mathaq.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -37,7 +38,7 @@ export default defineConfig(() => {
           dir: 'rtl',
           lang: 'ar',
           theme_color: '#4A200D',
-          background_color: '#FAF7F0',
+          background_color: '#F4F1E0',
           display: 'standalone',
           orientation: 'any',
           start_url: base,

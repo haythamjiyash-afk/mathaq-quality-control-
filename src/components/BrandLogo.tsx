@@ -15,10 +15,10 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
 
   const badgeBoxCls =
     size === 'lg'
-      ? 'w-28 h-24 sm:w-32 sm:h-28 rounded-2xl'
+      ? 'w-28 h-28 sm:w-32 sm:h-32 rounded-2xl'
       : size === 'sm'
-        ? 'w-12 h-11 rounded-xl'
-        : 'w-16 h-14 rounded-xl';
+        ? 'w-11 h-11 rounded-xl'
+        : 'w-14 h-14 rounded-xl';
 
   const titleCls =
     size === 'lg'
@@ -121,7 +121,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
   return (
     <div className="flex items-center gap-3 min-w-0">
       <div
-        className={`${badgeBoxCls} overflow-hidden shrink-0 border border-[#E6D4B2] bg-[#FAF5EB] shadow-xs flex items-center justify-center p-1.5`}
+        className={`${badgeBoxCls} overflow-hidden shrink-0 border border-[#E6D4B2] bg-[#F4F1E0] shadow-xs flex items-center justify-center p-1`}
       >
         {!imgFailed ? (
           <img

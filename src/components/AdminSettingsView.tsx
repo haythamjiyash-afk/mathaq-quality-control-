@@ -432,7 +432,7 @@ export const AdminSettingsView: React.FC = () => {
 
             <div className="bg-white rounded-xl border border-[#E6DCC8] divide-y divide-[#F2ECE0] max-h-[600px] overflow-y-auto shadow-xs">
               {safeDepartments.map((d) => {
-                const isActive = d.isActive ?? d.active ?? true;
+                const isActive = d.isActive ?? (d as Department & { active?: boolean }).active ?? true;
                 return (
                   <div
                     key={d.id}
