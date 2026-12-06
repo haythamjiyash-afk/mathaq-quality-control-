@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Lock, ShieldCheck, User, Eye, EyeOff, Utensils, KeyRound } from 'lucide-react';
+import { ChevronDown, Eye, EyeOff, Lock, ShieldCheck, User } from 'lucide-react';
 import type { AuthUser, UserRole } from '../../shared/types';
+import chefKitchenBg from '../assets/images/login_yemeni_chef_kitchen_1796580014639.jpg';
 import { setAuthToken } from '../lib/api';
-import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AccountOption {
@@ -106,6 +106,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [bgFailed, setBgFailed] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
 
   const getStoredCredentials = (): Record<string, string> => {
     try {
@@ -164,7 +166,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     e.preventDefault();
     setError(null);
     if (!username.trim()) {
-      setError('يرجى اختيار اسمك من القائمة أولاً');
+      setError('يرجى اختيار اسم المستخدم أولاً');
       return;
     }
     if (!password.trim()) {
@@ -225,138 +227,156 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   return (
-    <div className="relative min-h-screen flex flex-col justify-between overflow-hidden bg-gradient-to-br from-[#F6EAD2] via-[#EBD4AA] to-[#CFA363] text-[#261209]">
-      {/* Warm Kitchen & Hospitality Atmospheric Layers */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -top-28 -right-24 h-96 w-96 rounded-full bg-[#D8A33E]/30 blur-3xl"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute top-1/3 -left-24 h-80 w-80 rounded-full bg-[#7A111B]/15 blur-3xl"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -bottom-28 right-1/4 h-96 w-96 rounded-full bg-[#5C2C16]/20 blur-3xl"
-      />
+    <div className="relative min-h-screen flex flex-col justify-between overflow-hidden bg-gradient-to-b from-[#EFE3CC] via-[#DEC396] to-[#5E361E] text-[#2A140B]">
+      {/* Full-Bleed Sunlit Kitchen & Chef Scene */}
+      <div aria-hidden="true" className="absolute inset-0 z-0">
+        {!bgFailed && (
+          <img
+            src={chefKitchenBg}
+            alt="مطبخ مطاعم المذاق اليمني"
+            referrerPolicy="no-referrer"
+            onError={() => setBgFailed(true)}
+            className="w-full h-full object-cover object-center lg:object-[70%_center] scale-[1.01]"
+          />
+        )}
+        {/* Soft Atmospheric Contrast Veil: bright warm haze on top for logo & card, deeper ground scrim at bottom for footer */}
+        <div className="absolute inset-0 bg-gradient-to-b from-[#F5EFE2]/78 via-[#F2E9D8]/32 to-[#241309]/72" />
+        <div className="hidden lg:block absolute inset-0 bg-gradient-to-r from-[#241309]/10 via-transparent to-[#F5EFE2]/65" />
+      </div>
 
-      {/* Top Quick Install Strip */}
-      <div className="relative z-10 w-full max-w-md mx-auto flex items-center justify-between px-4 pt-4">
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FFFDF9]/85 border border-[#D8A33E]/50 px-3 py-1 text-[11px] font-bold text-[#5C141B] shadow-xs">
-          <Utensils className="w-3.5 h-3.5 text-[#C68B20]" />
-          <span>شركة مطاعم المذاق اليمني</span>
-        </span>
+      {/* Subtle Top-Left Install Trigger (No visual noise) */}
+      <div className="relative z-20 flex items-center justify-end px-4 pt-3 min-h-[44px]">
         <PWAInstallButton compact />
       </div>
 
-      {/* Centered Showcase Login Card */}
-      <main className="relative z-10 flex-1 flex items-center justify-center px-4 py-6">
-        <div className="w-full max-w-[430px] rounded-3xl bg-[#FFFDF9]/96 border-2 border-[#E3CFA8] shadow-2xl shadow-[#3A140A]/20 overflow-hidden backdrop-blur-xs">
-          {/* Brand Header */}
-          <div className="px-6 pt-7 pb-4 flex flex-col items-center text-center bg-gradient-to-b from-[#FAF3E3] to-[#FFFDF9]">
-            <BrandLogo size="lg" variant="light" />
-            <div className="mt-3 w-full border-t border-b border-[#E8D7B5] py-2">
-              <p className="text-xs sm:text-sm font-bold text-[#2A140B]">
-                إنتاج المذاق · فريق الإنتاج والرقابة التشغيلية
-              </p>
-            </div>
+      {/* Centered Vertical Stack (or right-balanced on wide desktop so the chef remains clearly framed) */}
+      <main className="relative z-10 flex-1 flex items-center justify-center lg:justify-start px-4 py-4 lg:pr-[10%] xl:pr-[14%]">
+        <div className="w-full max-w-[385px] flex flex-col items-center">
+          {/* Square Rounded Brand Emblem Card */}
+          <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-[22px] bg-[#F4F1E0]/95 border border-[#DFCEAE] shadow-xl shadow-[#3B1E10]/20 p-2 flex items-center justify-center backdrop-blur-xs">
+            {!logoFailed ? (
+              <img
+                src={`${import.meta.env.BASE_URL}logo-mathaq.png`}
+                alt="شعار المذاق اليمني — Al Mathaq AL yemeni"
+                referrerPolicy="no-referrer"
+                onError={() => setLogoFailed(true)}
+                className="w-full h-full object-contain"
+              />
+            ) : (
+              <svg
+                viewBox="0 0 180 130"
+                className="w-full h-full"
+                aria-label="شعار المذاق اليمني"
+                role="img"
+              >
+                <path d="M52 54 C52 24, 128 24, 128 54 Z" fill="#D61C24" />
+                <path d="M84 26 L80 18 L100 18 L96 26 Z" fill="#D61C24" />
+                <path d="M46 58 C68 53, 108 53, 134 57 L134 74 L46 74 Z" fill="#F28C00" />
+                <path
+                  d="M36 74 L144 74 C149 74, 151 79, 145 82 L136 85 L131 104 L49 104 L44 85 L35 82 C29 79, 31 74, 36 74 Z"
+                  fill="#4D4A48"
+                />
+                <text
+                  x="90"
+                  y="117"
+                  textAnchor="middle"
+                  fill="#D61C24"
+                  fontSize="13"
+                  fontWeight="800"
+                >
+                  المذاق اليمني
+                </text>
+              </svg>
+            )}
           </div>
 
-          {/* Auth Form Body */}
-          <div className="px-6 pb-7 pt-2">
+          {/* Subtitle Line Directly Below Emblem */}
+          <p className="mt-3 text-[13px] sm:text-sm font-bold text-[#2B170C] text-center drop-shadow-[0_1px_2px_rgba(255,250,240,0.9)]">
+            إنتاج المذاق · فريق الإنتاج والرقابة التشغيلية
+          </p>
+
+          {/* Frosted Glass Login Card */}
+          <div className="mt-3.5 w-full rounded-[24px] bg-[#F7F2E7]/82 backdrop-blur-md border border-white/75 shadow-2xl shadow-[#241208]/25 px-5 py-6 sm:px-6 sm:py-7">
             {!isStaticBootstrapped ? (
               <form onSubmit={handleBootstrap} className="space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h1 className="text-lg font-extrabold font-display text-[#2A140B]">
+                <div className="text-center space-y-1">
+                  <div className="inline-flex items-center justify-center gap-1.5 text-xs font-bold text-[#761622]">
+                    <ShieldCheck className="w-4 h-4 text-[#C68B20]" />
+                    <span>التشغيل الأول للنظام</span>
+                  </div>
+                  <h1 className="text-lg sm:text-xl font-extrabold font-display text-[#2A140B]">
                     إعداد رموز الدخول الأولية
                   </h1>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#8E1622]/10 px-2.5 py-0.5 text-[11px] font-bold text-[#8E1622]">
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#C68B20]" />
-                    <span>التشغيل الأول</span>
-                  </span>
+                  <p className="text-xs text-[#5E4130] leading-relaxed">
+                    عيّن رمز دخول مدير النظام، ويمكنك ترك رمز المشرفين فارغاً لاعتماد الرمز الخاص
+                    بكل مشرف.
+                  </p>
                 </div>
 
-                <p className="text-xs text-[#6A4A38] leading-relaxed">
-                  يرجى تعيين رمز دخول مدير النظام، ويمكنك ترك رمز المشرفين فارغاً لاستخدام الرمز
-                  الافتراضي الخاص بكل مشرف.
-                </p>
-
                 {error && (
-                  <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">
+                  <div className="rounded-xl border border-red-200 bg-red-50/95 px-3.5 py-2.5 text-xs font-semibold text-red-800 text-center">
                     {error}
                   </div>
                 )}
 
-                <div>
-                  <label className="block text-xs font-bold text-[#4A1C16] mb-1">
-                    رمز دخول مدير النظام *
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      value={adminPassword}
-                      onChange={(e) => setAdminPassword(e.target.value)}
-                      placeholder="6 أحرف أو أرقام على الأقل"
-                      required
-                      minLength={6}
-                      className="w-full rounded-xl border border-[#D9C39A] bg-[#FAF3E3]/50 px-3.5 py-2.5 text-sm text-[#2A140B] focus:border-[#7A111B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D8A33E]/35"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#6A4A38] hover:text-[#2A140B]"
-                      aria-label="إظهار أو إخفاء رمز الدخول"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-[#7C5A46] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={adminPassword}
+                    onChange={(e) => setAdminPassword(e.target.value)}
+                    placeholder="رمز دخول مدير النظام (6 أحرف+)"
+                    required
+                    minLength={6}
+                    className="w-full min-h-[46px] rounded-xl border border-[#DFD2BC] bg-white/80 pr-10 pl-11 py-2.5 text-sm text-[#2A140B] placeholder:text-[#7E6755] focus:border-[#761622] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#C88A1E]/35 transition"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute left-1 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center text-[#6A4A38] hover:text-[#2A140B] rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#761622]"
+                    aria-label="إظهار أو إخفاء رمز الدخول"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-[#4A1C16] mb-1">
-                    رمز موحد للمشرفين (اختياري)
-                  </label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-[#7C5A46] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     value={teamPassword}
                     onChange={(e) => setTeamPassword(e.target.value)}
-                    placeholder="اتركه فارغاً لاعتماد الرمز الخاص بكل مشرف"
-                    className="w-full rounded-xl border border-[#D9C39A] bg-[#FAF3E3]/50 px-3.5 py-2.5 text-sm text-[#2A140B] focus:border-[#7A111B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D8A33E]/35"
+                    placeholder="رمز موحد للمشرفين (اختياري)"
+                    className="w-full min-h-[46px] rounded-xl border border-[#DFD2BC] bg-white/80 pr-10 pl-3.5 py-2.5 text-sm text-[#2A140B] placeholder:text-[#7E6755] focus:border-[#761622] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#C88A1E]/35 transition"
                   />
                 </div>
 
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full rounded-xl bg-gradient-to-l from-[#650E17] to-[#7A111B] py-3 text-sm font-bold text-[#FFF8EA] hover:from-[#520A11] hover:to-[#660E17] border border-[#D8A33E]/45 transition disabled:opacity-60 min-h-[46px] shadow-md shadow-[#650E17]/20"
+                  className="w-full min-h-[46px] rounded-xl bg-[#761622] hover:bg-[#5E1019] active:scale-[0.99] py-3 text-sm font-bold text-[#FFF9EE] shadow-md shadow-[#5E1019]/25 transition disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C88A1E]"
                 >
-                  {loading ? 'جاري التفعيل...' : 'تفعيل إنتاج المذاق والدخول'}
+                  {loading ? 'جاري التفعيل...' : 'تفعيل النظام والدخول'}
                 </button>
               </form>
             ) : (
-              <form onSubmit={handleLogin} className="space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h1 className="text-lg font-extrabold font-display text-[#2A140B]">
-                    تسجيل الدخول
-                  </h1>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#FAF3E3] border border-[#DFC99E] px-2.5 py-0.5 text-[11px] font-bold text-[#6A4A38]">
-                    <Lock className="w-3 h-3 text-[#C68B20]" />
-                    <span>فريق الإنتاج</span>
-                  </span>
-                </div>
+              <form onSubmit={handleLogin} className="space-y-3.5">
+                <h1 className="text-xl font-extrabold font-display text-[#2A140B] text-center mb-4">
+                  تسجيل الدخول
+                </h1>
 
                 {error && (
-                  <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">
+                  <div className="rounded-xl border border-red-200 bg-red-50/95 px-3.5 py-2.5 text-xs font-semibold text-red-800 text-center">
                     {error}
                   </div>
                 )}
 
-                {visibleAccounts.length > 0 && (
-                  <div>
-                    <label className="block text-xs font-bold text-[#4A1C16] mb-1">
-                      اختر اسمك / الحساب الوظيفي
-                    </label>
+                {/* Username Field: Quick Select or Manual Text Input */}
+                {visibleAccounts.length > 0 && !manualMode ? (
+                  <div className="relative">
+                    <User className="w-4 h-4 text-[#7C5A46] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <select
+                      aria-label="اسم المستخدم"
                       value={
                         visibleAccounts.some((acc) => acc.username === username) ? username : ''
                       }
@@ -365,84 +385,82 @@ export const LoginView: React.FC<LoginViewProps> = ({
                         setPassword('');
                         setError(null);
                       }}
-                      className="w-full rounded-xl border border-[#D9C39A] bg-[#FAF3E3]/55 px-3.5 py-2.5 text-sm font-medium text-[#2A140B] focus:border-[#7A111B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D8A33E]/35"
+                      className={`w-full min-h-[46px] appearance-none rounded-xl border border-[#DFD2BC] bg-white/80 pr-10 pl-9 py-2.5 text-sm font-medium focus:border-[#761622] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#C88A1E]/35 transition ${
+                        username ? 'text-[#2A140B]' : 'text-[#7E6755]'
+                      }`}
                     >
-                      <option value="">-- اختر اسمك من القائمة --</option>
+                      <option value="">اسم المستخدم</option>
                       {visibleAccounts.map((acc) => (
-                        <option key={acc.username} value={acc.username}>
-                          {acc.fullName} — ({ROLE_LABELS[acc.role]})
+                        <option key={acc.username} value={acc.username} className="text-[#2A140B]">
+                          {acc.fullName} ({ROLE_LABELS[acc.role]})
                         </option>
                       ))}
                     </select>
+                    <ChevronDown className="w-4 h-4 text-[#7C5A46] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   </div>
-                )}
-
-                {manualMode && (
-                  <div>
-                    <label className="block text-xs font-bold text-[#4A1C16] mb-1">
-                      اسم المستخدم
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="text"
-                        value={username}
-                        onChange={(e) => setUsername(e.target.value)}
-                        required
-                        dir="ltr"
-                        placeholder="أدخل اسم المستخدم"
-                        className="w-full rounded-xl border border-[#D9C39A] bg-[#FAF3E3]/45 pl-3.5 pr-10 py-2.5 text-sm text-left font-mono-num text-[#2A140B] focus:border-[#7A111B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D8A33E]/35"
-                      />
-                      <User className="w-4 h-4 text-[#7A111B]/75 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    </div>
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-xs font-bold text-[#4A1C16] mb-1">
-                    رمز الدخول الشخصي (PIN)
-                  </label>
+                ) : (
                   <div className="relative">
+                    <User className="w-4 h-4 text-[#7C5A46] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
-                      type={showPassword ? 'text' : 'password'}
-                      inputMode="numeric"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
+                      type="text"
+                      aria-label="اسم المستخدم"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
                       required
-                      placeholder="أدخل رمز الدخول الخاص بك"
-                      className="w-full rounded-xl border border-[#D9C39A] bg-[#FAF3E3]/45 pl-10 pr-10 py-2.5 text-sm font-mono-num tracking-wider text-[#2A140B] focus:border-[#7A111B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D8A33E]/35"
+                      dir="rtl"
+                      placeholder="اسم المستخدم"
+                      className="w-full min-h-[46px] rounded-xl border border-[#DFD2BC] bg-white/80 pr-10 pl-3.5 py-2.5 text-sm text-[#2A140B] placeholder:text-[#7E6755] focus:border-[#761622] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#C88A1E]/35 transition"
                     />
-                    <KeyRound className="w-4 h-4 text-[#7A111B]/75 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#6A4A38] hover:text-[#2A140B]"
-                      aria-label="إظهار أو إخفاء رمز الدخول"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
                   </div>
+                )}
+
+                {/* Password / PIN Field */}
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-[#7C5A46] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    aria-label="رمز الدخول"
+                    inputMode="numeric"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    placeholder="رمز الدخول"
+                    className="w-full min-h-[46px] rounded-xl border border-[#DFD2BC] bg-white/80 pr-10 pl-11 py-2.5 text-sm text-[#2A140B] placeholder:text-[#7E6755] focus:border-[#761622] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#C88A1E]/35 transition"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute left-1 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center text-[#6A4A38] hover:text-[#2A140B] rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#761622]"
+                    aria-label="إظهار أو إخفاء رمز الدخول"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
 
+                {/* Primary Submit Button */}
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full rounded-xl bg-gradient-to-l from-[#650E17] to-[#7A111B] py-3 text-sm font-bold text-[#FFF8EA] hover:from-[#520A11] hover:to-[#660E17] border border-[#D8A33E]/45 transition disabled:opacity-60 min-h-[46px] shadow-md shadow-[#650E17]/20"
+                  className="w-full min-h-[46px] rounded-xl bg-[#761622] hover:bg-[#5E1019] active:scale-[0.99] py-3 text-sm font-bold text-[#FFF9EE] shadow-md shadow-[#5E1019]/25 transition disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C88A1E]"
                 >
                   {loading ? 'جاري التحقق...' : 'الدخول'}
                 </button>
 
-                <div className="pt-1 text-center">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setManualMode((prev) => !prev);
-                      setError(null);
-                    }}
-                    className="text-[11px] font-semibold text-[#6A4A38] hover:text-[#7A111B] underline"
-                  >
-                    {manualMode ? 'العودة للاختيار السريع من القائمة' : 'دخول باسم مستخدم مخصص'}
-                  </button>
-                </div>
+                {/* Switch between dropdown & manual username */}
+                {visibleAccounts.length > 0 && (
+                  <div className="pt-0.5 text-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setManualMode((prev) => !prev);
+                        setError(null);
+                      }}
+                      className="text-[11px] font-semibold text-[#5E4130] hover:text-[#761622] transition py-1 px-2 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#761622]"
+                    >
+                      {manualMode ? 'العودة للاختيار من القائمة' : 'دخول باسم مستخدم مخصص'}
+                    </button>
+                  </div>
+                )}
               </form>
             )}
           </div>
@@ -451,8 +469,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
       {/* Bottom Copyright & Identity Footer */}
       <footer className="relative z-10 w-full px-4 pb-5 pt-2 text-center">
-        <p className="text-xs font-semibold text-[#3B190C]">
-          بواسطة /هيثم جياش
+        <p className="text-[11px] sm:text-xs font-semibold text-[#FAF3E6] drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
+          إنتاج المذاق · شركة مطاعم المذاق اليمني
+        </p>
+        <p className="text-[11px] font-medium text-[#EFE1C6] drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)] mt-0.5">
+          الجودة والالتزام التشغيلي
         </p>
       </footer>
     </div>
