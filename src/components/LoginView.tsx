@@ -473,7 +473,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           إنتاج المذاق · شركة مطاعم المذاق اليمني
         </p>
         <p className="text-[11px] font-medium text-[#EFE1C6] drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)] mt-0.5">
-          الجودة والالتزام التشغيلي
+          بواسطة م/هيثم جياش
         </p>
       </footer>
     </div>
