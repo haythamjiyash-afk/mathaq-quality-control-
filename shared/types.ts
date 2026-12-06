@@ -1,6 +1,6 @@
 export type UserRole = 'admin' | 'production_manager' | 'supervisor';
 
-export type ShiftType = 'morning' | 'evening';
+export type ShiftType = 'single' | 'morning' | 'evening';
 
 export type ReportStatus =
   | 'draft'

@@ -115,10 +115,8 @@ function parseScoreFromText(scoreText?: string): {
   };
 }
 
-function inferShiftFromText(text?: string): 'morning' | 'evening' {
-  const t = String(text || '');
-  if (t.includes('مسائية') || t.toLowerCase().includes('evening')) return 'evening';
-  return 'morning';
+function normalizeSingleShift(): 'single' {
+  return 'single';
 }
 
 function inferDateFromText(text?: string, fallback?: string): string {
@@ -177,10 +175,7 @@ function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
       ? String(item.createdAt).split('T')[1].slice(0, 5)
       : '00:00');
 
-  const shiftValue =
-    item.shift === 'morning' || item.shift === 'evening'
-      ? item.shift
-      : inferShiftFromText(`${notesText} ${item.shift || ''}`);
+  const shiftValue = normalizeSingleShift();
 
   const deptNameRaw = String(item.departmentName || item.department || '').trim();
   const supNameRaw = String(item.supervisorName || item.supervisor || '').trim();
@@ -364,6 +359,7 @@ function buildDashboardFromReports(
       departmentName: string;
       supervisorName: string;
       evaluationsCount: number;
+      approvedCount: number;
       scores: number[];
       percentages: number[];
       lastEvaluationDate: string;
@@ -382,6 +378,7 @@ function buildDashboardFromReports(
         departmentName: dept.name,
         supervisorName: '—',
         evaluationsCount: 0,
+        approvedCount: 0,
         scores: [],
         percentages: [],
         lastEvaluationDate: '',
@@ -409,6 +406,7 @@ function buildDashboardFromReports(
         departmentName: baseRow.departmentName,
         supervisorName: baseRow.supervisorName || '—',
         evaluationsCount: 0,
+        approvedCount: 0,
         scores: [],
         percentages: [],
         lastEvaluationDate: baseRow.lastEvaluationDate || '',
@@ -427,6 +425,7 @@ function buildDashboardFromReports(
         departmentName: r.departmentName || 'قسم غير محدد',
         supervisorName: r.supervisorName || '—',
         evaluationsCount: 0,
+        approvedCount: 0,
         scores: [],
         percentages: [],
         lastEvaluationDate: '',
@@ -437,6 +436,7 @@ function buildDashboardFromReports(
     }
     const entry = deptMap.get(key)!;
     entry.evaluationsCount += 1;
+    if (r.status === 'approved') entry.approvedCount += 1;
     if (r.supervisorName) entry.supervisorName = r.supervisorName;
     if (typeof r.overallScore === 'number' && Number.isFinite(r.overallScore)) {
       entry.scores.push(r.overallScore);
@@ -475,6 +475,7 @@ function buildDashboardFromReports(
       departmentName: d.departmentName,
       supervisorName: d.supervisorName,
       evaluationsCount: d.evaluationsCount,
+      approvedCount: d.approvedCount,
       averageScore,
       averagePercentage,
       ratingLabel: rating.label,
@@ -501,6 +502,7 @@ function buildDashboardFromReports(
       departmentName: d.departmentName,
       averageScore: d.averageScore,
       averagePercentage: d.averagePercentage,
+      evaluationsCount: d.evaluationsCount,
     }));
 
   const needsImprovementDepartments = [...scoredDepts]
@@ -511,6 +513,7 @@ function buildDashboardFromReports(
       departmentName: d.departmentName,
       averageScore: d.averageScore,
       averagePercentage: d.averagePercentage,
+      evaluationsCount: d.evaluationsCount,
     }));
 
   const facilityAverageScore =
@@ -546,8 +549,7 @@ function buildDashboardFromReports(
       return {
         date,
         averageScore: Number(avg.toFixed(2)),
-        averagePercentage: Number((avg * 10).toFixed(1)),
-        evaluationsCount: vals.length,
+        reportsCount: vals.length,
       };
     });
 
@@ -561,6 +563,8 @@ function buildDashboardFromReports(
       dailyReportsCount: dailyCount,
       weeklyReportsCount: weeklyCount,
       monthlyReportsCount: monthlyCount,
+      overdueActionsCount: baseDashboard?.kpis?.overdueActionsCount ?? 0,
+      openActionsCount: baseDashboard?.kpis?.openActionsCount ?? 0,
     },
     topDepartments,
     needsImprovementDepartments,

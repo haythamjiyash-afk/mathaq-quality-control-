@@ -23,6 +23,27 @@ const STORAGE_KEYS = {
   credentials: 'mathaq_static_credentials_v1',
 };
 
+function resolveNumericUserId(username: string): number {
+  const key = username.trim().toLowerCase();
+  const knownIds: Record<string, number> = {
+    admin: 1,
+    'haytham.jayash': 2,
+    haytham_jayash: 2,
+    'akram.aljaradi': 3,
+    akram_aljaradi: 3,
+    'haytham.essa': 4,
+    haytham_essa: 4,
+    'hussam.almahya': 5,
+    hussam_almahya: 5,
+  };
+  if (knownIds[key]) return knownIds[key];
+  let hash = 100;
+  for (let i = 0; i < key.length; i += 1) {
+    hash = (hash * 31 + key.charCodeAt(i)) % 100000;
+  }
+  return Math.max(10, hash);
+}
+
 // قائمة الحسابات التشغيلية الافتراضية برموز PIN مخصصة لكل مشرف
 const BUILTIN_ACCOUNTS: AccountOption[] = [
   { username: 'admin', fullName: 'مدير النظام', role: 'admin', defaultPin: '202600' },
@@ -120,11 +141,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
       localStorage.setItem(STORAGE_KEYS.bootstrapped, 'true');
 
       const adminAccount = mergedAccounts.find((a) => a.role === 'admin') || mergedAccounts[0];
+      const adminNumericId = resolveNumericUserId(adminAccount.username);
       const user: AuthUser = {
-        id: adminAccount.username,
+        id: adminNumericId,
         username: adminAccount.username,
         fullName: adminAccount.fullName,
         role: adminAccount.role,
+        supervisorId: adminAccount.role === 'supervisor' ? adminNumericId : null,
+        isActive: true,
       };
 
       setAuthToken(`static-session-${user.username}`);
@@ -181,11 +205,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
         matchedAccount?.role || (accountKey.toLowerCase() === 'admin' ? 'admin' : 'supervisor');
       const fullName = matchedAccount?.fullName || cleanUser;
 
+      const numericId = resolveNumericUserId(accountKey);
       const user: AuthUser = {
-        id: accountKey,
+        id: numericId,
         username: accountKey,
         fullName,
         role,
+        supervisorId: role === 'supervisor' ? numericId : null,
+        isActive: true,
       };
 
       setAuthToken(`static-session-${user.username}`);

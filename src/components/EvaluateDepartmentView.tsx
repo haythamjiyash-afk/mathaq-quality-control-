@@ -12,6 +12,7 @@ import type {
   Department,
   EvaluationReport,
   ReportStatus,
+  ShiftType,
 } from '../../shared/types';
 import { apiRequest } from '../lib/api';
 import { publishEvaluationToCloud } from '../services/evaluationSync';
@@ -23,8 +24,11 @@ interface ScopedEvalUser extends AuthUser {
 interface EvaluateDepartmentViewProps {
   user: ScopedEvalUser;
   initialDepartmentId?: number;
+  editingReportId?: number | null;
   departments?: Department[];
   onSaved?: (report?: EvaluationReport) => void;
+  onReportSubmitted?: () => void;
+  onDoneEditing?: () => void;
   onCancel?: () => void;
 }
 
@@ -46,17 +50,17 @@ const DEFAULT_CRITERIA: CriterionItem[] = [
 ];
 
 const FALLBACK_DEPARTMENTS: Department[] = [
-  { id: 1, name: 'قسم المضغوط' },
-  { id: 2, name: 'قسم الشواية' },
-  { id: 3, name: 'قسم تجميع الأرز (خط المحلي)' },
-  { id: 4, name: 'قسم تجميع الأرز (خط السفري)' },
-  { id: 5, name: 'قسم السفري' },
-  { id: 6, name: 'المطبخ المركزي' },
-  { id: 7, name: 'قسم الفحم والمضبي' },
-  { id: 8, name: 'البروست والبيتزا' },
-  { id: 9, name: 'تجميع العوائل' },
-  { id: 10, name: 'التجميع البارد المحلي' },
-  { id: 11, name: 'الحلويات' },
+  { id: 1, name: 'قسم المضغوط', code: 'D01', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
+  { id: 2, name: 'قسم الشواية', code: 'D02', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
+  { id: 3, name: 'قسم تجميع الأرز (خط المحلي)', code: 'D03', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
+  { id: 4, name: 'قسم تجميع الأرز (خط السفري)', code: 'D04', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
+  { id: 5, name: 'قسم السفري', code: 'D05', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
+  { id: 6, name: 'المطبخ المركزي', code: 'D06', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
+  { id: 7, name: 'قسم الفحم والمضبي', code: 'D07', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
+  { id: 8, name: 'البروست والبيتزا', code: 'D08', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
+  { id: 9, name: 'تجميع العوائل', code: 'D09', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
+  { id: 10, name: 'التجميع البارد المحلي', code: 'D10', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
+  { id: 11, name: 'الحلويات', code: 'D11', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
 ];
 
 function toLocalDateStr(date: Date): string {
@@ -71,14 +75,8 @@ function getCurrentTimeStr(): string {
   return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 }
 
-function getDefaultShiftByTime(timeStr?: string): 'morning' | 'evening' {
-  if (timeStr && timeStr.includes(':')) {
-    const hour = Number(timeStr.split(':')[0]);
-    if (Number.isFinite(hour)) {
-      return hour >= 14 ? 'evening' : 'morning';
-    }
-  }
-  return new Date().getHours() >= 14 ? 'evening' : 'morning';
+function getDefaultShift(): ShiftType {
+  return 'single';
 }
 
 function normalizeArabicToken(value: string): string {
@@ -144,6 +142,8 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   initialDepartmentId,
   departments: propDepartments,
   onSaved,
+  onReportSubmitted,
+  onDoneEditing,
   onCancel,
 }) => {
   const [catalogDepartments, setCatalogDepartments] = useState<Department[]>(
@@ -206,9 +206,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   const initialTime = useMemo(() => getCurrentTimeStr(), []);
   const [evaluationDate, setEvaluationDate] = useState<string>(() => toLocalDateStr(new Date()));
   const [evaluationTime, setEvaluationTime] = useState<string>(initialTime);
-  const [shift, setShift] = useState<'morning' | 'evening'>(() =>
-    getDefaultShiftByTime(initialTime)
-  );
+  const shift: ShiftType = useMemo(() => getDefaultShift(), []);
   const [supervisorName, setSupervisorName] = useState<string>(
     user?.fullName || user?.username || 'مشرف الإنتاج'
   );
@@ -272,14 +270,21 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       const reportNumber = `CLD-${dateCompact}-${String(nowMs).slice(-4)}`;
       const numericId = Number(String(nowMs).slice(-7));
 
+      const actorId = typeof user?.id === 'number' ? user.id : 0;
+      const actorName = user?.fullName || user?.username || supervisorName.trim();
+      const nowIso = new Date(nowMs).toISOString();
+
       const builtReport: EvaluationReport = {
         id: numericId,
         reportNumber,
         departmentId: selectedDepartment.id,
         departmentName: selectedDepartment.name,
-        supervisorId: typeof (user as any)?.id === 'number' ? (user as any).id : 0,
+        supervisorId: actorId,
         supervisorName: supervisorName.trim(),
-        createdByUserId: typeof (user as any)?.id === 'number' ? (user as any).id : 0,
+        createdByUserId: actorId,
+        createdByName: actorName,
+        updatedByUserId: actorId,
+        updatedByName: actorName,
         evaluationDate: evaluationDate || toLocalDateStr(new Date()),
         evaluationTime: evaluationTime || getCurrentTimeStr(),
         shift,
@@ -293,14 +298,19 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         ratingColor: ratingMeta.color,
         notes: notes.trim(),
         improvementSuggestions: improvementSuggestions.trim(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
         attachments: [],
-        scores: criteria.map((c) => ({
-          criterionId: c.id,
-          criterionName: c.label,
-          weight: c.weight,
+        scores: criteria.map((c, idx) => ({
+          snapshotCriterionId: idx + 1,
+          originalCriterionId: idx + 1,
+          title: c.label,
+          description: '',
+          sortOrder: idx + 1,
+          isRequired: true,
           score: c.score,
         })),
-      } as EvaluationReport;
+      };
 
       try {
         await apiRequest('/api/reports', {
@@ -339,6 +349,9 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       if (onSaved) {
         onSaved(builtReport);
       }
+      if (onReportSubmitted) {
+        onReportSubmitted();
+      }
     } catch (err: any) {
       setErrorMsg(err?.message || 'حدث خطأ أثناء حفظ التقييم، يرجى المحاولة مرة أخرى.');
     } finally {
@@ -374,10 +387,13 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
               {overallScore.toFixed(2)} / 10 ({overallPercentage.toFixed(0)}%)
             </div>
           </div>
-          {onCancel && (
+          {(onCancel || onDoneEditing) && (
             <button
               type="button"
-              onClick={onCancel}
+              onClick={() => {
+                onCancel?.();
+                onDoneEditing?.();
+              }}
               className="inline-flex items-center gap-1 rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0]"
             >
               <X className="w-4 h-4" />
@@ -450,14 +466,9 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
           <div>
             <label className="block font-semibold text-[#4A200D] mb-1.5">الوردية والوقت</label>
             <div className="flex items-center gap-2">
-              <select
-                value={shift}
-                onChange={(e) => setShift(e.target.value as 'morning' | 'evening')}
-                className="flex-1 rounded-lg border border-[#D8CBB3] bg-[#FAF7F0] px-2.5 py-2 text-xs font-semibold text-[#2A150B] focus:border-[#9E1B2B] focus:outline-none"
-              >
-                <option value="morning">صباحية</option>
-                <option value="evening">مسائية</option>
-              </select>
+              <div className="flex-1 rounded-lg border border-[#D8CBB3] bg-[#FAF7F0] px-2.5 py-2 text-xs font-semibold text-[#4A200D] whitespace-nowrap">
+                وردية واحدة
+              </div>
               <input
                 type="time"
                 value={evaluationTime}

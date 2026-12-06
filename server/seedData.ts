@@ -758,7 +758,7 @@ export const INITIAL_SUPERVISORS_AND_DEPARTMENTS: SeedSupervisorDef[] = [
             description: 'تطبيق نفس معايير الطبخ الآمن (≥ 75°م) والحفظ (≥ 65°م) كما لوجبات الضيوف.',
           },
           {
-            title: 'الالتزام بمواعيد تقديم الوجبات للورديتين الصباحية والمسائية',
+            title: 'الالتزام بمواعيد تقديم الوجبات خلال الوردية',
             description: 'جاهزية الطعام في الوقت المحدد دون تعطيل العمل في الصالة.',
           },
           {
@@ -783,7 +783,7 @@ export const INITIAL_SUPERVISORS_AND_DEPARTMENTS: SeedSupervisorDef[] = [
           },
           {
             title: 'إزالة المخلفات وترتيب القاعة فور انتهاء وقت الوجبة',
-            description: 'ترك المكان نظيفاً ومعقماً للوردية التالية.',
+            description: 'ترك المكان نظيفاً ومعقماً بعد انتهاء العمل.',
           },
         ],
       },

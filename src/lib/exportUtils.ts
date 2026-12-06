@@ -10,8 +10,9 @@ export const STATUS_AR: Record<string, string> = {
 };
 
 export const SHIFT_AR: Record<string, string> = {
-  morning: 'صباحية',
-  evening: 'مسائية',
+  single: 'وردية واحدة',
+  morning: 'وردية واحدة',
+  evening: 'وردية واحدة',
 };
 
 export const ACTION_STATUS_AR: Record<string, string> = {

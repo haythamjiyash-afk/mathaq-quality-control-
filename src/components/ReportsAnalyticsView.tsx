@@ -110,10 +110,8 @@ function parseScoreFromText(scoreText?: string): {
   };
 }
 
-function inferShiftFromText(text?: string): 'morning' | 'evening' {
-  const t = String(text || '');
-  if (t.includes('مسائية') || t.toLowerCase().includes('evening')) return 'evening';
-  return 'morning';
+function normalizeSingleShift(): 'single' {
+  return 'single';
 }
 
 function inferDateFromText(text?: string, fallback?: string): string {
@@ -172,10 +170,7 @@ function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
       ? String(item.createdAt).split('T')[1].slice(0, 5)
       : '00:00');
 
-  const shiftValue =
-    item.shift === 'morning' || item.shift === 'evening'
-      ? item.shift
-      : inferShiftFromText(`${notesText} ${item.shift || ''}`);
+  const shiftValue = normalizeSingleShift();
 
   const deptNameRaw = String(item.departmentName || item.department || '').trim();
   const supNameRaw = String(item.supervisorName || item.supervisor || '').trim();
@@ -731,7 +726,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const [search, setSearch] = useState('');
   const [departmentId, setDepartmentId] = useState('');
   const [supervisorId, setSupervisorId] = useState('');
-  const [shift, setShift] = useState('');
   const [status, setStatus] = useState('');
   const [ratingLabel, setRatingLabel] = useState('');
   const [fromDate, setFromDate] = useState('');
@@ -831,14 +825,13 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
           normalizeArabicToken(r.departmentName) === normalizeArabicToken(targetDept.name);
         if (!matchesId && !matchesName) return false;
       }
-      if (shift && r.shift !== shift) return false;
       if (status && r.status !== status) return false;
       if (ratingLabel && r.ratingLabel !== ratingLabel) return false;
       if (fromDate && r.evaluationDate < fromDate) return false;
       if (toDate && r.evaluationDate > toDate) return false;
       return true;
     });
-  }, [apiReports, cloudReports, departmentId, shift, status, ratingLabel, fromDate, toDate, departments]);
+  }, [apiReports, cloudReports, departmentId, status, ratingLabel, fromDate, toDate, departments]);
 
   const allowedDepartments = useMemo(() => {
     if (isAdmin) return departments;
@@ -895,7 +888,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       const qs = new URLSearchParams();
       if (departmentId) qs.set('departmentId', departmentId);
       if (isAdmin && supervisorId) qs.set('supervisorId', supervisorId);
-      if (shift) qs.set('shift', shift);
       if (status) qs.set('status', status);
       if (ratingLabel) qs.set('ratingLabel', ratingLabel);
       if (fromDate) qs.set('from', fromDate);
@@ -934,7 +926,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
 
   useEffect(() => {
     loadReports();
-  }, [departmentId, supervisorId, shift, status, ratingLabel, fromDate, toDate, isAdmin]);
+  }, [departmentId, supervisorId, status, ratingLabel, fromDate, toDate, isAdmin]);
 
   useEffect(() => {
     loadAnalytics();
@@ -1247,15 +1239,9 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 </select>
               )}
 
-              <select
-                value={shift}
-                onChange={(e) => setShift(e.target.value)}
-                className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
-              >
-                <option value="">جميع الورديات</option>
-                <option value="morning">صباحية</option>
-                <option value="evening">مسائية</option>
-              </select>
+              <div className="rounded-lg border border-[#E6DCC8] bg-[#FAF7F0] px-3 py-2 text-xs font-semibold text-[#4A200D] flex items-center">
+                الوردية: وردية واحدة
+              </div>
 
               <select
                 value={status}
@@ -1313,7 +1299,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                   setSearch('');
                   setDepartmentId('');
                   setSupervisorId('');
-                  setShift('');
                   setStatus('');
                   setRatingLabel('');
                   setFromDate('');

@@ -43,7 +43,7 @@ function getAssignedDepartmentIdsForSupervisor(supervisorId: number | null): num
 function findDuplicateSubmittedEvaluation(params: {
   departmentId: number;
   evaluationDate: string;
-  shift: ShiftType;
+  shift?: ShiftType;
   excludeReportId?: number;
 }): {
   id: number;
@@ -58,7 +58,6 @@ function findDuplicateSubmittedEvaluation(params: {
        FROM reports
        WHERE department_id = ?
          AND evaluation_date = ?
-         AND shift = ?
          AND status != 'draft'
          AND id != ?
        ORDER BY id DESC
@@ -67,7 +66,6 @@ function findDuplicateSubmittedEvaluation(params: {
        FROM reports
        WHERE department_id = ?
          AND evaluation_date = ?
-         AND shift = ?
          AND status != 'draft'
        ORDER BY id DESC
        LIMIT 1`;
@@ -76,8 +74,8 @@ function findDuplicateSubmittedEvaluation(params: {
     params.excludeReportId
       ? db
           .prepare(sql)
-          .get(params.departmentId, params.evaluationDate, params.shift, params.excludeReportId)
-      : db.prepare(sql).get(params.departmentId, params.evaluationDate, params.shift)
+          .get(params.departmentId, params.evaluationDate, params.excludeReportId)
+      : db.prepare(sql).get(params.departmentId, params.evaluationDate)
   ) as
     | {
         id: number;
@@ -95,7 +93,7 @@ function findDuplicateSubmittedEvaluation(params: {
     id: row.id,
     reportNumber: row.report_number,
     evaluationDate: row.evaluation_date,
-    shift: row.shift,
+    shift: 'single',
     supervisorName: row.supervisor_name_snapshot || '',
     evaluationTime: row.evaluation_time || '',
   };
@@ -917,7 +915,7 @@ function mapReportRow(r: any) {
     reportNumber: r.report_number,
     evaluationDate: r.evaluation_date,
     evaluationTime: r.evaluation_time,
-    shift: r.shift as ShiftType,
+    shift: 'single' as ShiftType,
     departmentId: r.department_id,
     departmentName: r.department_name_snapshot,
     supervisorId: r.supervisor_id,
@@ -945,7 +943,7 @@ function mapReportRow(r: any) {
 apiRouter.get('/reports/check-duplicate', requireAuth, (req: AuthenticatedRequest, res) => {
   const departmentId = Number(req.query.departmentId);
   const evaluationDate = String(req.query.evaluationDate || todayDateStr()).slice(0, 10);
-  const shift: ShiftType = req.query.shift === 'evening' ? 'evening' : 'morning';
+  const shift: ShiftType = 'single';
   const excludeReportId = req.query.excludeReportId ? Number(req.query.excludeReportId) : undefined;
 
   if (!departmentId || !Number.isFinite(departmentId)) {
@@ -1004,9 +1002,8 @@ apiRouter.get('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
     sql += ` AND supervisor_id = ?`;
     params.push(Number(supervisorId));
   }
-  if (shift === 'morning' || shift === 'evening') {
-    sql += ` AND shift = ?`;
-    params.push(shift);
+  if (shift === 'morning' || shift === 'evening' || shift === 'single') {
+    // Single-shift system: all reports belong to the single shift
   }
   if (status) {
     sql += ` AND status = ?`;
@@ -1164,7 +1161,7 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
 
   const evalDate = evaluationDate || todayDateStr();
   const evalTime = evaluationTime || new Date().toTimeString().slice(0, 5);
-  const evalShift: ShiftType = shift === 'evening' ? 'evening' : 'morning';
+  const evalShift = 'morning'; // Stored as 'morning' for SQLite CHECK compatibility; exposed as 'single'
   const isSubmitting = action !== 'draft';
 
   if (isSubmitting) {
@@ -1420,7 +1417,7 @@ apiRouter.put('/reports/:id', requireAuth, (req: AuthenticatedRequest, res) => {
   };
 
   const nextEvalDate = evaluationDate || existing.evaluation_date;
-  const nextShift: ShiftType = shift || existing.shift;
+  const nextShift = 'morning'; // Stored as 'morning' for SQLite CHECK compatibility; exposed as 'single'
   const isSubmitting = action !== 'draft';
 
   if (isSubmitting) {

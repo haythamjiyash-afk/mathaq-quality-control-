@@ -96,7 +96,7 @@ export const DuplicateEvaluationGuardBanner: React.FC<DuplicateEvaluationGuardBa
     return null;
   }
 
-  const shiftLabel = shift === 'morning' ? 'صباحية' : 'مسائية';
+  const shiftLabel = 'وردية واحدة';
 
   return (
     <div
@@ -116,8 +116,7 @@ export const DuplicateEvaluationGuardBanner: React.FC<DuplicateEvaluationGuardBa
           <p className="text-[#7F1422] leading-relaxed">
             تم تسجيل تقييم مرسل مسبقاً لهذا القسم في تاريخ{' '}
             <span className="font-mono-num font-bold">{activeDuplicate?.evaluationDate || evaluationDate}</span>{' '}
-            للفترة <span className="font-bold">{shiftLabel}</span>. لا يمكن إرسال تقييم مكرر لنفس
-            الوردية والتاريخ.
+            (<span className="font-bold">{shiftLabel}</span>). لا يمكن إرسال أكثر من تقييم واحد لنفس القسم في نفس اليوم.
           </p>
 
           {activeDuplicate && (
