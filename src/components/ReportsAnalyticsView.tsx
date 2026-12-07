@@ -114,10 +114,25 @@ function normalizeSingleShift(): 'single' {
   return 'single';
 }
 
-function inferDateFromText(text?: string, fallback?: string): string {
+function toLocalDateStr(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function normalizeDeptDedupeKey(deptName?: string, deptId?: number): string {
+  let clean = normalizeArabicToken(deptName || '');
+  if (clean.startsWith('قسم ') && clean !== 'قسم غير محدد') {
+    clean = clean.slice(4).trim();
+  }
+  return clean || String(deptId || 'unknown');
+}
+
+function inferDateFromText(text?: string, fallback = ''): string {
   const t = String(text || '');
   const match = t.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-  return match ? match[1] : fallback || new Date().toISOString().slice(0, 10);
+  return match ? match[1] : fallback;
 }
 
 function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
@@ -155,17 +170,34 @@ function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
           : parsedFromScore.overallPercentage;
 
   const notesText = typeof item.notes === 'string' ? item.notes.trim() : '';
+  const createdMs =
+    typeof item.createdAtMs === 'number' && Number.isFinite(item.createdAtMs) && item.createdAtMs > 0
+      ? item.createdAtMs
+      : 0;
+  const createdMsDate = createdMs > 0 ? toLocalDateStr(new Date(createdMs)) : '';
+  const createdAtStrDate =
+    item.createdAt && typeof item.createdAt === 'string' ? String(item.createdAt).slice(0, 10) : '';
   const evalDate =
     item.evaluationDate ||
     item.date ||
-    inferDateFromText(
-      notesText,
-      item.createdAt ? String(item.createdAt).slice(0, 10) : new Date().toISOString().slice(0, 10)
-    );
+    createdMsDate ||
+    createdAtStrDate ||
+    inferDateFromText(notesText, '');
 
+  if (!evalDate) {
+    return null;
+  }
+
+  const createdMsTime =
+    createdMs > 0
+      ? `${String(new Date(createdMs).getHours()).padStart(2, '0')}:${String(
+          new Date(createdMs).getMinutes()
+        ).padStart(2, '0')}`
+      : '';
   const evalTime =
     item.evaluationTime ||
     item.time ||
+    createdMsTime ||
     (item.createdAt && String(item.createdAt).includes('T')
       ? String(item.createdAt).split('T')[1].slice(0, 5)
       : '00:00');
@@ -240,6 +272,7 @@ function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
     improvementSuggestions: item.improvementSuggestions || '',
     attachments: Array.isArray(item.attachments) ? item.attachments : [],
     scores: Array.isArray(item.scores) ? item.scores : [],
+    ...(createdMs > 0 ? { createdAtMs: createdMs } : {}),
   } as EvaluationReport;
 }
 
@@ -249,7 +282,36 @@ function readLocalStoredReports(): EvaluationReport[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed
+    let changed = false;
+    const cleanedRaw = parsed.filter((item: any) => {
+      if (!item || typeof item !== 'object') {
+        changed = true;
+        return false;
+      }
+      const num = String(item.reportNumber || '');
+      if (/^CLD-\d{8}-\d{3}$/.test(num)) {
+        changed = true;
+        return false;
+      }
+      const ms =
+        typeof item.createdAtMs === 'number' && item.createdAtMs > 0
+          ? item.createdAtMs
+          : typeof item.createdAt === 'string' && !Number.isNaN(Date.parse(item.createdAt))
+            ? Date.parse(item.createdAt)
+            : 0;
+      if (ms > 0) {
+        const realDate = toLocalDateStr(new Date(ms));
+        if (item.evaluationDate && item.evaluationDate !== realDate) {
+          item.evaluationDate = realDate;
+          changed = true;
+        }
+      }
+      return true;
+    });
+    if (changed || cleanedRaw.length !== parsed.length) {
+      localStorage.setItem(LOCAL_CLOUD_REPORTS_KEY, JSON.stringify(cleanedRaw));
+    }
+    return cleanedRaw
       .map((item, idx) => mapRawItemToReport(item, idx))
       .filter((r): r is EvaluationReport => Boolean(r));
   } catch {
@@ -257,28 +319,66 @@ function readLocalStoredReports(): EvaluationReport[] {
   }
 }
 
+function scoreReportQuality(r: EvaluationReport): number {
+  let rank = 0;
+  const st = normalizeReportStatus(r.status);
+  if (st !== 'draft') rank += 1000;
+  if (st === 'approved') rank += 500;
+  if (!String(r.reportNumber || '').startsWith('CLD-')) rank += 200;
+  if (Array.isArray(r.scores) && r.scores.length > 0) rank += 100;
+  if (r.departmentId && r.departmentId > 0) rank += 50;
+  if (r.notes && r.notes.trim()) rank += 10;
+  return rank;
+}
+
+function pickPreferredReport(a: EvaluationReport, b: EvaluationReport): EvaluationReport {
+  const rankA = scoreReportQuality(a);
+  const rankB = scoreReportQuality(b);
+  const timeCompare = String(b.evaluationTime || '').localeCompare(String(a.evaluationTime || ''));
+  const aWins = rankA !== rankB ? rankA > rankB : timeCompare <= 0;
+  const primary = aWins ? a : b;
+  const secondary = aWins ? b : a;
+
+  return {
+    ...secondary,
+    ...primary,
+    status:
+      normalizeReportStatus(primary.status) === 'approved' ||
+      normalizeReportStatus(secondary.status) === 'approved'
+        ? 'approved'
+        : normalizeReportStatus(primary.status ?? secondary.status),
+    departmentId: primary.departmentId > 0 ? primary.departmentId : secondary.departmentId,
+    overallScore: primary.overallScore ?? secondary.overallScore,
+    overallPercentage: primary.overallPercentage ?? secondary.overallPercentage,
+    ratingLabel: primary.ratingLabel || secondary.ratingLabel,
+    ratingColor: primary.ratingColor || secondary.ratingColor,
+    notes: primary.notes || secondary.notes,
+    improvementSuggestions: primary.improvementSuggestions || secondary.improvementSuggestions,
+    scores:
+      Array.isArray(primary.scores) && primary.scores.length > 0
+        ? primary.scores
+        : secondary.scores,
+  };
+}
+
 function mergeUniqueReports(...lists: EvaluationReport[][]): EvaluationReport[] {
   const map = new Map<string, EvaluationReport>();
   for (const list of lists) {
     if (!Array.isArray(list)) continue;
-    for (const r of list) {
-      if (!r) continue;
-      const key = r.reportNumber
-        ? `num:${r.reportNumber}`
-        : `id:${r.id}:${r.evaluationDate}:${r.departmentName}`;
+    for (const raw of list) {
+      if (!raw) continue;
+      const r: EvaluationReport = { ...raw, status: normalizeReportStatus(raw.status) };
+      const key =
+        r.status !== 'draft'
+          ? `dayDept:${r.evaluationDate}|${normalizeDeptDedupeKey(r.departmentName, r.departmentId)}`
+          : r.reportNumber
+            ? `draftNum:${r.reportNumber}`
+            : `draftId:${r.id}:${r.evaluationDate}:${normalizeDeptDedupeKey(r.departmentName, r.departmentId)}`;
+
       if (!map.has(key)) {
-        map.set(key, { ...r, status: normalizeReportStatus(r.status) });
+        map.set(key, r);
       } else {
-        const existing = map.get(key)!;
-        map.set(key, {
-          ...r,
-          ...existing,
-          status: normalizeReportStatus(existing.status ?? r.status),
-          overallScore: existing.overallScore ?? r.overallScore,
-          overallPercentage: existing.overallPercentage ?? r.overallPercentage,
-          ratingLabel: existing.ratingLabel || r.ratingLabel,
-          notes: existing.notes || r.notes,
-        });
+        map.set(key, pickPreferredReport(map.get(key)!, r));
       }
     }
   }
@@ -294,16 +394,13 @@ function deduplicateDailyReports(reports: EvaluationReport[], targetDate: string
   const seen = new Map<string, EvaluationReport>();
 
   for (const r of exactDateList) {
-    const deptKey = normalizeArabicToken(r.departmentName || '') || String(r.departmentId || '');
-    const scoreKey =
-      r.overallScore !== null && r.overallScore !== undefined
-        ? Number(r.overallScore).toFixed(2)
-        : 'none';
-    const noteKey = normalizeArabicToken(r.notes || '');
-    const dupSignature = `${r.evaluationDate}|${r.shift}|${deptKey}|${scoreKey}|${noteKey}`;
+    const deptKey = normalizeDeptDedupeKey(r.departmentName, r.departmentId);
+    const dupSignature = `${r.evaluationDate}|${deptKey}`;
 
     if (!seen.has(dupSignature)) {
       seen.set(dupSignature, r);
+    } else {
+      seen.set(dupSignature, pickPreferredReport(seen.get(dupSignature)!, r));
     }
   }
 
@@ -730,7 +827,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const [ratingLabel, setRatingLabel] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
-  const [analyticsDate, setAnalyticsDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [analyticsDate, setAnalyticsDate] = useState(() => toLocalDateStr(new Date()));
 
   const [selectedReport, setSelectedReport] = useState<EvaluationReport | null>(null);
   const [printReport, setPrintReport] = useState<EvaluationReport | null>(null);
@@ -773,17 +870,8 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       const mapped = incoming
         .map((item, idx) => mapRawItemToReport(item, idx))
         .filter((r): r is EvaluationReport => Boolean(r));
-      if (mapped.length > 0) {
-        setCloudReports((prev) => {
-          const merged = mergeUniqueReports(mapped, prev);
-          try {
-            localStorage.setItem(LOCAL_CLOUD_REPORTS_KEY, JSON.stringify(merged));
-          } catch {
-            // ignore storage quota errors
-          }
-          return merged;
-        });
-      }
+      const localStored = readLocalStoredReports();
+      setCloudReports(mergeUniqueReports(mapped, localStored));
     };
 
     try {

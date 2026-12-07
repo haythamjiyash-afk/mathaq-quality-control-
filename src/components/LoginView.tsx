@@ -239,17 +239,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
             className="w-full h-full object-cover object-center lg:object-[70%_center] scale-[1.01]"
           />
         )}
-        {/* Soft Atmospheric Contrast Veil: bright warm haze on top for logo & card, deeper ground scrim at bottom for footer */}
+        {/* Soft Atmospheric Contrast Veil */}
         <div className="absolute inset-0 bg-gradient-to-b from-[#F5EFE2]/78 via-[#F2E9D8]/32 to-[#241309]/72" />
         <div className="hidden lg:block absolute inset-0 bg-gradient-to-r from-[#241309]/10 via-transparent to-[#F5EFE2]/65" />
       </div>
 
-      {/* Subtle Top-Left Install Trigger (No visual noise) */}
+      {/* Subtle Top-Left Install Trigger */}
       <div className="relative z-20 flex items-center justify-end px-4 pt-3 min-h-[44px]">
         <PWAInstallButton compact />
       </div>
 
-      {/* Centered Vertical Stack (or right-balanced on wide desktop so the chef remains clearly framed) */}
+      {/* Centered Vertical Stack */}
       <main className="relative z-10 flex-1 flex items-center justify-center lg:justify-start px-4 py-4 lg:pr-[10%] xl:pr-[14%]">
         <div className="w-full max-w-[385px] flex flex-col items-center">
           {/* Square Rounded Brand Emblem Card */}

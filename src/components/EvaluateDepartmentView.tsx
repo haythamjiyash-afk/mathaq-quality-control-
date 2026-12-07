@@ -16,6 +16,10 @@ import type {
 } from '../../shared/types';
 import { apiRequest } from '../lib/api';
 import { publishEvaluationToCloud } from '../services/evaluationSync';
+import {
+  DuplicateEvaluationGuardBanner,
+  type DuplicateReportInfo,
+} from './DuplicateEvaluationGuardBanner';
 
 interface ScopedEvalUser extends AuthUser {
   assignedSections?: string[];
@@ -122,14 +126,89 @@ function getRatingMeta(score: number): { label: string; color: string } {
   return { label: 'يحتاج متابعة', color: 'red' };
 }
 
+function normalizeDeptDedupeKey(deptName?: string, deptId?: number): string {
+  let clean = normalizeArabicToken(deptName || '');
+  if (clean.startsWith('قسم ') && clean !== 'قسم غير محدد') {
+    clean = clean.slice(4).trim();
+  }
+  return clean || String(deptId || 'unknown');
+}
+
+function findLocalDuplicateReport(
+  deptName: string,
+  deptId: number,
+  evalDate: string
+): DuplicateReportInfo | null {
+  try {
+    const raw = localStorage.getItem(LOCAL_CLOUD_REPORTS_KEY);
+    if (!raw) return null;
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return null;
+
+    // Scrub synthetic 3-digit Firestore cache echoes from older builds
+    const cleaned = arr.filter((item: any) => {
+      if (!item || typeof item !== 'object') return false;
+      const num = String(item.reportNumber || '');
+      return !/^CLD-\d{8}-\d{3}$/.test(num);
+    });
+    if (cleaned.length !== arr.length) {
+      localStorage.setItem(LOCAL_CLOUD_REPORTS_KEY, JSON.stringify(cleaned));
+    }
+
+    const targetKey = normalizeDeptDedupeKey(deptName, deptId);
+    const match = cleaned.find((item: any) => {
+      if (!item || item.status === 'draft') return false;
+      const ms =
+        typeof item.createdAtMs === 'number' && item.createdAtMs > 0
+          ? item.createdAtMs
+          : typeof item.createdAt === 'string' && !Number.isNaN(Date.parse(item.createdAt))
+            ? Date.parse(item.createdAt)
+            : 0;
+      const itemDate =
+        ms > 0
+          ? toLocalDateStr(new Date(ms))
+          : item.evaluationDate || item.date || '';
+      if (itemDate !== evalDate) return false;
+      const itemKey = normalizeDeptDedupeKey(
+        item.departmentName || item.department,
+        item.departmentId
+      );
+      return itemKey === targetKey;
+    });
+    if (!match) return null;
+    return {
+      id: Number(match.id) || 0,
+      reportNumber: String(match.reportNumber || ''),
+      evaluationDate: evalDate,
+      shift: 'single',
+      supervisorName: match.supervisorName || '',
+      evaluationTime: match.evaluationTime || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
 function saveReportToLocalStorage(report: EvaluationReport): void {
   try {
     const raw = localStorage.getItem(LOCAL_CLOUD_REPORTS_KEY);
     const list = raw ? JSON.parse(raw) : [];
     const arr = Array.isArray(list) ? list : [];
-    const filtered = arr.filter(
-      (item: any) => item?.reportNumber !== report.reportNumber && item?.id !== report.id
-    );
+    const targetDeptKey = normalizeDeptDedupeKey(report.departmentName, report.departmentId);
+    const filtered = arr.filter((item: any) => {
+      if (item?.reportNumber === report.reportNumber || item?.id === report.id) return false;
+      if (report.status !== 'draft' && item?.status !== 'draft') {
+        const itemDate = item?.evaluationDate || item?.date || '';
+        const itemDeptKey = normalizeDeptDedupeKey(
+          item?.departmentName || item?.department,
+          item?.departmentId
+        );
+        if (itemDate === report.evaluationDate && itemDeptKey === targetDeptKey) {
+          return false;
+        }
+      }
+      return true;
+    });
     filtered.unshift(report);
     localStorage.setItem(LOCAL_CLOUD_REPORTS_KEY, JSON.stringify(filtered));
   } catch {
@@ -216,6 +295,20 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [hasServerDuplicate, setHasServerDuplicate] = useState<boolean>(false);
+  const [duplicateInfo, setDuplicateInfo] = useState<DuplicateReportInfo | null>(null);
+
+  const localDuplicateInfo = useMemo(() => {
+    if (!selectedDepartment || !evaluationDate) return null;
+    return findLocalDuplicateReport(
+      selectedDepartment.name,
+      selectedDepartment.id,
+      evaluationDate
+    );
+  }, [selectedDepartment, evaluationDate, successMsg]);
+
+  const activeDuplicateInfo = duplicateInfo || localDuplicateInfo;
+  const isDuplicateBlocked = Boolean(hasServerDuplicate || activeDuplicateInfo);
 
   const totalWeight = useMemo(
     () => criteria.reduce((acc, c) => acc + (Number(c.weight) || 0), 0),
@@ -260,6 +353,18 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
 
     if (!supervisorName.trim()) {
       setErrorMsg('يرجى إدخال اسم المشرف المسؤول.');
+      return;
+    }
+
+    const effectiveDate = evaluationDate || toLocalDateStr(new Date());
+    if (
+      targetStatus !== 'draft' &&
+      (hasServerDuplicate ||
+        findLocalDuplicateReport(selectedDepartment.name, selectedDepartment.id, effectiveDate))
+    ) {
+      setErrorMsg(
+        `لقد تم تقييم قسم ${selectedDepartment.name} مسبقاً بتاريخ ${effectiveDate}. لا يمكن إرسال أكثر من تقييم واحد للقسم في نفس اليوم.`
+      );
       return;
     }
 
@@ -312,20 +417,44 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         })),
       };
 
+      let finalReport = builtReport;
+      let duplicateBlockedByServer = false;
+
       try {
-        await apiRequest('/api/reports', {
+        const apiRes = await apiRequest<{ report?: EvaluationReport }>('/api/reports', {
           method: 'POST',
-          body: JSON.stringify(builtReport),
+          body: JSON.stringify({
+            ...builtReport,
+            action: targetStatus === 'draft' ? 'draft' : 'submit',
+          }),
         });
-      } catch {
-        // المتابعة عبر المزامنة السحابية والتخزين المحلي
+        if (apiRes?.report) {
+          finalReport = { ...builtReport, ...apiRes.report };
+        }
+      } catch (apiErr: any) {
+        if (apiErr?.status === 409) {
+          duplicateBlockedByServer = true;
+          setErrorMsg(
+            apiErr?.message ||
+              `لقد تم تقييم قسم ${selectedDepartment.name} مسبقاً في هذا اليوم.`
+          );
+        }
+      }
+
+      if (duplicateBlockedByServer) {
+        setSubmitting(false);
+        return;
       }
 
       if (targetStatus !== 'draft') {
         try {
           await publishEvaluationToCloud({
+            reportNumber: finalReport.reportNumber,
+            departmentId: selectedDepartment.id,
             department: selectedDepartment.name,
             supervisorName: supervisorName.trim(),
+            evaluationDate: finalReport.evaluationDate,
+            evaluationTime: finalReport.evaluationTime,
             score: `${overallScore.toFixed(2)} / 10 (${overallPercentage.toFixed(0)}%)`,
             notes: notes.trim(),
             status: targetStatus,
@@ -336,18 +465,18 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       }
 
       saveReportToLocalStorage({
-        ...builtReport,
+        ...finalReport,
         createdAtMs: nowMs,
       } as any);
 
       setSuccessMsg(
         targetStatus === 'draft'
-          ? `تم حفظ المسودة (${reportNumber}) بنجاح.`
-          : `تم إرسال التقييم (${reportNumber}) لقسم ${selectedDepartment.name} بنجاح.`
+          ? `تم حفظ المسودة (${finalReport.reportNumber}) بنجاح.`
+          : `تم إرسال التقييم (${finalReport.reportNumber}) لقسم ${selectedDepartment.name} بنجاح.`
       );
 
       if (onSaved) {
-        onSaved(builtReport);
+        onSaved(finalReport);
       }
       if (onReportSubmitted) {
         onReportSubmitted();
@@ -404,6 +533,17 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       </div>
 
       {/* Alerts */}
+      <DuplicateEvaluationGuardBanner
+        departmentId={selectedDepartment?.id}
+        evaluationDate={evaluationDate}
+        shift={shift}
+        submittedDuplicateInfo={localDuplicateInfo}
+        onDuplicateStatusChange={(isDup, existing) => {
+          setHasServerDuplicate(isDup);
+          setDuplicateInfo(existing);
+        }}
+      />
+
       {errorMsg && (
         <div className="rounded-xl border border-[#9E1B2B]/30 bg-[#FDEEEF] p-4 flex items-center gap-2.5 text-xs font-semibold text-[#9E1B2B]">
           <AlertCircle className="w-4 h-4 shrink-0" />
@@ -566,12 +706,18 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
 
         <button
           type="button"
-          disabled={submitting || allowedDepartments.length === 0}
+          disabled={submitting || allowedDepartments.length === 0 || isDuplicateBlocked}
           onClick={() => handleSubmit('submitted')}
           className="inline-flex items-center gap-1.5 rounded-lg bg-[#9E1B2B] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#7F1422] shadow-sm disabled:opacity-50"
         >
           <Send className="w-4 h-4 text-[#E5A93B]" />
-          <span>{submitting ? 'جاري الإرسال...' : 'إرسال التقييم'}</span>
+          <span>
+            {submitting
+              ? 'جاري الإرسال...'
+              : isDuplicateBlocked
+                ? 'تم التقييم مسبقاً اليوم'
+                : 'إرسال التقييم'}
+          </span>
         </button>
       </div>
     </div>

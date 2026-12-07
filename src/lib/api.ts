@@ -260,6 +260,21 @@ function buildDashboardPayload(store: Record<string, any>) {
     .filter((r: any) => r.averageScore < 7)
     .sort((a: any, b: any) => a.averageScore - b.averageScore);
 
+  const now = new Date();
+  const toLocalStr = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const todayStr = toLocalStr(now);
+  const startWeekStr = toLocalStr(new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000));
+  const startMonthStr = toLocalStr(new Date(now.getTime() - 29 * 24 * 60 * 60 * 1000));
+
+  const dailySubmitted = submittedReports.filter((r: any) => r?.evaluationDate === todayStr);
+  const weeklySubmitted = submittedReports.filter(
+    (r: any) => r?.evaluationDate >= startWeekStr && r?.evaluationDate <= todayStr
+  );
+  const monthlySubmitted = submittedReports.filter(
+    (r: any) => r?.evaluationDate >= startMonthStr && r?.evaluationDate <= todayStr
+  );
+
   return {
     kpis: {
       facilityAverageScore: facilityAvg,
@@ -267,9 +282,9 @@ function buildDashboardPayload(store: Record<string, any>) {
       totalActiveDepartments: departments.filter((d: any) => (d.isActive ?? d.active ?? true) !== false).length,
       submittedReportsCount: submittedReports.length,
       approvedReportsCount: approvedReports.length,
-      dailyReportsCount: submittedReports.length,
-      weeklyReportsCount: submittedReports.length,
-      monthlyReportsCount: submittedReports.length,
+      dailyReportsCount: dailySubmitted.length,
+      weeklyReportsCount: weeklySubmitted.length,
+      monthlyReportsCount: monthlySubmitted.length,
     },
     topDepartments,
     needsImprovementDepartments,
@@ -312,6 +327,28 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
     return { logs: [] };
   }
 
+  if (cleanPath === '/api/reports/check-duplicate') {
+    const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
+    const q = new URLSearchParams(queryPart);
+    const deptId = Number(q.get('departmentId') || 0);
+    const evalDate = String(q.get('evaluationDate') || '');
+    const excludeId = Number(q.get('excludeReportId') || 0);
+    const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
+    const existing = reports.find(
+      (r: any) =>
+        r &&
+        r.status !== 'draft' &&
+        Number(r.departmentId) === deptId &&
+        String(r.evaluationDate || '') === evalDate &&
+        (!excludeId || Number(r.id) !== excludeId)
+    );
+    return {
+      duplicate: Boolean(existing),
+      message: existing ? 'لقد تم التقييم سابقاً' : null,
+      existingReport: existing || null,
+    };
+  }
+
   if (cleanPath === '/api/reports' || cleanPath.startsWith('/api/reports/')) {
     const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
     return { reports, items: reports, evaluations: reports };
@@ -326,9 +363,12 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
     const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
     const targetDate = new URLSearchParams(queryPart).get('date') || new Date().toISOString().slice(0, 10);
     const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
+    const dailyReports = reports.filter(
+      (r: any) => r && r.status !== 'draft' && r.evaluationDate === targetDate
+    );
     return {
       targetDate,
-      daily: { date: targetDate, averageScore: null, reports },
+      daily: { date: targetDate, averageScore: null, reports: dailyReports },
       weekly: {
         startDate: targetDate,
         totalEvaluations: reports.length,

@@ -1623,7 +1623,20 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
     .prepare(`SELECT * FROM reports ${whereBase} ORDER BY evaluation_date DESC, id DESC`)
     .all(...params) as Array<any>;
 
-  const dailyReports = allReports.filter((r) => r.evaluation_date === targetDate).map(mapReportRow);
+  const rawDailyReports = allReports
+    .filter((r) => r.evaluation_date === targetDate)
+    .map(mapReportRow);
+
+  const dailyByDeptMap = new Map<number, ReturnType<typeof mapReportRow>>();
+  for (const r of rawDailyReports) {
+    const existing = dailyByDeptMap.get(r.departmentId);
+    if (!existing) {
+      dailyByDeptMap.set(r.departmentId, r);
+    } else if (existing.status !== 'approved' && r.status === 'approved') {
+      dailyByDeptMap.set(r.departmentId, r);
+    }
+  }
+  const dailyReports = Array.from(dailyByDeptMap.values());
 
   const dEnd = new Date(targetDate);
   const dStart = new Date(dEnd);
