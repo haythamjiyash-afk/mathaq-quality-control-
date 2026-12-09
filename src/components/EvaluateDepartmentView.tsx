@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -54,17 +54,25 @@ const DEFAULT_CRITERIA: CriterionItem[] = [
 ];
 
 const FALLBACK_DEPARTMENTS: Department[] = [
-  { id: 1, name: 'قسم المضغوط', code: 'D01', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
-  { id: 2, name: 'قسم الشواية', code: 'D02', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
-  { id: 3, name: 'قسم تجميع الأرز (خط المحلي)', code: 'D03', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
-  { id: 4, name: 'قسم تجميع الأرز (خط السفري)', code: 'D04', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
-  { id: 5, name: 'قسم السفري', code: 'D05', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
-  { id: 6, name: 'المطبخ المركزي', code: 'D06', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
-  { id: 7, name: 'قسم الفحم والمضبي', code: 'D07', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
-  { id: 8, name: 'البروست والبيتزا', code: 'D08', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
-  { id: 9, name: 'تجميع العوائل', code: 'D09', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
-  { id: 10, name: 'التجميع البارد المحلي', code: 'D10', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
-  { id: 11, name: 'الحلويات', code: 'D11', isActive: true, supervisorId: null, supervisorName: null, criteriaCount: 5, targetCriteriaCount: 5 },
+  { id: 1, name: 'المضغوط والشواية', code: 'DEPT-01', isActive: true, supervisorId: 101, supervisorName: 'هيثم جياش', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 2, name: 'الفحم والمضبي', code: 'DEPT-02', isActive: true, supervisorId: 101, supervisorName: 'هيثم جياش', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 3, name: 'البروست والبيتزا', code: 'DEPT-03', isActive: true, supervisorId: 101, supervisorName: 'هيثم جياش', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 4, name: 'تجميع الأرز', code: 'DEPT-04', isActive: true, supervisorId: 101, supervisorName: 'هيثم جياش', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 5, name: 'السفري', code: 'DEPT-05', isActive: true, supervisorId: 102, supervisorName: 'أكرم الجرادي', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 6, name: 'المحروقات', code: 'DEPT-06', isActive: true, supervisorId: 102, supervisorName: 'أكرم الجرادي', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 7, name: 'العصائر', code: 'DEPT-07', isActive: true, supervisorId: 102, supervisorName: 'أكرم الجرادي', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 8, name: 'التجميع الحار المحلي', code: 'DEPT-08', isActive: true, supervisorId: 103, supervisorName: 'حسام المحيا', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 9, name: 'التجميع البارد المحلي', code: 'DEPT-09', isActive: true, supervisorId: 103, supervisorName: 'حسام المحيا', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 10, name: 'تجميع العوائل', code: 'DEPT-10', isActive: true, supervisorId: 103, supervisorName: 'حسام المحيا', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 11, name: 'الحلويات', code: 'DEPT-11', isActive: true, supervisorId: 103, supervisorName: 'حسام المحيا', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 12, name: 'الأرز والدجاج والسخان', code: 'DEPT-12', isActive: true, supervisorId: 104, supervisorName: 'هيثم عيسى', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 13, name: 'اللحوم', code: 'DEPT-13', isActive: true, supervisorId: 104, supervisorName: 'هيثم عيسى', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 14, name: 'فرن الخبز', code: 'DEPT-14', isActive: true, supervisorId: 104, supervisorName: 'هيثم عيسى', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 15, name: 'تقطيع الدجاج', code: 'DEPT-15', isActive: true, supervisorId: 104, supervisorName: 'هيثم عيسى', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 16, name: 'تقطيع الخضار', code: 'DEPT-16', isActive: true, supervisorId: 104, supervisorName: 'هيثم عيسى', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 17, name: 'الإدامات', code: 'DEPT-17', isActive: true, supervisorId: 104, supervisorName: 'هيثم عيسى', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 18, name: 'تغذية الموظفين', code: 'DEPT-18', isActive: true, supervisorId: 104, supervisorName: 'هيثم عيسى', criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 19, name: 'المطبخ المركزي', code: 'DEPT-19', isActive: true, supervisorId: 104, supervisorName: 'هيثم عيسى', criteriaCount: 5, targetCriteriaCount: 9 },
 ];
 
 function toLocalDateStr(date: Date): string {
@@ -100,7 +108,7 @@ function isDepartmentAllowed(
   deptName?: string,
   deptId?: number
 ): boolean {
-  if (user.role === 'admin') return true;
+  if (user.role === 'admin' || user.role === 'production_manager') return true;
   const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
   if (assigned.length === 0) return false;
 
@@ -137,7 +145,8 @@ function normalizeDeptDedupeKey(deptName?: string, deptId?: number): string {
 function findLocalDuplicateReport(
   deptName: string,
   deptId: number,
-  evalDate: string
+  evalDate: string,
+  excludeReportId?: number | null
 ): DuplicateReportInfo | null {
   try {
     const raw = localStorage.getItem(LOCAL_CLOUD_REPORTS_KEY);
@@ -158,6 +167,7 @@ function findLocalDuplicateReport(
     const targetKey = normalizeDeptDedupeKey(deptName, deptId);
     const match = cleaned.find((item: any) => {
       if (!item || item.status === 'draft') return false;
+      if (excludeReportId && Number(item.id) === Number(excludeReportId)) return false;
       const ms =
         typeof item.createdAtMs === 'number' && item.createdAtMs > 0
           ? item.createdAtMs
@@ -219,6 +229,7 @@ function saveReportToLocalStorage(report: EvaluationReport): void {
 export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   user,
   initialDepartmentId,
+  editingReportId,
   departments: propDepartments,
   onSaved,
   onReportSubmitted,
@@ -247,7 +258,9 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     const filtered = catalogDepartments.filter((d) =>
       isDepartmentAllowed(user, d.name, d.id)
     );
-    return filtered.length > 0 || user.role === 'admin' ? filtered : [];
+    return filtered.length > 0 || user.role === 'admin' || user.role === 'production_manager'
+      ? filtered
+      : [];
   }, [catalogDepartments, user]);
 
   const [selectedDeptId, setSelectedDeptId] = useState<number>(() => {
@@ -260,6 +273,8 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     return allowedDepartments[0]?.id ?? 0;
   });
 
+  const appliedInitialDeptRef = React.useRef<number | undefined>(undefined);
+
   useEffect(() => {
     if (allowedDepartments.length === 0) {
       setSelectedDeptId(0);
@@ -267,8 +282,10 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     }
     if (
       initialDepartmentId &&
+      initialDepartmentId !== appliedInitialDeptRef.current &&
       allowedDepartments.some((d) => d.id === initialDepartmentId)
     ) {
+      appliedInitialDeptRef.current = initialDepartmentId;
       setSelectedDeptId(initialDepartmentId);
       return;
     }
@@ -292,20 +309,137 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   const [criteria, setCriteria] = useState<CriterionItem[]>(DEFAULT_CRITERIA);
   const [notes, setNotes] = useState<string>('');
   const [improvementSuggestions, setImprovementSuggestions] = useState<string>('');
+  const [editingReport, setEditingReport] = useState<EvaluationReport | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [hasServerDuplicate, setHasServerDuplicate] = useState<boolean>(false);
   const [duplicateInfo, setDuplicateInfo] = useState<DuplicateReportInfo | null>(null);
+  const [justSubmittedKey, setJustSubmittedKey] = useState<string | null>(null);
+
+  const handleDuplicateStatusChange = useCallback(
+    (isDup: boolean, existing: DuplicateReportInfo | null) => {
+      setHasServerDuplicate(isDup);
+      setDuplicateInfo(existing);
+    },
+    []
+  );
+
+  const currentSelectionKey = selectedDepartment
+    ? `${selectedDepartment.id}|${evaluationDate}`
+    : null;
+  const isJustSubmittedCurrent = Boolean(
+    currentSelectionKey && justSubmittedKey === currentSelectionKey
+  );
+
+  useEffect(() => {
+    if (!editingReportId) {
+      setEditingReport(null);
+      return;
+    }
+
+    let cancelled = false;
+    const applyReportForEdit = (report: EvaluationReport | null) => {
+      if (!report || cancelled) return;
+      setEditingReport(report);
+      if (report.departmentId) {
+        setSelectedDeptId(report.departmentId);
+      } else if (report.departmentName) {
+        const matchedDept = catalogDepartments.find(
+          (d) => normalizeArabicToken(d.name) === normalizeArabicToken(report.departmentName)
+        );
+        if (matchedDept) setSelectedDeptId(matchedDept.id);
+      }
+      if (report.evaluationDate) setEvaluationDate(report.evaluationDate);
+      if (report.evaluationTime) setEvaluationTime(report.evaluationTime);
+      if (report.supervisorName) setSupervisorName(report.supervisorName);
+      setNotes(report.notes || '');
+      setImprovementSuggestions(report.improvementSuggestions || '');
+      if (Array.isArray(report.scores) && report.scores.length > 0) {
+        const weightPerItem = Number((100 / report.scores.length).toFixed(1));
+        setCriteria(
+          report.scores.map((s, idx) => ({
+            id: String(s.snapshotCriterionId || idx + 1),
+            label: s.title,
+            weight: weightPerItem,
+            score: typeof s.score === 'number' ? s.score : 8,
+          }))
+        );
+      }
+    };
+
+    try {
+      const pending = (window as any).__PENDING_EDIT_REPORT__ as EvaluationReport | undefined;
+      if (pending && Number(pending.id) === Number(editingReportId)) {
+        delete (window as any).__PENDING_EDIT_REPORT__;
+        applyReportForEdit(pending);
+        return;
+      }
+    } catch {
+      // ignore
+    }
+
+    apiRequest<{ report?: EvaluationReport }>(`/api/reports/${editingReportId}`)
+      .then((res) => {
+        if (res?.report) {
+          applyReportForEdit(res.report);
+          return;
+        }
+        try {
+          const raw = localStorage.getItem(LOCAL_CLOUD_REPORTS_KEY);
+          const arr = raw ? JSON.parse(raw) : [];
+          const found = Array.isArray(arr)
+            ? arr.find((r: any) => Number(r?.id) === Number(editingReportId))
+            : null;
+          if (found) applyReportForEdit(found);
+        } catch {
+          // ignore
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [editingReportId, catalogDepartments]);
+
+  useEffect(() => {
+    if (editingReportId || !selectedDepartment?.id) return;
+    let cancelled = false;
+    apiRequest<{ criteria?: Array<{ id: number; title: string }>; isCustomized?: boolean }>(
+      `/api/departments/${selectedDepartment.id}/criteria`
+    )
+      .then((res) => {
+        if (cancelled) return;
+        if (res?.isCustomized && Array.isArray(res.criteria) && res.criteria.length > 0) {
+          const weightPerItem = Number((100 / res.criteria.length).toFixed(1));
+          setCriteria(
+            res.criteria.map((c) => ({
+              id: String(c.id),
+              label: c.title,
+              weight: weightPerItem,
+              score: 8,
+            }))
+          );
+        } else {
+          setCriteria(DEFAULT_CRITERIA);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDepartment?.id, editingReportId]);
 
   const localDuplicateInfo = useMemo(() => {
     if (!selectedDepartment || !evaluationDate) return null;
     return findLocalDuplicateReport(
       selectedDepartment.name,
       selectedDepartment.id,
-      evaluationDate
+      evaluationDate,
+      editingReport?.id ?? editingReportId
     );
-  }, [selectedDepartment, evaluationDate, successMsg]);
+  }, [selectedDepartment, evaluationDate, successMsg, editingReport?.id, editingReportId]);
 
   const activeDuplicateInfo = duplicateInfo || localDuplicateInfo;
   const isDuplicateBlocked = Boolean(hasServerDuplicate || activeDuplicateInfo);
@@ -357,10 +491,16 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     }
 
     const effectiveDate = evaluationDate || toLocalDateStr(new Date());
+    const activeExcludeId = editingReport?.id ?? editingReportId;
     if (
       targetStatus !== 'draft' &&
       (hasServerDuplicate ||
-        findLocalDuplicateReport(selectedDepartment.name, selectedDepartment.id, effectiveDate))
+        findLocalDuplicateReport(
+          selectedDepartment.name,
+          selectedDepartment.id,
+          effectiveDate,
+          activeExcludeId
+        ))
     ) {
       setErrorMsg(
         `لقد تم تقييم قسم ${selectedDepartment.name} مسبقاً بتاريخ ${effectiveDate}. لا يمكن إرسال أكثر من تقييم واحد للقسم في نفس اليوم.`
@@ -372,12 +512,28 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     try {
       const nowMs = Date.now();
       const dateCompact = (evaluationDate || toLocalDateStr(new Date())).replace(/-/g, '');
-      const reportNumber = `CLD-${dateCompact}-${String(nowMs).slice(-4)}`;
-      const numericId = Number(String(nowMs).slice(-7));
+      const reportNumber =
+        editingReport?.reportNumber || `CLD-${dateCompact}-${String(nowMs).slice(-4)}`;
+      const numericId = editingReport?.id || Number(String(nowMs).slice(-7));
 
       const actorId = typeof user?.id === 'number' ? user.id : 0;
       const actorName = user?.fullName || user?.username || supervisorName.trim();
       const nowIso = new Date(nowMs).toISOString();
+
+      const mappedScores = criteria.map((c, idx) => {
+        const numericCriterionId = Number(c.id);
+        return {
+          criterionId: Number.isFinite(numericCriterionId) && numericCriterionId > 0 ? numericCriterionId : idx + 1,
+          snapshotCriterionId: idx + 1,
+          originalCriterionId:
+            Number.isFinite(numericCriterionId) && numericCriterionId > 0 ? numericCriterionId : idx + 1,
+          title: c.label,
+          description: '',
+          sortOrder: idx + 1,
+          isRequired: true,
+          score: c.score,
+        };
+      });
 
       const builtReport: EvaluationReport = {
         id: numericId,
@@ -386,11 +542,11 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         departmentName: selectedDepartment.name,
         supervisorId: actorId,
         supervisorName: supervisorName.trim(),
-        createdByUserId: actorId,
-        createdByName: actorName,
+        createdByUserId: editingReport?.createdByUserId ?? actorId,
+        createdByName: editingReport?.createdByName ?? actorName,
         updatedByUserId: actorId,
         updatedByName: actorName,
-        evaluationDate: evaluationDate || toLocalDateStr(new Date()),
+        evaluationDate: effectiveDate,
         evaluationTime: evaluationTime || getCurrentTimeStr(),
         shift,
         status: targetStatus,
@@ -403,26 +559,19 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         ratingColor: ratingMeta.color,
         notes: notes.trim(),
         improvementSuggestions: improvementSuggestions.trim(),
-        createdAt: nowIso,
+        createdAt: editingReport?.createdAt || nowIso,
         updatedAt: nowIso,
-        attachments: [],
-        scores: criteria.map((c, idx) => ({
-          snapshotCriterionId: idx + 1,
-          originalCriterionId: idx + 1,
-          title: c.label,
-          description: '',
-          sortOrder: idx + 1,
-          isRequired: true,
-          score: c.score,
-        })),
+        attachments: editingReport?.attachments || [],
+        scores: mappedScores,
       };
 
       let finalReport = builtReport;
-      let duplicateBlockedByServer = false;
 
       try {
-        const apiRes = await apiRequest<{ report?: EvaluationReport }>('/api/reports', {
-          method: 'POST',
+        const endpoint = editingReport ? `/api/reports/${editingReport.id}` : '/api/reports';
+        const method = editingReport ? 'PUT' : 'POST';
+        const apiRes = await apiRequest<{ report?: EvaluationReport }>(endpoint, {
+          method,
           body: JSON.stringify({
             ...builtReport,
             action: targetStatus === 'draft' ? 'draft' : 'submit',
@@ -433,46 +582,69 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         }
       } catch (apiErr: any) {
         if (apiErr?.status === 409) {
-          duplicateBlockedByServer = true;
           setErrorMsg(
             apiErr?.message ||
               `لقد تم تقييم قسم ${selectedDepartment.name} مسبقاً في هذا اليوم.`
           );
+          return;
         }
-      }
-
-      if (duplicateBlockedByServer) {
-        setSubmitting(false);
+        setErrorMsg(apiErr?.message || 'تعذر حفظ التقييم، يرجى التحقق من البيانات والمحاولة مجدداً.');
         return;
-      }
-
-      if (targetStatus !== 'draft') {
-        try {
-          await publishEvaluationToCloud({
-            reportNumber: finalReport.reportNumber,
-            departmentId: selectedDepartment.id,
-            department: selectedDepartment.name,
-            supervisorName: supervisorName.trim(),
-            evaluationDate: finalReport.evaluationDate,
-            evaluationTime: finalReport.evaluationTime,
-            score: `${overallScore.toFixed(2)} / 10 (${overallPercentage.toFixed(0)}%)`,
-            notes: notes.trim(),
-            status: targetStatus,
-          });
-        } catch {
-          // عدم إيقاف الحفظ المحلي في حال تعذر الاتصال بالشبكة
-        }
       }
 
       saveReportToLocalStorage({
         ...finalReport,
-        createdAtMs: nowMs,
+        createdAtMs: editingReport?.createdAt
+          ? Date.parse(editingReport.createdAt) || nowMs
+          : nowMs,
       } as any);
 
+      let cloudNotice = '';
+      if (targetStatus !== 'draft') {
+        try {
+          const cloudPublish = publishEvaluationToCloud({
+            reportNumber: finalReport.reportNumber,
+            departmentId: selectedDepartment.id,
+            department: selectedDepartment.name,
+            supervisorName: supervisorName.trim(),
+            createdByUserId: finalReport.createdByUserId,
+            createdByName: finalReport.createdByName || actorName,
+            evaluationDate: finalReport.evaluationDate,
+            evaluationTime: finalReport.evaluationTime,
+            score: `${overallScore.toFixed(2)} / 10 (${overallPercentage.toFixed(0)}%)`,
+            overallScore: finalReport.overallScore,
+            overallPercentage: finalReport.overallPercentage,
+            criteriaAverage: finalReport.criteriaAverage,
+            disciplineScore: finalReport.disciplineScore,
+            ratingLabel: finalReport.ratingLabel || ratingMeta.label,
+            ratingColor: finalReport.ratingColor || ratingMeta.color,
+            notes: notes.trim(),
+            improvementSuggestions: improvementSuggestions.trim(),
+            scores: mappedScores,
+            status: targetStatus,
+          });
+          const timeoutPromise = new Promise<'timeout'>((resolve) =>
+            window.setTimeout(() => resolve('timeout'), 5000)
+          );
+          const result = await Promise.race([cloudPublish.then(() => 'synced' as const), timeoutPromise]);
+          if (result === 'timeout') {
+            cloudNotice = ' (تم الحفظ محلياً وجاري المزامنة السحابية في الخلفية)';
+          }
+        } catch {
+          cloudNotice = ' (تم الحفظ محلياً، تعذر الوصول للمزامنة السحابية حالياً)';
+        }
+      }
+
+      if (targetStatus !== 'draft') {
+        setJustSubmittedKey(`${selectedDepartment.id}|${effectiveDate}`);
+      }
+
       setSuccessMsg(
-        targetStatus === 'draft'
-          ? `تم حفظ المسودة (${finalReport.reportNumber}) بنجاح.`
-          : `تم إرسال التقييم (${finalReport.reportNumber}) لقسم ${selectedDepartment.name} بنجاح.`
+        (editingReport
+          ? `تم حفظ تعديلات التقرير (${finalReport.reportNumber}) بنجاح.`
+          : targetStatus === 'draft'
+            ? `تم حفظ المسودة (${finalReport.reportNumber}) بنجاح.`
+            : `تم إرسال التقييم (${finalReport.reportNumber}) لقسم ${selectedDepartment.name} بنجاح.`) + cloudNotice
       );
 
       if (onSaved) {
@@ -481,11 +653,35 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       if (onReportSubmitted) {
         onReportSubmitted();
       }
+      if (editingReport && onDoneEditing) {
+        setEditingReport(null);
+        onDoneEditing();
+      }
     } catch (err: any) {
       setErrorMsg(err?.message || 'حدث خطأ أثناء حفظ التقييم، يرجى المحاولة مرة أخرى.');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const nextUnevaluatedDepartment = useMemo(() => {
+    const effectiveDate = evaluationDate || toLocalDateStr(new Date());
+    return allowedDepartments.find(
+      (d) =>
+        d.id !== selectedDepartment?.id &&
+        !findLocalDuplicateReport(d.name, d.id, effectiveDate)
+    );
+  }, [allowedDepartments, selectedDepartment?.id, evaluationDate, successMsg]);
+
+  const handleMoveToNextDepartment = () => {
+    if (!nextUnevaluatedDepartment) return;
+    setSelectedDeptId(nextUnevaluatedDepartment.id);
+    setNotes('');
+    setImprovementSuggestions('');
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setJustSubmittedKey(null);
+    setEvaluationTime(getCurrentTimeStr());
   };
 
   return (
@@ -537,11 +733,10 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         departmentId={selectedDepartment?.id}
         evaluationDate={evaluationDate}
         shift={shift}
+        editingReportId={editingReport?.id ?? editingReportId}
         submittedDuplicateInfo={localDuplicateInfo}
-        onDuplicateStatusChange={(isDup, existing) => {
-          setHasServerDuplicate(isDup);
-          setDuplicateInfo(existing);
-        }}
+        suppressBanner={isJustSubmittedCurrent}
+        onDuplicateStatusChange={handleDuplicateStatusChange}
       />
 
       {errorMsg && (
@@ -552,9 +747,20 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       )}
 
       {successMsg && (
-        <div className="rounded-xl border border-emerald-600/30 bg-emerald-50 p-4 flex items-center gap-2.5 text-xs font-semibold text-emerald-800">
-          <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" />
-          <span>{successMsg}</span>
+        <div className="rounded-xl border border-emerald-600/30 bg-emerald-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-semibold text-emerald-800">
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" />
+            <span>{successMsg}</span>
+          </div>
+          {nextUnevaluatedDepartment && (
+            <button
+              type="button"
+              onClick={handleMoveToNextDepartment}
+              className="self-start sm:self-auto shrink-0 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800 transition"
+            >
+              تقييم القسم التالي ({nextUnevaluatedDepartment.name})
+            </button>
+          )}
         </div>
       )}
 
@@ -567,7 +773,12 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             <label className="block font-semibold text-[#4A200D] mb-1.5">القسم</label>
             <select
               value={selectedDeptId}
-              onChange={(e) => setSelectedDeptId(Number(e.target.value))}
+              onChange={(e) => {
+                setSelectedDeptId(Number(e.target.value));
+                setJustSubmittedKey(null);
+                setErrorMsg(null);
+                setSuccessMsg(null);
+              }}
               className="w-full rounded-lg border border-[#D8CBB3] bg-[#FAF7F0] px-3 py-2.5 text-xs font-semibold text-[#2A150B] focus:border-[#9E1B2B] focus:outline-none"
             >
               {allowedDepartments.length === 0 ? (
@@ -598,7 +809,12 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             <input
               type="date"
               value={evaluationDate}
-              onChange={(e) => setEvaluationDate(e.target.value)}
+              onChange={(e) => {
+                setEvaluationDate(e.target.value);
+                setJustSubmittedKey(null);
+                setErrorMsg(null);
+                setSuccessMsg(null);
+              }}
               className="w-full rounded-lg border border-[#D8CBB3] bg-[#FAF7F0] px-3 py-2 font-mono-num text-xs text-[#2A150B] focus:border-[#9E1B2B] focus:outline-none"
             />
           </div>
@@ -714,9 +930,11 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
           <span>
             {submitting
               ? 'جاري الإرسال...'
-              : isDuplicateBlocked
-                ? 'تم التقييم مسبقاً اليوم'
-                : 'إرسال التقييم'}
+              : isJustSubmittedCurrent
+                ? 'تم إرسال التقييم'
+                : isDuplicateBlocked
+                  ? 'تم التقييم مسبقاً اليوم'
+                  : 'إرسال التقييم'}
           </span>
         </button>
       </div>

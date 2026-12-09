@@ -2,12 +2,14 @@ import {
   addDoc,
   collection,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -34,15 +36,35 @@ export interface SupervisorEvaluationRecord {
   isRead: boolean;
 }
 
+export interface CloudCriterionScore {
+  snapshotCriterionId: number;
+  originalCriterionId: number;
+  title: string;
+  description: string;
+  sortOrder: number;
+  isRequired: boolean;
+  score: number;
+}
+
 export interface NewEvaluationInput {
   reportNumber?: string;
   departmentId?: number;
   department: string;
   supervisorName: string;
+  createdByUserId?: number;
+  createdByName?: string;
   evaluationDate?: string;
   evaluationTime?: string;
   score: number | string;
+  overallScore?: number | null;
+  overallPercentage?: number | null;
+  criteriaAverage?: number | null;
+  disciplineScore?: number | null;
+  ratingLabel?: string;
+  ratingColor?: string;
   notes?: string;
+  improvementSuggestions?: string;
+  scores?: CloudCriterionScore[];
   status?: CloudEvaluationStatus;
 }
 
@@ -102,16 +124,77 @@ export async function publishEvaluationToCloud(
   }
 
   const nowMs = Date.now();
-  const docRef = await addDoc(collection(db, EVALUATIONS_COLLECTION), {
+  const safeScores = Array.isArray(payload.scores)
+    ? payload.scores.map((s, idx) => ({
+        snapshotCriterionId: Number(s.snapshotCriterionId ?? idx + 1),
+        originalCriterionId: Number(s.originalCriterionId ?? idx + 1),
+        title: String(s.title ?? ''),
+        description: String(s.description ?? ''),
+        sortOrder: Number(s.sortOrder ?? idx + 1),
+        isRequired: Boolean(s.isRequired ?? true),
+        score: typeof s.score === 'number' && Number.isFinite(s.score) ? s.score : 0,
+      }))
+    : [];
+
+  const normalizedData = {
     reportNumber: payload.reportNumber ?? '',
     departmentId: payload.departmentId ?? 0,
     department: payload.department,
+    departmentName: payload.department,
     supervisorName: payload.supervisorName,
+    createdByUserId: typeof payload.createdByUserId === 'number' ? payload.createdByUserId : 0,
+    createdByName: payload.createdByName ?? payload.supervisorName,
     evaluationDate: payload.evaluationDate || toLocalDateStr(nowMs),
     evaluationTime: payload.evaluationTime || toLocalTimeStr(nowMs),
     score: payload.score,
+    overallScore:
+      typeof payload.overallScore === 'number' && Number.isFinite(payload.overallScore)
+        ? payload.overallScore
+        : null,
+    overallPercentage:
+      typeof payload.overallPercentage === 'number' && Number.isFinite(payload.overallPercentage)
+        ? payload.overallPercentage
+        : null,
+    criteriaAverage:
+      typeof payload.criteriaAverage === 'number' && Number.isFinite(payload.criteriaAverage)
+        ? payload.criteriaAverage
+        : null,
+    disciplineScore:
+      typeof payload.disciplineScore === 'number' && Number.isFinite(payload.disciplineScore)
+        ? payload.disciplineScore
+        : null,
+    ratingLabel: payload.ratingLabel ?? '',
+    ratingColor: payload.ratingColor ?? '',
     notes: payload.notes ?? '',
+    improvementSuggestions: payload.improvementSuggestions ?? '',
+    scores: safeScores,
     status: normalizeCloudStatus(payload.status),
+  };
+
+  if (payload.reportNumber) {
+    try {
+      const existingSnap = await getDocs(
+        query(
+          collection(db, EVALUATIONS_COLLECTION),
+          where('reportNumber', '==', payload.reportNumber),
+          limit(1)
+        )
+      );
+      if (!existingSnap.empty) {
+        const existingDoc = existingSnap.docs[0];
+        await updateDoc(doc(db, EVALUATIONS_COLLECTION, existingDoc.id), {
+          ...normalizedData,
+          updatedAt: serverTimestamp(),
+        });
+        return existingDoc.id;
+      }
+    } catch {
+      // المتابعة بالإنشاء إذا تعذر الاستعلام
+    }
+  }
+
+  const docRef = await addDoc(collection(db, EVALUATIONS_COLLECTION), {
+    ...normalizedData,
     createdAt: serverTimestamp(),
     createdAtMs: nowMs,
     isRead: false,

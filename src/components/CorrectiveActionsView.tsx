@@ -25,7 +25,7 @@ function isDepartmentAllowed(
   deptName?: string,
   deptId?: number
 ): boolean {
-  if (user.role === 'admin') return true;
+  if (user.role === 'admin' || user.role === 'production_manager') return true;
   const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
   if (assigned.length === 0) return false;
 
@@ -54,9 +54,9 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const canCreateOrClose = user.role === 'admin';
+  const canCreateOrClose = user.role === 'admin' || user.role === 'production_manager';
 
-  // Create form (Admin Only)
+  // Create form (Admin / Production Manager Only)
   const [showCreate, setShowCreate] = useState(Boolean(prefillFromReport && canCreateOrClose));
   const [departmentId, setDepartmentId] = useState<string>(
     prefillFromReport ? String(prefillFromReport.departmentId) : ''
@@ -82,14 +82,14 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
   const [saving, setSaving] = useState(false);
 
   const allowedDepartments = useMemo(() => {
-    if (user.role === 'admin') return departments;
+    if (canCreateOrClose) return departments;
     return departments.filter((d) => isDepartmentAllowed(user, d.name, d.id));
-  }, [departments, user]);
+  }, [departments, user, canCreateOrClose]);
 
   const scopedActions = useMemo(() => {
-    if (user.role === 'admin') return actions;
+    if (canCreateOrClose) return actions;
     return actions.filter((a) => isDepartmentAllowed(user, a.departmentName, a.departmentId));
-  }, [actions, user]);
+  }, [actions, user, canCreateOrClose]);
 
   const loadData = async () => {
     setLoading(true);
@@ -160,7 +160,7 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
     e.preventDefault();
     if (!editingAction) return;
     if (
-      user.role !== 'admin' &&
+      !canCreateOrClose &&
       !isDepartmentAllowed(user, editingAction.departmentName, editingAction.departmentId)
     ) {
       setError('لا تملك صلاحية تعديل إجراء خارج نطاق قسمك.');
@@ -173,7 +173,7 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
       await apiRequest(`/api/corrective-actions/${editingAction.id}`, {
         method: 'PUT',
         body: JSON.stringify(
-          user.role !== 'admin'
+          !canCreateOrClose
             ? { followupNotes: editFollowup }
             : {
                 status: editStatus,
@@ -417,7 +417,7 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
                     }}
                     className="rounded-lg border border-[#D8CBB3] bg-[#FAF7F0] px-3 py-1.5 text-xs font-semibold text-[#4A200D] hover:bg-[#FDF6E7]"
                   >
-                    {user.role === 'admin' ? 'متابعة وتحديث' : 'إضافة ملاحظة متابعة'}
+                    {canCreateOrClose ? 'متابعة وتحديث' : 'إضافة ملاحظة متابعة'}
                   </button>
                 </div>
               </div>

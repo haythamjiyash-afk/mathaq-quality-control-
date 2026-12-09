@@ -24,17 +24,14 @@ const STORAGE_KEYS = {
 };
 
 function resolveNumericUserId(username: string): number {
-  const key = username.trim().toLowerCase();
+  const key = username.trim().toLowerCase().replace(/_/g, '.');
   const knownIds: Record<string, number> = {
     admin: 1,
     'haytham.jayash': 2,
-    haytham_jayash: 2,
     'akram.aljaradi': 3,
-    akram_aljaradi: 3,
     'haytham.essa': 4,
-    haytham_essa: 4,
     'hussam.almahya': 5,
-    hussam_almahya: 5,
+    'production.manager': 6,
   };
   if (knownIds[key]) return knownIds[key];
   let hash = 100;
@@ -47,6 +44,7 @@ function resolveNumericUserId(username: string): number {
 // قائمة الحسابات التشغيلية الافتراضية برموز PIN مخصصة لكل مشرف
 const BUILTIN_ACCOUNTS: AccountOption[] = [
   { username: 'admin', fullName: 'مدير النظام', role: 'admin', defaultPin: '202600' },
+  { username: 'production_manager', fullName: 'مسؤول الإنتاج', role: 'production_manager', defaultPin: '202601' },
   { username: 'haytham.jayash', fullName: 'هيثم جياش', role: 'supervisor', defaultPin: '1001' },
   { username: 'akram.aljaradi', fullName: 'أكرم الجرادي', role: 'supervisor', defaultPin: '2002' },
   { username: 'haytham.essa', fullName: 'هيثم عيسى', role: 'supervisor', defaultPin: '3003' },
@@ -73,16 +71,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
   }, []);
 
   const mergedAccounts: AccountOption[] = useMemo(() => {
+    const normalizeKey = (u: string) => u.trim().toLowerCase().replace(/_/g, '.');
     const map = new Map<string, AccountOption>();
     for (const acc of BUILTIN_ACCOUNTS) {
-      map.set(acc.username.toLowerCase(), acc);
+      map.set(normalizeKey(acc.username), acc);
     }
     for (const acc of accounts) {
-      const key = acc.username.toLowerCase();
+      const key = normalizeKey(acc.username);
       const existing = map.get(key);
       map.set(key, {
         ...existing,
         ...acc,
+        username: existing?.username || acc.username,
         role: existing?.role || acc.role,
         defaultPin: existing?.defaultPin,
       });
@@ -178,14 +178,42 @@ export const LoginView: React.FC<LoginViewProps> = ({
     try {
       const cleanUser = username.trim();
       const cleanPass = password.trim();
+      const normalizeKey = (u: string) => u.trim().toLowerCase().replace(/_/g, '.');
       const creds = getStoredCredentials();
+
+      // Check stored admin users table if present (for deactivation or custom user metadata)
+      let storedUserRecord: any = null;
+      try {
+        const rawStore = localStorage.getItem('mathaq_local_api_store_v1');
+        if (rawStore) {
+          const parsedStore = JSON.parse(rawStore);
+          const storedUsers = Array.isArray(parsedStore?.['/api/admin/users'])
+            ? parsedStore['/api/admin/users']
+            : [];
+          storedUserRecord = storedUsers.find(
+            (u: any) => normalizeKey(String(u?.username || '')) === normalizeKey(cleanUser)
+          );
+        }
+      } catch {
+        // ignore storage parse error
+      }
+
+      if (storedUserRecord && (storedUserRecord.isActive === false || storedUserRecord.active === false)) {
+        setError('هذا الحساب موقوف حالياً، يرجى مراجعة مدير النظام');
+        setLoading(false);
+        return;
+      }
+
       const matchedAccount = mergedAccounts.find(
-        (a) => a.username.toLowerCase() === cleanUser.toLowerCase()
+        (a) => normalizeKey(a.username) === normalizeKey(cleanUser)
       );
-      const accountKey = matchedAccount?.username || cleanUser;
+      const accountKey = storedUserRecord?.username || matchedAccount?.username || cleanUser;
 
       // الرمز المعتمد: المخزن محلياً إن وُجد، وإلا الرمز الافتراضي للحساب
-      const expectedPassword = creds[accountKey] || matchedAccount?.defaultPin;
+      const expectedPassword =
+        creds[accountKey] ||
+        creds[cleanUser] ||
+        matchedAccount?.defaultPin;
 
       if (expectedPassword) {
         if (expectedPassword !== cleanPass) {
@@ -198,22 +226,29 @@ export const LoginView: React.FC<LoginViewProps> = ({
           localStorage.setItem(STORAGE_KEYS.credentials, JSON.stringify(creds));
         }
       } else {
-        // لأي حساب مخصص جديد غير مدرج في القائمة الافتراضية
-        creds[accountKey] = cleanPass;
-        localStorage.setItem(STORAGE_KEYS.credentials, JSON.stringify(creds));
+        setError('الحساب غير مسجل أو رمز الدخول غير صحيح');
+        setLoading(false);
+        return;
       }
 
       const role: UserRole =
-        matchedAccount?.role || (accountKey.toLowerCase() === 'admin' ? 'admin' : 'supervisor');
-      const fullName = matchedAccount?.fullName || cleanUser;
+        storedUserRecord?.role ||
+        matchedAccount?.role ||
+        (accountKey.toLowerCase() === 'admin' ? 'admin' : 'supervisor');
+      const fullName = storedUserRecord?.fullName || matchedAccount?.fullName || cleanUser;
 
-      const numericId = resolveNumericUserId(accountKey);
+      const numericId = Number(storedUserRecord?.id) || resolveNumericUserId(accountKey);
       const user: AuthUser = {
         id: numericId,
         username: accountKey,
         fullName,
         role,
-        supervisorId: role === 'supervisor' ? numericId : null,
+        supervisorId:
+          storedUserRecord?.supervisorId !== undefined
+            ? storedUserRecord.supervisorId
+            : role === 'supervisor'
+              ? numericId
+              : null,
         isActive: true,
       };
 

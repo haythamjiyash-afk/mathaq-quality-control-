@@ -74,7 +74,7 @@ function isDepartmentAllowed(
   deptName?: string,
   deptId?: number
 ): boolean {
-  if (user.role === 'admin') return true;
+  if (user.role === 'admin' || user.role === 'production_manager') return true;
   const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
   if (assigned.length === 0) return false;
 
@@ -788,7 +788,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const scopedData = useMemo(() => {
     if (!builtDashboard) return null;
-    if (user.role === 'admin') return builtDashboard;
+    if (user.role === 'admin' || user.role === 'production_manager') return builtDashboard;
 
     const allowedReports = combinedReports.filter((r) =>
       isDepartmentAllowed(user, r.departmentName, r.departmentId)

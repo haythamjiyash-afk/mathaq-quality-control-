@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   CheckCheck,
@@ -60,6 +60,7 @@ function normalizeArabicToken(value: string): string {
 }
 
 function formatRelativeTime(timestampMs: number): string {
+  if (!timestampMs || timestampMs <= 0) return 'سابقاً';
   const diffSec = Math.max(0, Math.floor((Date.now() - timestampMs) / 1000));
   if (diffSec < 60) return 'الآن';
   const diffMin = Math.floor(diffSec / 60);
@@ -131,6 +132,7 @@ const DEFAULT_USER_SECTIONS: Record<string, string[]> = {
 
   // هيثم عيسى
   haytham_essa: [
+    'الأرز والدجاج والسخان',
     'اللحوم',
     'فرن الخبز',
     'تقطيع الدجاج',
@@ -140,6 +142,7 @@ const DEFAULT_USER_SECTIONS: Record<string, string[]> = {
     'المطبخ المركزي',
   ],
   'haytham.essa': [
+    'الأرز والدجاج والسخان',
     'اللحوم',
     'فرن الخبز',
     'تقطيع الدجاج',
@@ -149,6 +152,7 @@ const DEFAULT_USER_SECTIONS: Record<string, string[]> = {
     'المطبخ المركزي',
   ],
   'هيثم عيسى': [
+    'الأرز والدجاج والسخان',
     'اللحوم',
     'فرن الخبز',
     'تقطيع الدجاج',
@@ -190,7 +194,7 @@ function readStoredScopes(): Record<string, string[]> {
 
 export function attachUserSectionScope(rawUser: AuthUser): ScopedAuthUser {
   const userWithSections = rawUser as ScopedAuthUser;
-  if (rawUser.role === 'admin') {
+  if (rawUser.role === 'admin' || rawUser.role === 'production_manager') {
     return { ...userWithSections, assignedSections: [] };
   }
 
@@ -481,7 +485,7 @@ export default function App() {
   const [evaluationsFeed, setEvaluationsFeed] = useState<SupervisorEvaluationRecord[]>([]);
   const [showNotificationsDrawer, setShowNotificationsDrawer] = useState(false);
   const [liveToast, setLiveToast] = useState<SupervisorEvaluationRecord | null>(null);
-  const [knownIds, setKnownIds] = useState<Set<string>>(new Set());
+  const knownIdsRef = useRef<Set<string>>(new Set());
 
   const checkSession = async () => {
     setInitializing(true);
@@ -515,6 +519,7 @@ export default function App() {
       setEvaluationsFeed([]);
       setLiveToast(null);
       setShowNotificationsDrawer(false);
+      knownIdsRef.current = new Set();
       return;
     }
 
@@ -526,26 +531,21 @@ export default function App() {
 
         if (isFirstSnapshot) {
           isFirstSnapshot = false;
-          setKnownIds(new Set(records.map((r) => r.id)));
+          knownIdsRef.current = new Set(records.map((r) => r.id));
           return;
         }
 
-        setKnownIds((prevKnown) => {
-          const updatedKnown = new Set(prevKnown);
-          const newlyArrived = records.filter((item) => !updatedKnown.has(item.id));
-          records.forEach((item) => updatedKnown.add(item.id));
+        const newlyArrived = records.filter((item) => !knownIdsRef.current.has(item.id));
+        records.forEach((item) => knownIdsRef.current.add(item.id));
 
-          if (newlyArrived.length > 0) {
-            const latest = newlyArrived[0];
-            const currentActor = normalizeArabicToken(user?.fullName || user?.username || '');
-            const sender = normalizeArabicToken(latest.supervisorName || '');
-            if (!currentActor || sender !== currentActor) {
-              setLiveToast(latest);
-            }
+        if (newlyArrived.length > 0) {
+          const latest = newlyArrived[0];
+          const currentActor = normalizeArabicToken(user?.fullName || user?.username || '');
+          const sender = normalizeArabicToken(latest.supervisorName || '');
+          if (!currentActor || sender !== currentActor) {
+            setLiveToast(latest);
           }
-
-          return updatedKnown;
-        });
+        }
       },
       (err) => {
         console.warn('Firestore real-time subscription notice:', err.message);

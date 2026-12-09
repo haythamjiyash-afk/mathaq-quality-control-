@@ -483,7 +483,7 @@ export const AdminSettingsView: React.FC = () => {
                         ))}
                       </select>
                       <span className="font-mono-num">
-                        {d.criteriaCount ?? safeCriteria.length} / {d.targetCriteriaCount ?? 9} معيار
+                        {d.criteriaCount ?? d.targetCriteriaCount ?? 9} / {d.targetCriteriaCount ?? 9} معيار
                       </span>
                     </div>
                   </div>
@@ -941,89 +941,126 @@ export const AdminSettingsView: React.FC = () => {
       )}
 
       {/* TAB 3: Rating Thresholds & System Policies */}
-      {tab === 'settings' && settings && (
-        <form
-          onSubmit={handleSaveSettings}
-          className="bg-white rounded-xl border border-[#E6DCC8] p-5 space-y-5 max-w-3xl shadow-xs"
-        >
-          <div>
-            <label className="block text-xs font-semibold text-[#4A200D] mb-1">اسم المنشأة</label>
-            <input
-              type="text"
-              value={settings.facilityName || ''}
-              onChange={(e) => setSettings({ ...settings, facilityName: e.target.value })}
-              className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2 text-sm focus:border-[#9E1B2B] focus:outline-none"
-            />
-          </div>
-
-          <div className="space-y-2 border-t border-[#F2ECE0] pt-4">
-            <h3 className="text-sm font-bold text-[#3B1E10]">حدود تصنيف مستويات الأداء</h3>
-            <div className="space-y-2">
-              {safeThresholds.map((t: any, idx: number) => (
-                <div key={t.id ?? idx} className="grid grid-cols-3 gap-3 items-center text-xs">
-                  <input
-                    type="text"
-                    value={t.label || ''}
-                    onChange={(e) => {
-                      const next = [...safeThresholds];
-                      next[idx] = { ...t, label: e.target.value };
-                      setSettings({ ...settings, ratingThresholds: next });
-                    }}
-                    className="rounded-lg border border-[#D8CBB3] px-3 py-2"
-                  />
-                  <div className="flex items-center gap-2">
-                    <span className="text-[#6B4B3A]">الحد الأدنى (من 10):</span>
-                    <input
-                      type="number"
-                      step={0.5}
-                      min={0}
-                      max={10}
-                      value={t.minScore ?? 0}
-                      onChange={(e) => {
-                        const next = [...safeThresholds];
-                        next[idx] = { ...t, minScore: Number(e.target.value) };
-                        setSettings({ ...settings, ratingThresholds: next });
-                      }}
-                      className="w-20 rounded-lg border border-[#D8CBB3] px-2 py-2 font-mono-num text-center"
-                    />
-                  </div>
-                  <span className="text-[#6B4B3A]">اللون: {t.color || '#8E6A52'}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-2 border-t border-[#F2ECE0] pt-4 text-xs text-[#4A200D]">
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={Boolean(settings.allowSupervisorEditReturned)}
-                onChange={(e) =>
-                  setSettings({ ...settings, allowSupervisorEditReturned: e.target.checked })
-                }
-              />
-              <span>السماح للمشرف بتعديل التقرير المُعاد لإجراء تصحيحي</span>
-            </label>
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={Boolean(settings.allowSupervisorEditApproved)}
-                onChange={(e) =>
-                  setSettings({ ...settings, allowSupervisorEditApproved: e.target.checked })
-                }
-              />
-              <span>السماح للمشرف بتعديل التقرير بعد اعتماده (مع تسجيل سجل التدقيق)</span>
-            </label>
-          </div>
-
-          <button
-            type="submit"
-            className="inline-flex items-center gap-2 rounded-xl bg-[#9E1B2B] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#7F1422]"
+      {tab === 'settings' && (
+        settings ? (
+          <form
+            onSubmit={handleSaveSettings}
+            className="bg-white rounded-xl border border-[#E6DCC8] p-5 space-y-5 max-w-3xl shadow-xs"
           >
-            <Save className="w-4 h-4 text-[#E5A93B]" />
-            <span>حفظ الإعدادات</span>
-          </button>
-        </form>
+            <div>
+              <label className="block text-xs font-semibold text-[#4A200D] mb-1">اسم المنشأة</label>
+              <input
+                type="text"
+                value={settings.facilityName || ''}
+                onChange={(e) => setSettings({ ...settings, facilityName: e.target.value })}
+                className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2 text-sm focus:border-[#9E1B2B] focus:outline-none"
+              />
+            </div>
+
+            <div className="space-y-2 border-t border-[#F2ECE0] pt-4">
+              <h3 className="text-sm font-bold text-[#3B1E10]">حدود تصنيف مستويات الأداء</h3>
+              <div className="space-y-2">
+                {safeThresholds.map((t: any, idx: number) => {
+                  const colorValue =
+                    t.color === '#15803D'
+                      ? 'emerald'
+                      : t.color === '#0F766E'
+                        ? 'teal'
+                        : t.color === '#1D4ED8'
+                          ? 'blue'
+                          : t.color === '#B45309'
+                            ? 'amber'
+                            : t.color === '#B91C1C'
+                              ? 'red'
+                              : t.color || 'emerald';
+                  return (
+                    <div key={t.id ?? idx} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center text-xs">
+                      <input
+                        type="text"
+                        value={t.label || ''}
+                        onChange={(e) => {
+                          const next = [...safeThresholds];
+                          next[idx] = { ...t, label: e.target.value };
+                          setSettings({ ...settings, ratingThresholds: next });
+                        }}
+                        className="rounded-lg border border-[#D8CBB3] px-3 py-2"
+                      />
+                      <div className="flex items-center gap-2">
+                        <span className="text-[#6B4B3A]">الحد الأدنى (من 10):</span>
+                        <input
+                          type="number"
+                          step={0.5}
+                          min={0}
+                          max={10}
+                          value={t.minScore ?? 0}
+                          onChange={(e) => {
+                            const next = [...safeThresholds];
+                            next[idx] = { ...t, minScore: Number(e.target.value) };
+                            setSettings({ ...settings, ratingThresholds: next });
+                          }}
+                          className="w-20 rounded-lg border border-[#D8CBB3] px-2 py-2 font-mono-num text-center"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[#6B4B3A]">اللون:</span>
+                        <select
+                          value={colorValue}
+                          onChange={(e) => {
+                            const next = [...safeThresholds];
+                            next[idx] = { ...t, color: e.target.value };
+                            setSettings({ ...settings, ratingThresholds: next });
+                          }}
+                          className="rounded-lg border border-[#D8CBB3] bg-white px-2.5 py-2 text-xs text-[#3B1E10]"
+                        >
+                          <option value="emerald">أخضر داكن</option>
+                          <option value="teal">أخضر مائي</option>
+                          <option value="blue">أزرق</option>
+                          <option value="amber">برتقالي ذهبي</option>
+                          <option value="red">أحمر</option>
+                        </select>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t border-[#F2ECE0] pt-4 text-xs text-[#4A200D]">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.allowSupervisorEditReturned)}
+                  onChange={(e) =>
+                    setSettings({ ...settings, allowSupervisorEditReturned: e.target.checked })
+                  }
+                />
+                <span>السماح للمشرف بتعديل التقرير المُعاد لإجراء تصحيحي</span>
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.allowSupervisorEditApproved)}
+                  onChange={(e) =>
+                    setSettings({ ...settings, allowSupervisorEditApproved: e.target.checked })
+                  }
+                />
+                <span>السماح للمشرف بتعديل التقرير بعد اعتماده (مع تسجيل سجل التدقيق)</span>
+              </label>
+            </div>
+
+            <button
+              type="submit"
+              className="inline-flex items-center gap-2 rounded-xl bg-[#9E1B2B] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#7F1422]"
+            >
+              <Save className="w-4 h-4 text-[#E5A93B]" />
+              <span>حفظ الإعدادات</span>
+            </button>
+          </form>
+        ) : (
+          <div className="bg-white rounded-xl border border-[#E6DCC8] p-6 text-center text-xs text-[#6B4B3A] max-w-3xl shadow-xs">
+            جاري تحميل إعدادات النظام...
+          </div>
+        )
       )}
 
       {/* TAB 4: Backup & Restore & Audit Log */}
@@ -1075,20 +1112,28 @@ export const AdminSettingsView: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F2ECE0]">
-                  {safeAuditLogs.map((log: any, idx: number) => (
-                    <tr key={log?.id ?? idx} className="hover:bg-[#FAF7F0]/60">
-                      <td className="py-2.5 px-4 font-mono-num text-[#6B4B3A] whitespace-nowrap">
-                        {log?.createdAt || '—'}
+                  {safeAuditLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-8 text-center text-xs text-[#6B4B3A]">
+                        لا توجد عمليات مسجلة في سجل التعديلات حتى الآن
                       </td>
-                      <td className="py-2.5 px-4 font-semibold text-[#3B1E10] whitespace-nowrap">
-                        {log?.userName || '—'}
-                      </td>
-                      <td className="py-2.5 px-4 font-mono-num text-[#9E1B2B] whitespace-nowrap">
-                        {log?.action || '—'}
-                      </td>
-                      <td className="py-2.5 px-4 text-[#4A200D]">{log?.details || '—'}</td>
                     </tr>
-                  ))}
+                  ) : (
+                    safeAuditLogs.map((log: any, idx: number) => (
+                      <tr key={log?.id ?? idx} className="hover:bg-[#FAF7F0]/60">
+                        <td className="py-2.5 px-4 font-mono-num text-[#6B4B3A] whitespace-nowrap">
+                          {log?.createdAt || '—'}
+                        </td>
+                        <td className="py-2.5 px-4 font-semibold text-[#3B1E10] whitespace-nowrap">
+                          {log?.userName || '—'}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono-num text-[#9E1B2B] whitespace-nowrap">
+                          {log?.action || '—'}
+                        </td>
+                        <td className="py-2.5 px-4 text-[#4A200D]">{log?.details || '—'}</td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

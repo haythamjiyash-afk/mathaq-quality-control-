@@ -2,33 +2,56 @@ let inMemoryToken: string | null = null;
 
 const TOKEN_STORAGE_KEY = 'mathaq_auth_token_v1';
 const LOCAL_API_CACHE_KEY = 'mathaq_local_api_store_v1';
+const STATIC_CREDENTIALS_KEY = 'mathaq_static_credentials_v1';
+const STATIC_BOOTSTRAPPED_KEY = 'mathaq_static_bootstrapped_v1';
+const SECTION_SCOPE_STORAGE_KEY = 'mathaq_user_section_scopes_v1';
+
+const DEFAULT_PINS: Record<string, string> = {
+  admin: '202600',
+  production_manager: '202601',
+  'haytham.jayash': '1001',
+  haytham_jayash: '1001',
+  'akram.aljaradi': '2002',
+  akram_aljaradi: '2002',
+  'haytham.essa': '3003',
+  haytham_essa: '3003',
+  'hussam.almahya': '4004',
+  hussam_almahya: '4004',
+};
 
 const DEFAULT_DEPARTMENTS = [
-  { id: 1, name: 'المضغوط والشواية', supervisorName: 'هيثم جياش', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 2, name: 'الفحم والمضبي', supervisorName: 'هيثم جياش', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 3, name: 'البروست والبيتزا', supervisorName: 'هيثم جياش', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 4, name: 'تجميع الأرز', supervisorName: 'هيثم جياش', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 5, name: 'السفري', supervisorName: 'أكرم الجرادي', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 6, name: 'المحروقات', supervisorName: 'أكرم الجرادي', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 7, name: 'العصائر', supervisorName: 'أكرم الجرادي', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 8, name: 'التجميع الحار المحلي', supervisorName: 'حسام المحيا', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 9, name: 'التجميع البارد المحلي', supervisorName: 'حسام المحيا', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 10, name: 'تجميع العوائل', supervisorName: 'حسام المحيا', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 11, name: 'الحلويات', supervisorName: 'حسام المحيا', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 12, name: 'الأرز والدجاج والسخان', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 13, name: 'اللحوم', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 14, name: 'فرن الخبز', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 15, name: 'تقطيع الدجاج', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 16, name: 'تقطيع الخضار', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 17, name: 'الإدامات', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 18, name: 'تغذية الموظفين', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
-  { id: 19, name: 'المطبخ المركزي', supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 9, targetCriteriaCount: 9 },
+  { id: 1, code: 'DEPT-01', name: 'المضغوط والشواية', supervisorId: 101, supervisorName: 'هيثم جياش', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 2, code: 'DEPT-02', name: 'الفحم والمضبي', supervisorId: 101, supervisorName: 'هيثم جياش', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 3, code: 'DEPT-03', name: 'البروست والبيتزا', supervisorId: 101, supervisorName: 'هيثم جياش', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 4, code: 'DEPT-04', name: 'تجميع الأرز', supervisorId: 101, supervisorName: 'هيثم جياش', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 5, code: 'DEPT-05', name: 'السفري', supervisorId: 102, supervisorName: 'أكرم الجرادي', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 6, code: 'DEPT-06', name: 'المحروقات', supervisorId: 102, supervisorName: 'أكرم الجرادي', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 7, code: 'DEPT-07', name: 'العصائر', supervisorId: 102, supervisorName: 'أكرم الجرادي', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 8, code: 'DEPT-08', name: 'التجميع الحار المحلي', supervisorId: 103, supervisorName: 'حسام المحيا', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 9, code: 'DEPT-09', name: 'التجميع البارد المحلي', supervisorId: 103, supervisorName: 'حسام المحيا', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 10, code: 'DEPT-10', name: 'تجميع العوائل', supervisorId: 103, supervisorName: 'حسام المحيا', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 11, code: 'DEPT-11', name: 'الحلويات', supervisorId: 103, supervisorName: 'حسام المحيا', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 12, code: 'DEPT-12', name: 'الأرز والدجاج والسخان', supervisorId: 104, supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 13, code: 'DEPT-13', name: 'اللحوم', supervisorId: 104, supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 14, code: 'DEPT-14', name: 'فرن الخبز', supervisorId: 104, supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 15, code: 'DEPT-15', name: 'تقطيع الدجاج', supervisorId: 104, supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 16, code: 'DEPT-16', name: 'تقطيع الخضار', supervisorId: 104, supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 17, code: 'DEPT-17', name: 'الإدامات', supervisorId: 104, supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 18, code: 'DEPT-18', name: 'تغذية الموظفين', supervisorId: 104, supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
+  { id: 19, code: 'DEPT-19', name: 'المطبخ المركزي', supervisorId: 104, supervisorName: 'هيثم عيسى', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
 ];
 
 const DEFAULT_SUPERVISORS = [
   {
     id: 101,
+    userId: 2,
+    username: 'haytham.jayash',
     displayName: 'هيثم جياش',
+    phone: '',
+    notes: '',
+    isActive: true,
+    departmentIds: [1, 2, 3, 4],
+    departmentNames: ['المضغوط والشواية', 'الفحم والمضبي', 'البروست والبيتزا', 'تجميع الأرز'],
     assignedDepartmentIds: [1, 2, 3, 4],
     assignedDepartmentNames: ['المضغوط والشواية', 'الفحم والمضبي', 'البروست والبيتزا', 'تجميع الأرز'],
     evaluationsSubmittedCount: 0,
@@ -40,7 +63,14 @@ const DEFAULT_SUPERVISORS = [
   },
   {
     id: 102,
+    userId: 3,
+    username: 'akram.aljaradi',
     displayName: 'أكرم الجرادي',
+    phone: '',
+    notes: '',
+    isActive: true,
+    departmentIds: [5, 6, 7],
+    departmentNames: ['السفري', 'المحروقات', 'العصائر'],
     assignedDepartmentIds: [5, 6, 7],
     assignedDepartmentNames: ['السفري', 'المحروقات', 'العصائر'],
     evaluationsSubmittedCount: 0,
@@ -52,7 +82,14 @@ const DEFAULT_SUPERVISORS = [
   },
   {
     id: 103,
+    userId: 5,
+    username: 'hussam.almahya',
     displayName: 'حسام المحيا',
+    phone: '',
+    notes: '',
+    isActive: true,
+    departmentIds: [8, 9, 10, 11],
+    departmentNames: ['التجميع الحار المحلي', 'التجميع البارد المحلي', 'تجميع العوائل', 'الحلويات'],
     assignedDepartmentIds: [8, 9, 10, 11],
     assignedDepartmentNames: ['التجميع الحار المحلي', 'التجميع البارد المحلي', 'تجميع العوائل', 'الحلويات'],
     evaluationsSubmittedCount: 0,
@@ -64,7 +101,23 @@ const DEFAULT_SUPERVISORS = [
   },
   {
     id: 104,
+    userId: 4,
+    username: 'haytham.essa',
     displayName: 'هيثم عيسى',
+    phone: '',
+    notes: '',
+    isActive: true,
+    departmentIds: [12, 13, 14, 15, 16, 17, 18, 19],
+    departmentNames: [
+      'الأرز والدجاج والسخان',
+      'اللحوم',
+      'فرن الخبز',
+      'تقطيع الدجاج',
+      'تقطيع الخضار',
+      'الإدامات',
+      'تغذية الموظفين',
+      'المطبخ المركزي',
+    ],
     assignedDepartmentIds: [12, 13, 14, 15, 16, 17, 18, 19],
     assignedDepartmentNames: [
       'الأرز والدجاج والسخان',
@@ -86,12 +139,12 @@ const DEFAULT_SUPERVISORS = [
 ];
 
 const DEFAULT_ACCOUNTS = [
-  { id: 1, username: 'admin', fullName: 'مدير النظام', role: 'admin', isActive: true, active: true, departmentIds: [], departmentNames: [] },
-  { id: 2, username: 'production_manager', fullName: 'مسؤول الإنتاج', role: 'production_manager', isActive: true, active: true, departmentIds: [], departmentNames: [] },
-  { id: 3, username: 'haytham_jayash', fullName: 'هيثم جياش', role: 'supervisor', isActive: true, active: true, departmentIds: [1, 2, 3, 4], departmentNames: ['المضغوط والشواية', 'الفحم والمضبي', 'البروست والبيتزا', 'تجميع الأرز'] },
-  { id: 4, username: 'akram_aljaradi', fullName: 'أكرم الجرادي', role: 'supervisor', isActive: true, active: true, departmentIds: [5, 6, 7], departmentNames: ['السفري', 'المحروقات', 'العصائر'] },
-  { id: 5, username: 'hussam_almahya', fullName: 'حسام المحيا', role: 'supervisor', isActive: true, active: true, departmentIds: [8, 9, 10, 11], departmentNames: ['التجميع الحار المحلي', 'التجميع البارد المحلي', 'تجميع العوائل', 'الحلويات'] },
-  { id: 6, username: 'haytham_essa', fullName: 'هيثم عيسى', role: 'supervisor', isActive: true, active: true, departmentIds: [12, 13, 14, 15, 16, 17, 18, 19], departmentNames: ['الأرز والدجاج والسخان', 'اللحوم', 'فرن الخبز', 'تقطيع الدجاج', 'تقطيع الخضار', 'الإدامات', 'تغذية الموظفين', 'المطبخ المركزي'] },
+  { id: 1, username: 'admin', fullName: 'مدير النظام', role: 'admin', supervisorId: null, isActive: true, active: true, departmentIds: [], departmentNames: [] },
+  { id: 6, username: 'production_manager', fullName: 'مسؤول الإنتاج', role: 'production_manager', supervisorId: null, isActive: true, active: true, departmentIds: [], departmentNames: [] },
+  { id: 2, username: 'haytham.jayash', fullName: 'هيثم جياش', role: 'supervisor', supervisorId: 101, isActive: true, active: true, departmentIds: [1, 2, 3, 4], departmentNames: ['المضغوط والشواية', 'الفحم والمضبي', 'البروست والبيتزا', 'تجميع الأرز'] },
+  { id: 3, username: 'akram.aljaradi', fullName: 'أكرم الجرادي', role: 'supervisor', supervisorId: 102, isActive: true, active: true, departmentIds: [5, 6, 7], departmentNames: ['السفري', 'المحروقات', 'العصائر'] },
+  { id: 4, username: 'haytham.essa', fullName: 'هيثم عيسى', role: 'supervisor', supervisorId: 104, isActive: true, active: true, departmentIds: [12, 13, 14, 15, 16, 17, 18, 19], departmentNames: ['الأرز والدجاج والسخان', 'اللحوم', 'فرن الخبز', 'تقطيع الدجاج', 'تقطيع الخضار', 'الإدامات', 'تغذية الموظفين', 'المطبخ المركزي'] },
+  { id: 5, username: 'hussam.almahya', fullName: 'حسام المحيا', role: 'supervisor', supervisorId: 103, isActive: true, active: true, departmentIds: [8, 9, 10, 11], departmentNames: ['التجميع الحار المحلي', 'التجميع البارد المحلي', 'تجميع العوائل', 'الحلويات'] },
 ];
 
 const DEFAULT_SETTINGS = {
@@ -99,22 +152,37 @@ const DEFAULT_SETTINGS = {
   allowSupervisorEditReturned: true,
   allowSupervisorEditApproved: false,
   ratingThresholds: [
-    { id: 1, label: 'ممتاز', minScore: 9, color: '#15803D' },
-    { id: 2, label: 'جيد جدًا', minScore: 8, color: '#1D4ED8' },
-    { id: 3, label: 'جيد', minScore: 7, color: '#0F766E' },
-    { id: 4, label: 'مقبول', minScore: 6, color: '#B45309' },
-    { id: 5, label: 'يحتاج إلى تحسين', minScore: 0, color: '#9E1B2B' },
+    { id: 'excellent', label: 'ممتاز', minScore: 9, color: 'emerald' },
+    { id: 'very_good', label: 'جيد جدًا', minScore: 8, color: 'teal' },
+    { id: 'good', label: 'جيد', minScore: 7, color: 'blue' },
+    { id: 'acceptable', label: 'مقبول', minScore: 6, color: 'amber' },
+    { id: 'needs_improvement', label: 'يحتاج إلى تحسين', minScore: 0, color: 'red' },
   ],
 };
 
+function toLocalDateStr(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 function buildDepartmentCriteria(deptId: number, deptName: string) {
-  return Array.from({ length: 9 }, (_, i) => ({
+  const defaults = [
+    { title: 'النظافة العامة والسلامة الغذائية', description: `الالتزام بالنظافة الشخصية ونظافة الأسطح والأدوات في قسم ${deptName}` },
+    { title: 'جودة التحضير والمذاق والالتزام بالوصفة', description: `تطابق الطعم والقوام والأوزان مع الوصفة القياسية لقسم ${deptName}` },
+    { title: 'سرعة الإنجاز وانسيابية التشغيل', description: `كفاءة التجهيز وتغطية الطلبات خلال الذروة دون تأخير في ${deptName}` },
+    { title: 'التغليف والوزن والتقديم المطابق للمعايير', description: `سلامة التغليف ونظافة العرض ودقة الكميات في ${deptName}` },
+    { title: 'انضباط الطاقم والزي والمعدات', description: `التزام فريق العمل بالزي الرسمي ومعدات السلامة والتعليمات التشغيلية` },
+  ];
+  return defaults.map((c, i) => ({
     id: deptId * 100 + (i + 1),
     departmentId: deptId,
     sortOrder: i + 1,
-    title: `معيار ${i + 1} — ${deptName}`,
-    description: `تقييم الالتزام التشغيلي والجودة للمعيار رقم ${i + 1} في قسم ${deptName}`,
+    title: c.title,
+    description: c.description,
     isRequired: true,
+    isActive: true,
     maxScore: 10,
   }));
 }
@@ -136,6 +204,122 @@ function writeLocalStore(store: Record<string, any>): void {
   } catch {
     // تجاهل أخطاء التخزين
   }
+}
+
+function readStaticCredentials(): Record<string, string> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(STATIC_CREDENTIALS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStaticCredentials(creds: Record<string, string>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(STATIC_CREDENTIALS_KEY, JSON.stringify(creds));
+  } catch {
+    // ignore
+  }
+}
+
+function updateUserSectionScopeStorage(username: string, deptNames: string[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem(SECTION_SCOPE_STORAGE_KEY);
+    const scopes = raw ? JSON.parse(raw) : {};
+    scopes[username] = deptNames;
+    localStorage.setItem(SECTION_SCOPE_STORAGE_KEY, JSON.stringify(scopes));
+  } catch {
+    // ignore
+  }
+}
+
+function appendAuditLog(
+  store: Record<string, any>,
+  action: string,
+  entityType: string,
+  entityId: string | number,
+  details: string
+): void {
+  const actor = resolveSessionUser(store);
+  const logs = Array.isArray(store['/api/admin/audit-logs']) ? store['/api/admin/audit-logs'] : [];
+  const entry = {
+    id: Date.now(),
+    userId: actor?.id ?? 0,
+    userName: actor?.fullName || 'النظام',
+    userRole: actor?.role || 'system',
+    action,
+    entityType,
+    entityId: String(entityId),
+    details,
+    createdAt: new Date().toISOString().replace('T', ' ').slice(0, 19),
+  };
+  store['/api/admin/audit-logs'] = [entry, ...logs].slice(0, 200);
+}
+
+function normalizeUsernameAlias(u: string): string {
+  return u.trim().toLowerCase().replace(/_/g, '.');
+}
+
+function getUsersList(store: Record<string, any>): any[] {
+  return Array.isArray(store['/api/admin/users']) ? store['/api/admin/users'] : [...DEFAULT_ACCOUNTS];
+}
+
+function getDepartmentsList(store: Record<string, any>): any[] {
+  return Array.isArray(store['/api/departments']) ? store['/api/departments'] : [...DEFAULT_DEPARTMENTS];
+}
+
+function getSupervisorsList(store: Record<string, any>): any[] {
+  return Array.isArray(store['/api/supervisors']) ? store['/api/supervisors'] : [...DEFAULT_SUPERVISORS];
+}
+
+function getCriteriaMap(store: Record<string, any>): Record<string, any[]> {
+  if (store['/api/criteria_by_dept'] && typeof store['/api/criteria_by_dept'] === 'object') {
+    return store['/api/criteria_by_dept'];
+  }
+  return {};
+}
+
+function getDeptCriteria(store: Record<string, any>, deptId: number): any[] {
+  const map = getCriteriaMap(store);
+  const key = String(deptId);
+  if (Array.isArray(map[key])) {
+    return map[key];
+  }
+  const depts = getDepartmentsList(store);
+  const dept = depts.find((d) => Number(d.id) === deptId);
+  return buildDepartmentCriteria(deptId, dept?.name || `قسم ${deptId}`);
+}
+
+function resolveSessionUser(store: Record<string, any>): any | null {
+  const token = getAuthToken();
+  if (!token || !token.startsWith('static-session-')) return null;
+  const rawUsername = token.slice('static-session-'.length).trim();
+  if (!rawUsername) return null;
+
+  const users = getUsersList(store);
+  const alias = normalizeUsernameAlias(rawUsername);
+  const found = users.find(
+    (u) =>
+      u.username.toLowerCase() === rawUsername.toLowerCase() ||
+      normalizeUsernameAlias(u.username) === alias
+  );
+  if (found) {
+    if (found.isActive === false || found.active === false) return null;
+    return {
+      id: found.id,
+      username: found.username,
+      fullName: found.fullName,
+      role: found.role,
+      supervisorId: found.supervisorId ?? null,
+      isActive: true,
+      departmentNames: Array.isArray(found.departmentNames) ? found.departmentNames : [],
+    };
+  }
+  return null;
 }
 
 export function clearLocalApiCache(): void {
@@ -182,7 +366,7 @@ function parseBodySafely(body: BodyInit | null | undefined): any {
 }
 
 function buildDashboardPayload(store: Record<string, any>) {
-  const departments = Array.isArray(store['/api/departments']) ? store['/api/departments'] : DEFAULT_DEPARTMENTS;
+  const departments = getDepartmentsList(store).filter((d: any) => (d.isActive ?? d.active ?? true) !== false);
   const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
   const actions = Array.isArray(store['/api/corrective-actions']) ? store['/api/corrective-actions'] : [];
   const submittedReports = reports.filter((r: any) => r?.status && r.status !== 'draft');
@@ -196,6 +380,8 @@ function buildDashboardPayload(store: Record<string, any>) {
     validScores.length > 0
       ? Number((validScores.reduce((a: number, b: number) => a + b, 0) / validScores.length).toFixed(2))
       : null;
+
+  const todayStr = toLocalDateStr(new Date());
 
   const departmentRows = departments.map((dept: any) => {
     const deptReports = submittedReports.filter((r: any) => Number(r?.departmentId) === Number(dept.id));
@@ -224,25 +410,31 @@ function buildDashboardPayload(store: Record<string, any>) {
 
     const ratingColor =
       avg === null
-        ? '#8E6A52'
+        ? null
         : avg >= 9
-        ? '#15803D'
+        ? 'emerald'
+        : avg >= 8
+        ? 'teal'
         : avg >= 7
-        ? '#0F766E'
+        ? 'blue'
         : avg >= 6
-        ? '#B45309'
-        : '#9E1B2B';
+        ? 'amber'
+        : 'red';
 
     const lastRep = count > 0 ? deptReports[deptReports.length - 1] : null;
     const openActions = actions.filter(
-      (a: any) => Number(a?.departmentId) === Number(dept.id) && a?.status !== 'مكتمل' && a?.status !== 'closed'
+      (a: any) => Number(a?.departmentId) === Number(dept.id) && a?.status !== 'completed'
     );
+    const overdueCountForDept = openActions.filter(
+      (a: any) => a?.targetDate && String(a.targetDate) < todayStr
+    ).length;
 
     return {
       departmentId: dept.id,
       departmentName: dept.name,
       supervisorName: dept.supervisorName || 'غير معيّن',
       evaluationsCount: count,
+      approvedCount: deptReports.filter((r: any) => r?.status === 'approved').length,
       averageScore: avg,
       averagePercentage: avg !== null ? Number(((avg / 10) * 100).toFixed(1)) : null,
       ratingLabel,
@@ -250,7 +442,7 @@ function buildDashboardPayload(store: Record<string, any>) {
       lastEvaluationDate: lastRep?.evaluationDate || null,
       topHighlightNote: lastRep?.notes || 'بانتظار تسجيل أول تقييم',
       openCorrectiveActions: openActions.length,
-      overdueCorrectiveActions: 0,
+      overdueCorrectiveActions: overdueCountForDept,
     };
   });
 
@@ -261,11 +453,8 @@ function buildDashboardPayload(store: Record<string, any>) {
     .sort((a: any, b: any) => a.averageScore - b.averageScore);
 
   const now = new Date();
-  const toLocalStr = (d: Date) =>
-    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const todayStr = toLocalStr(now);
-  const startWeekStr = toLocalStr(new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000));
-  const startMonthStr = toLocalStr(new Date(now.getTime() - 29 * 24 * 60 * 60 * 1000));
+  const startWeekStr = toLocalDateStr(new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000));
+  const startMonthStr = toLocalDateStr(new Date(now.getTime() - 29 * 24 * 60 * 60 * 1000));
 
   const dailySubmitted = submittedReports.filter((r: any) => r?.evaluationDate === todayStr);
   const weeklySubmitted = submittedReports.filter(
@@ -275,56 +464,118 @@ function buildDashboardPayload(store: Record<string, any>) {
     (r: any) => r?.evaluationDate >= startMonthStr && r?.evaluationDate <= todayStr
   );
 
+  const overdueActions = actions
+    .filter((a: any) => a?.status !== 'completed' && a?.targetDate && String(a.targetDate) < todayStr)
+    .map((a: any) => ({ ...a, isOverdue: true }));
+
   return {
     kpis: {
       facilityAverageScore: facilityAvg,
       facilityAveragePercentage: facilityAvg !== null ? Number(((facilityAvg / 10) * 100).toFixed(1)) : null,
-      totalActiveDepartments: departments.filter((d: any) => (d.isActive ?? d.active ?? true) !== false).length,
+      totalActiveDepartments: departments.length,
       submittedReportsCount: submittedReports.length,
       approvedReportsCount: approvedReports.length,
       dailyReportsCount: dailySubmitted.length,
       weeklyReportsCount: weeklySubmitted.length,
       monthlyReportsCount: monthlySubmitted.length,
+      openActionsCount: actions.filter((a: any) => a?.status !== 'completed').length,
+      overdueActionsCount: overdueActions.length,
     },
     topDepartments,
     needsImprovementDepartments,
     departmentRows,
     trendSeries: [],
-    overdueActions: [],
+    overdueActions,
   };
 }
 
 function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<string, any>): any {
-  if (cleanPath in store) return store[cleanPath];
+  if (cleanPath === '/api/health') {
+    return { ok: true, timestamp: new Date().toISOString() };
+  }
+
+  if (cleanPath === '/api/auth/status') {
+    const users = getUsersList(store).filter((u) => (u.isActive ?? u.active ?? true) !== false);
+    const isBootstrapped =
+      typeof localStorage === 'undefined' ||
+      localStorage.getItem(STATIC_BOOTSTRAPPED_KEY) !== 'false';
+    return {
+      bootstrapped: isBootstrapped,
+      accounts: users.map((u) => ({
+        username: u.username,
+        fullName: u.fullName,
+        role: u.role,
+      })),
+    };
+  }
+
+  if (cleanPath === '/api/auth/me') {
+    const user = resolveSessionUser(store);
+    if (!user) {
+      throw new Error('انتهت جلسة الدخول، يرجى إعادة تسجيل الدخول');
+    }
+    return { user };
+  }
 
   if (cleanPath.startsWith('/api/dashboard')) return buildDashboardPayload(store);
 
   if (cleanPath === '/api/departments') {
-    return { departments: DEFAULT_DEPARTMENTS, items: DEFAULT_DEPARTMENTS };
+    const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
+    const includeInactive = new URLSearchParams(queryPart).get('includeInactive') === 'true';
+    const criteriaMap = getCriteriaMap(store);
+    const list = getDepartmentsList(store)
+      .filter((d) => includeInactive || (d.isActive ?? d.active ?? true) !== false)
+      .map((d) => {
+        const customCrit = criteriaMap[String(d.id)];
+        return {
+          ...d,
+          criteriaCount: Array.isArray(customCrit) ? customCrit.length : d.criteriaCount ?? 5,
+        };
+      });
+    return { departments: list, items: list };
   }
 
   const critMatch = cleanPath.match(/^\/api\/departments\/(\d+)\/criteria$/);
   if (critMatch) {
     const deptId = Number(critMatch[1]);
-    const dept = DEFAULT_DEPARTMENTS.find((d) => d.id === deptId);
-    const list = buildDepartmentCriteria(deptId, dept?.name || `قسم ${deptId}`);
-    return { criteria: list, items: list };
+    const list = getDeptCriteria(store, deptId);
+    const map = getCriteriaMap(store);
+    return { criteria: list, items: list, isCustomized: Array.isArray(map[String(deptId)]) };
   }
 
   if (cleanPath === '/api/supervisors') {
-    return { supervisors: DEFAULT_SUPERVISORS, items: DEFAULT_SUPERVISORS };
+    const list = getSupervisorsList(store);
+    return { supervisors: list, items: list };
   }
 
   if (cleanPath === '/api/admin/users' || cleanPath === '/api/users' || cleanPath === '/api/accounts') {
-    return { users: DEFAULT_ACCOUNTS, accounts: DEFAULT_ACCOUNTS, items: DEFAULT_ACCOUNTS };
+    const users = getUsersList(store);
+    return { users, accounts: users, items: users };
   }
 
   if (cleanPath === '/api/settings') {
-    return { settings: DEFAULT_SETTINGS };
+    const settings = store['/api/settings']?.settings || DEFAULT_SETTINGS;
+    return { settings };
   }
 
   if (cleanPath === '/api/admin/audit-logs') {
-    return { logs: [] };
+    const logs = Array.isArray(store['/api/admin/audit-logs']) ? store['/api/admin/audit-logs'] : [];
+    return { logs };
+  }
+
+  if (cleanPath === '/api/admin/backup') {
+    return {
+      exportedAt: new Date().toISOString(),
+      version: 1,
+      settings: store['/api/settings']?.settings || DEFAULT_SETTINGS,
+      departments: getDepartmentsList(store),
+      criteriaByDept: getCriteriaMap(store),
+      users: getUsersList(store),
+      supervisors: getSupervisorsList(store),
+      reports: Array.isArray(store['/api/reports']) ? store['/api/reports'] : [],
+      correctiveActions: Array.isArray(store['/api/corrective-actions']) ? store['/api/corrective-actions'] : [],
+      auditLogs: Array.isArray(store['/api/admin/audit-logs']) ? store['/api/admin/audit-logs'] : [],
+    };
   }
 
   if (cleanPath === '/api/reports/check-duplicate') {
@@ -349,19 +600,33 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
     };
   }
 
-  if (cleanPath === '/api/reports' || cleanPath.startsWith('/api/reports/')) {
+  const singleReportMatch = cleanPath.match(/^\/api\/reports\/(\d+)$/);
+  if (singleReportMatch) {
+    const repId = Number(singleReportMatch[1]);
+    const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
+    const found = reports.find((r: any) => Number(r?.id) === repId) || null;
+    return { report: found };
+  }
+
+  if (cleanPath === '/api/reports') {
     const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
     return { reports, items: reports, evaluations: reports };
   }
 
   if (cleanPath === '/api/corrective-actions') {
-    const actions = Array.isArray(store['/api/corrective-actions']) ? store['/api/corrective-actions'] : [];
+    const todayStr = toLocalDateStr(new Date());
+    const actions = (Array.isArray(store['/api/corrective-actions']) ? store['/api/corrective-actions'] : []).map(
+      (a: any) => ({
+        ...a,
+        isOverdue: a.status !== 'completed' && Boolean(a.targetDate) && String(a.targetDate) < todayStr,
+      })
+    );
     return { actions, items: actions };
   }
 
   if (cleanPath === '/api/analytics/summary') {
     const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
-    const targetDate = new URLSearchParams(queryPart).get('date') || new Date().toISOString().slice(0, 10);
+    const targetDate = new URLSearchParams(queryPart).get('date') || toLocalDateStr(new Date());
     const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
     const dailyReports = reports.filter(
       (r: any) => r && r.status !== 'draft' && r.evaluationDate === targetDate
@@ -372,7 +637,7 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
       weekly: {
         startDate: targetDate,
         totalEvaluations: reports.length,
-        departments: DEFAULT_DEPARTMENTS.map((d) => ({
+        departments: getDepartmentsList(store).map((d) => ({
           departmentId: d.id,
           departmentName: d.name,
           evaluationsCount: 0,
@@ -385,7 +650,7 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
       monthly: {
         startDate: targetDate,
         totalEvaluations: reports.length,
-        departments: DEFAULT_DEPARTMENTS.map((d) => ({
+        departments: getDepartmentsList(store).map((d) => ({
           departmentId: d.id,
           departmentName: d.name,
           evaluationsCount: 0,
@@ -396,10 +661,11 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
         })),
         recommendations: [],
       },
-      supervisors: DEFAULT_SUPERVISORS,
+      supervisors: getSupervisorsList(store),
     };
   }
 
+  if (cleanPath in store) return store[cleanPath];
   return { ok: true, items: [], data: [] };
 }
 
@@ -413,37 +679,486 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
     return getFallbackForGet(cleanPath, path, store) as T;
   }
 
+  // Auth logout
+  if (cleanPath === '/api/auth/logout') {
+    setAuthToken(null);
+    return { ok: true } as unknown as T;
+  }
+
+  // Change own password
+  if (cleanPath === '/api/auth/change-password' && parsedBody && typeof parsedBody === 'object') {
+    const user = resolveSessionUser(store);
+    if (!user) {
+      throw new Error('يرجى تسجيل الدخول أولاً');
+    }
+    const { currentPassword, newPassword } = parsedBody as {
+      currentPassword?: string;
+      newPassword?: string;
+    };
+    const trimmedNew = (newPassword || '').trim();
+    if (trimmedNew.length < 6) {
+      throw new Error('يجب أن تكون كلمة المرور الجديدة 6 أحرف على الأقل');
+    }
+    const creds = readStaticCredentials();
+    const expected = creds[user.username] || DEFAULT_PINS[user.username] || DEFAULT_PINS[normalizeUsernameAlias(user.username)];
+    if (expected && currentPassword !== expected) {
+      throw new Error('كلمة المرور الحالية غير صحيحة');
+    }
+    creds[user.username] = trimmedNew;
+    writeStaticCredentials(creds);
+    appendAuditLog(store, 'CHANGE_PASSWORD', 'user', user.id, `تغيير كلمة المرور للحساب (${user.username})`);
+    writeLocalStore(store);
+    return { ok: true, message: 'تم تحديث كلمة المرور بنجاح' } as unknown as T;
+  }
+
+  // Settings
   if (cleanPath === '/api/settings' && parsedBody && typeof parsedBody === 'object') {
     const updated = { ...DEFAULT_SETTINGS, ...(store['/api/settings']?.settings || {}), ...parsedBody };
     store['/api/settings'] = { settings: updated };
+    appendAuditLog(store, 'UPDATE_SETTINGS', 'settings', 'system_config', 'تحديث إعدادات النظام وحدود التصنيف');
     writeLocalStore(store);
     return { ok: true, settings: updated } as unknown as T;
   }
 
-  const listKey =
-    cleanPath === '/api/departments'
-      ? '/api/departments'
-      : cleanPath === '/api/admin/users' || cleanPath === '/api/users'
-      ? '/api/admin/users'
-      : cleanPath === '/api/reports'
-      ? '/api/reports'
-      : cleanPath === '/api/corrective-actions'
-      ? '/api/corrective-actions'
-      : null;
-
-  if (listKey && parsedBody && typeof parsedBody === 'object') {
-    const baseList =
-      listKey === '/api/departments'
-        ? [...DEFAULT_DEPARTMENTS]
-        : listKey === '/api/admin/users'
-        ? [...DEFAULT_ACCOUNTS]
-        : [];
-    const current = Array.isArray(store[listKey]) ? store[listKey] : baseList;
-    const newItem = { id: parsedBody.id || Date.now(), ...parsedBody, createdAt: new Date().toISOString() };
-    const nextList = [...current, newItem];
-    store[listKey] = nextList;
+  // Backup restore
+  if (cleanPath === '/api/admin/restore' && parsedBody && typeof parsedBody === 'object') {
+    if (parsedBody.settings) store['/api/settings'] = { settings: parsedBody.settings };
+    if (Array.isArray(parsedBody.departments)) store['/api/departments'] = parsedBody.departments;
+    if (parsedBody.criteriaByDept && typeof parsedBody.criteriaByDept === 'object') {
+      store['/api/criteria_by_dept'] = parsedBody.criteriaByDept;
+    }
+    if (Array.isArray(parsedBody.users)) store['/api/admin/users'] = parsedBody.users;
+    if (Array.isArray(parsedBody.supervisors)) store['/api/supervisors'] = parsedBody.supervisors;
+    if (Array.isArray(parsedBody.reports)) store['/api/reports'] = parsedBody.reports;
+    if (Array.isArray(parsedBody.correctiveActions)) store['/api/corrective-actions'] = parsedBody.correctiveActions;
+    appendAuditLog(store, 'RESTORE_BACKUP', 'system', 'restore', 'استعادة البيانات من نسخة احتياطية');
     writeLocalStore(store);
-    return { ok: true, item: newItem, ...newItem, items: nextList } as unknown as T;
+    return { ok: true } as unknown as T;
+  }
+
+  // Departments CRUD
+  if (cleanPath === '/api/departments' && method === 'POST' && parsedBody && typeof parsedBody === 'object') {
+    const depts = getDepartmentsList(store);
+    const supervisors = getSupervisorsList(store);
+    const sup = supervisors.find((s) => Number(s.id) === Number(parsedBody.supervisorId));
+    const nextId = depts.reduce((m, d) => Math.max(m, Number(d.id) || 0), 0) + 1;
+    const newDept = {
+      id: nextId,
+      code: `DEPT-${String(nextId).padStart(2, '0')}`,
+      name: String(parsedBody.name || '').trim(),
+      supervisorId: sup ? sup.id : null,
+      supervisorName: sup ? sup.displayName : null,
+      isActive: true,
+      active: true,
+      criteriaCount: 5,
+      targetCriteriaCount: Number(parsedBody.targetCriteriaCount) || 9,
+    };
+    store['/api/departments'] = [...depts, newDept];
+    appendAuditLog(store, 'CREATE_DEPARTMENT', 'department', nextId, `إضافة قسم ${newDept.name}`);
+    writeLocalStore(store);
+    return { ok: true, department: newDept } as unknown as T;
+  }
+
+  const updateDeptMatch = cleanPath.match(/^\/api\/departments\/(\d+)$/);
+  if (updateDeptMatch && method === 'PUT' && parsedBody && typeof parsedBody === 'object') {
+    const deptId = Number(updateDeptMatch[1]);
+    const depts = getDepartmentsList(store);
+    const supervisors = getSupervisorsList(store);
+    const sup =
+      parsedBody.supervisorId !== undefined && parsedBody.supervisorId !== null
+        ? supervisors.find((s) => Number(s.id) === Number(parsedBody.supervisorId))
+        : null;
+    const nextDepts = depts.map((d) => {
+      if (Number(d.id) !== deptId) return d;
+      const isActive = parsedBody.isActive ?? d.isActive ?? true;
+      return {
+        ...d,
+        name: parsedBody.name ?? d.name,
+        isActive,
+        active: isActive,
+        supervisorId: parsedBody.supervisorId !== undefined ? parsedBody.supervisorId : d.supervisorId,
+        supervisorName:
+          parsedBody.supervisorId !== undefined
+            ? sup?.displayName || null
+            : d.supervisorName,
+        targetCriteriaCount: parsedBody.targetCriteriaCount ?? d.targetCriteriaCount,
+      };
+    });
+    store['/api/departments'] = nextDepts;
+    appendAuditLog(store, 'UPDATE_DEPARTMENT', 'department', deptId, `تحديث بيانات القسم #${deptId}`);
+    writeLocalStore(store);
+    return { ok: true } as unknown as T;
+  }
+
+  // Criteria Reorder
+  const reorderCritMatch = cleanPath.match(/^\/api\/departments\/(\d+)\/criteria\/reorder$/);
+  if (reorderCritMatch && method === 'PUT' && Array.isArray(parsedBody?.orderedIds)) {
+    const deptId = Number(reorderCritMatch[1]);
+    const current = getDeptCriteria(store, deptId);
+    const byId = new Map(current.map((c) => [Number(c.id), c]));
+    const reordered = (parsedBody.orderedIds as number[])
+      .map((id, idx) => {
+        const item = byId.get(Number(id));
+        return item ? { ...item, sortOrder: idx + 1 } : null;
+      })
+      .filter(Boolean);
+    const map = getCriteriaMap(store);
+    map[String(deptId)] = reordered;
+    store['/api/criteria_by_dept'] = map;
+    writeLocalStore(store);
+    return { ok: true, criteria: reordered } as unknown as T;
+  }
+
+  // Add Criterion
+  const addCritMatch = cleanPath.match(/^\/api\/departments\/(\d+)\/criteria$/);
+  if (addCritMatch && method === 'POST' && parsedBody && typeof parsedBody === 'object') {
+    const deptId = Number(addCritMatch[1]);
+    const current = getDeptCriteria(store, deptId);
+    const nextId = Date.now();
+    const newCrit = {
+      id: nextId,
+      departmentId: deptId,
+      title: String(parsedBody.title || '').trim(),
+      description: String(parsedBody.description || '').trim(),
+      sortOrder: current.length + 1,
+      isRequired: parsedBody.isRequired !== false,
+      isActive: true,
+      maxScore: 10,
+    };
+    const nextList = [...current, newCrit];
+    const map = getCriteriaMap(store);
+    map[String(deptId)] = nextList;
+    store['/api/criteria_by_dept'] = map;
+    store['/api/departments'] = getDepartmentsList(store).map((d) =>
+      Number(d.id) === deptId ? { ...d, criteriaCount: nextList.length } : d
+    );
+    appendAuditLog(store, 'CREATE_CRITERION', 'criterion', nextId, `إضافة معيار: ${newCrit.title}`);
+    writeLocalStore(store);
+    return { ok: true, criterion: newCrit } as unknown as T;
+  }
+
+  // Update / Delete Criterion
+  const critItemMatch = cleanPath.match(/^\/api\/criteria\/(\d+)$/);
+  if (critItemMatch && (method === 'PUT' || method === 'DELETE')) {
+    const critId = Number(critItemMatch[1]);
+    const map = { ...getCriteriaMap(store) };
+    // Ensure we materialize criteria if not already materialized
+    const depts = getDepartmentsList(store);
+    for (const d of depts) {
+      const list = map[String(d.id)] || getDeptCriteria(store, Number(d.id));
+      const idx = list.findIndex((c: any) => Number(c.id) === critId);
+      if (idx !== -1) {
+        if (method === 'DELETE') {
+          const updated = list
+            .filter((c: any) => Number(c.id) !== critId)
+            .map((c: any, i: number) => ({ ...c, sortOrder: i + 1 }));
+          map[String(d.id)] = updated;
+          store['/api/departments'] = depts.map((dept) =>
+            Number(dept.id) === Number(d.id) ? { ...dept, criteriaCount: updated.length } : dept
+          );
+        } else if (parsedBody && typeof parsedBody === 'object') {
+          const updated = list.map((c: any) =>
+            Number(c.id) === critId
+              ? {
+                  ...c,
+                  title: parsedBody.title ?? c.title,
+                  description: parsedBody.description ?? c.description,
+                  isRequired: parsedBody.isRequired ?? c.isRequired,
+                }
+              : c
+          );
+          map[String(d.id)] = updated;
+        }
+        store['/api/criteria_by_dept'] = map;
+        appendAuditLog(
+          store,
+          method === 'DELETE' ? 'DELETE_CRITERION' : 'UPDATE_CRITERION',
+          'criterion',
+          critId,
+          method === 'DELETE' ? `حذف معيار #${critId}` : `تحديث معيار #${critId}`
+        );
+        writeLocalStore(store);
+        return { ok: true } as unknown as T;
+      }
+    }
+    return { ok: true } as unknown as T;
+  }
+
+  // Users CRUD
+  if (
+    (cleanPath === '/api/admin/users' || cleanPath === '/api/users') &&
+    method === 'POST' &&
+    parsedBody &&
+    typeof parsedBody === 'object'
+  ) {
+    const users = getUsersList(store);
+    const username = String(parsedBody.username || '').trim();
+    if (!username) throw new Error('يرجى إدخال اسم المستخدم');
+    if (users.some((u) => normalizeUsernameAlias(u.username) === normalizeUsernameAlias(username))) {
+      throw new Error('اسم المستخدم مسجل مسبقاً');
+    }
+    const depts = getDepartmentsList(store);
+    const deptIds: number[] = Array.isArray(parsedBody.departmentIds)
+      ? parsedBody.departmentIds.map(Number)
+      : [];
+    const deptNames = depts
+      .filter((d) => deptIds.includes(Number(d.id)))
+      .map((d) => d.name);
+    const nextId = users.reduce((m, u) => Math.max(m, Number(u.id) || 0), 0) + 1;
+    const supervisorId = parsedBody.role === 'supervisor' ? 100 + nextId : null;
+    const newUser = {
+      id: nextId,
+      username,
+      fullName: String(parsedBody.fullName || username).trim(),
+      role: parsedBody.role || 'supervisor',
+      supervisorId,
+      isActive: true,
+      active: true,
+      departmentIds: parsedBody.role === 'supervisor' ? deptIds : [],
+      departmentNames: parsedBody.role === 'supervisor' ? deptNames : [],
+    };
+    store['/api/admin/users'] = [...users, newUser];
+    if (parsedBody.password) {
+      const creds = readStaticCredentials();
+      creds[username] = String(parsedBody.password).trim();
+      writeStaticCredentials(creds);
+    }
+    if (newUser.role === 'supervisor') {
+      updateUserSectionScopeStorage(username, newUser.departmentNames);
+      const sups = getSupervisorsList(store);
+      store['/api/supervisors'] = [
+        ...sups,
+        {
+          id: supervisorId,
+          userId: nextId,
+          username,
+          displayName: newUser.fullName,
+          phone: '',
+          notes: '',
+          isActive: true,
+          departmentIds: deptIds,
+          departmentNames: deptNames,
+          assignedDepartmentIds: deptIds,
+          assignedDepartmentNames: deptNames,
+          evaluationsSubmittedCount: 0,
+          activeMonitoringDaysCount: 0,
+          approvedReportsCount: 0,
+          departmentsAverageScore: null,
+          departmentsAveragePercentage: null,
+          lastSubmissionDate: null,
+        },
+      ];
+    }
+    appendAuditLog(store, 'CREATE_USER', 'user', nextId, `إنشاء حساب ${newUser.fullName} (${username})`);
+    writeLocalStore(store);
+    return { ok: true, user: newUser } as unknown as T;
+  }
+
+  const updateUserMatch = cleanPath.match(/^\/api\/admin\/users\/(\d+)$/);
+  if (updateUserMatch && method === 'PUT' && parsedBody && typeof parsedBody === 'object') {
+    const userId = Number(updateUserMatch[1]);
+    const users = getUsersList(store);
+    const depts = getDepartmentsList(store);
+    let targetUsername = '';
+    const nextUsers = users.map((u) => {
+      if (Number(u.id) !== userId) return u;
+      targetUsername = u.username;
+      const role = parsedBody.role ?? u.role;
+      const deptIds: number[] =
+        role === 'supervisor'
+          ? Array.isArray(parsedBody.departmentIds)
+            ? parsedBody.departmentIds.map(Number)
+            : u.departmentIds || []
+          : [];
+      const deptNames = depts.filter((d) => deptIds.includes(Number(d.id))).map((d) => d.name);
+      const isActive = parsedBody.isActive ?? u.isActive ?? true;
+      if (role === 'supervisor') {
+        updateUserSectionScopeStorage(u.username, deptNames);
+      }
+      return {
+        ...u,
+        fullName: parsedBody.fullName ?? u.fullName,
+        role,
+        isActive,
+        active: isActive,
+        departmentIds: deptIds,
+        departmentNames: deptNames,
+      };
+    });
+    store['/api/admin/users'] = nextUsers;
+    if (targetUsername && parsedBody.password && String(parsedBody.password).trim().length >= 6) {
+      const creds = readStaticCredentials();
+      creds[targetUsername] = String(parsedBody.password).trim();
+      writeStaticCredentials(creds);
+    }
+    appendAuditLog(store, 'UPDATE_USER', 'user', userId, `تحديث حساب المستخدم #${userId}`);
+    writeLocalStore(store);
+    return { ok: true } as unknown as T;
+  }
+
+  // Reports CRUD & Status
+  const statusMatch = cleanPath.match(/^\/api\/reports\/(\d+)\/status$/);
+  if (statusMatch && method === 'PATCH' && parsedBody && typeof parsedBody === 'object') {
+    const repId = Number(statusMatch[1]);
+    const actor = resolveSessionUser(store);
+    const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
+    let updatedReport: any = null;
+    store['/api/reports'] = reports.map((r: any) => {
+      if (Number(r?.id) !== repId) return r;
+      updatedReport = {
+        ...r,
+        status: parsedBody.status,
+        updatedAt: new Date().toISOString(),
+        ...(parsedBody.status === 'approved'
+          ? {
+              approvedByName: actor?.fullName || 'مدير النظام',
+              approvedAt: new Date().toISOString(),
+            }
+          : {}),
+      };
+      return updatedReport;
+    });
+    appendAuditLog(store, 'UPDATE_REPORT_STATUS', 'report', repId, `تغيير حالة التقرير #${repId} إلى ${parsedBody.status}`);
+    writeLocalStore(store);
+    return { ok: true, report: updatedReport } as unknown as T;
+  }
+
+  const updateReportMatch = cleanPath.match(/^\/api\/reports\/(\d+)$/);
+  if (updateReportMatch && method === 'PUT' && parsedBody && typeof parsedBody === 'object') {
+    const repId = Number(updateReportMatch[1]);
+    const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
+    const target = reports.find((r: any) => Number(r?.id) === repId);
+    const deptId = Number(parsedBody.departmentId ?? target?.departmentId ?? 0);
+    const evalDate = String(parsedBody.evaluationDate ?? target?.evaluationDate ?? '');
+    const isSubmitting = parsedBody.action !== 'draft' && parsedBody.status !== 'draft';
+    if (isSubmitting) {
+      const dup = reports.find(
+        (r: any) =>
+          r &&
+          r.status !== 'draft' &&
+          Number(r.id) !== repId &&
+          Number(r.departmentId) === deptId &&
+          String(r.evaluationDate || '') === evalDate
+      );
+      if (dup) {
+        const err: any = new Error('لقد تم التقييم سابقاً');
+        err.status = 409;
+        throw err;
+      }
+    }
+    let updatedReport: any = null;
+    if (target) {
+      store['/api/reports'] = reports.map((r: any) => {
+        if (Number(r?.id) !== repId) return r;
+        updatedReport = {
+          ...r,
+          ...parsedBody,
+          id: r.id,
+          reportNumber: r.reportNumber,
+          createdAt: r.createdAt,
+          updatedAt: new Date().toISOString(),
+        };
+        return updatedReport;
+      });
+    } else {
+      updatedReport = {
+        ...parsedBody,
+        id: repId,
+        updatedAt: new Date().toISOString(),
+      };
+      store['/api/reports'] = [updatedReport, ...reports];
+    }
+    appendAuditLog(store, 'UPDATE_REPORT', 'report', updatedReport?.reportNumber || repId, `تعديل التقرير ${updatedReport?.reportNumber || repId}`);
+    writeLocalStore(store);
+    return { ok: true, report: updatedReport } as unknown as T;
+  }
+
+  if (cleanPath === '/api/reports' && method === 'POST' && parsedBody && typeof parsedBody === 'object') {
+    const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
+    const isSubmitting = parsedBody.action !== 'draft' && parsedBody.status !== 'draft';
+    if (isSubmitting) {
+      const dup = reports.find(
+        (r: any) =>
+          r &&
+          r.status !== 'draft' &&
+          Number(r.departmentId) === Number(parsedBody.departmentId) &&
+          String(r.evaluationDate || '') === String(parsedBody.evaluationDate || '')
+      );
+      if (dup) {
+        const err: any = new Error('لقد تم التقييم سابقاً');
+        err.status = 409;
+        throw err;
+      }
+    }
+    const newItem = {
+      id: parsedBody.id || Date.now(),
+      ...parsedBody,
+      createdAt: parsedBody.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    store['/api/reports'] = [...reports, newItem];
+    appendAuditLog(store, isSubmitting ? 'SUBMIT_REPORT' : 'SAVE_DRAFT_REPORT', 'report', newItem.reportNumber || newItem.id, `${isSubmitting ? 'إرسال تقييم' : 'حفظ مسودة'} لقسم ${newItem.departmentName || ''}`);
+    writeLocalStore(store);
+    return { ok: true, report: newItem, item: newItem } as unknown as T;
+  }
+
+  // Corrective Actions CRUD
+  if (cleanPath === '/api/corrective-actions' && method === 'POST' && parsedBody && typeof parsedBody === 'object') {
+    const actions = Array.isArray(store['/api/corrective-actions']) ? store['/api/corrective-actions'] : [];
+    const depts = getDepartmentsList(store);
+    const actor = resolveSessionUser(store);
+    const dept = depts.find((d) => Number(d.id) === Number(parsedBody.departmentId));
+    const nextSeq = actions.length + 1;
+    const todayStr = toLocalDateStr(new Date());
+    const newAction = {
+      id: Date.now(),
+      actionCode: `CA-${String(nextSeq).padStart(4, '0')}`,
+      reportId: parsedBody.reportId ?? null,
+      reportNumber: null,
+      departmentId: Number(parsedBody.departmentId),
+      departmentName: dept?.name || 'قسم غير محدد',
+      problemDescription: parsedBody.problemDescription || '',
+      rootCause: parsedBody.rootCause || '',
+      requiredAction: parsedBody.requiredAction || '',
+      responsiblePerson: parsedBody.responsiblePerson || '',
+      recordedDate: todayStr,
+      targetDate: parsedBody.targetDate || todayStr,
+      status: 'new',
+      followupNotes: '',
+      verificationResult: '',
+      createdByName: actor?.fullName || 'مدير النظام',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      isOverdue: Boolean(parsedBody.targetDate) && String(parsedBody.targetDate) < todayStr,
+    };
+    store['/api/corrective-actions'] = [newAction, ...actions];
+    appendAuditLog(store, 'CREATE_CORRECTIVE_ACTION', 'corrective_action', newAction.actionCode, `تسجيل إجراء تصحيحي لقسم ${newAction.departmentName}`);
+    writeLocalStore(store);
+    return { ok: true, action: newAction } as unknown as T;
+  }
+
+  const updateActionMatch = cleanPath.match(/^\/api\/corrective-actions\/(\d+)$/);
+  if (updateActionMatch && method === 'PUT' && parsedBody && typeof parsedBody === 'object') {
+    const actionId = Number(updateActionMatch[1]);
+    const todayStr = toLocalDateStr(new Date());
+    const actions = Array.isArray(store['/api/corrective-actions']) ? store['/api/corrective-actions'] : [];
+    let updatedAction: any = null;
+    store['/api/corrective-actions'] = actions.map((a: any) => {
+      if (Number(a?.id) !== actionId) return a;
+      const nextStatus = parsedBody.status ?? a.status;
+      updatedAction = {
+        ...a,
+        status: nextStatus,
+        followupNotes: parsedBody.followupNotes ?? a.followupNotes,
+        verificationResult: parsedBody.verificationResult ?? a.verificationResult,
+        updatedAt: new Date().toISOString(),
+        isOverdue: nextStatus !== 'completed' && Boolean(a.targetDate) && String(a.targetDate) < todayStr,
+      };
+      return updatedAction;
+    });
+    appendAuditLog(store, 'UPDATE_CORRECTIVE_ACTION', 'corrective_action', actionId, `تحديث الإجراء التصحيحي #${actionId}`);
+    writeLocalStore(store);
+    return { ok: true, action: updatedAction } as unknown as T;
   }
 
   store[cleanPath] = parsedBody ?? { ok: true };
@@ -454,12 +1169,12 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
 
-  if (typeof navigator !== 'undefined' && !navigator.onLine && method !== 'GET') {
-    throw new Error('أنت غير متصل بالإنترنت حاليًا. لا يمكن إرسال التعديلات حتى تعود الشبكة.');
-  }
-
   if (path.startsWith('/api/')) {
     return handleStaticFallback<T>(path, options);
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine && method !== 'GET') {
+    throw new Error('أنت غير متصل بالإنترنت حاليًا. لا يمكن إرسال التعديلات حتى تعود الشبكة.');
   }
 
   const activeToken = getAuthToken();

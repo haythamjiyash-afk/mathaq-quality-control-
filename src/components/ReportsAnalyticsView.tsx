@@ -69,9 +69,9 @@ function isDepartmentAllowed(
   deptName?: string,
   deptId?: number
 ): boolean {
-  if (user.role === 'admin') return true;
+  if (user.role === 'admin' || user.role === 'production_manager') return true;
   const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
-  if (assigned.length === 0) return true;
+  if (assigned.length === 0) return false;
 
   const cleanName = normalizeArabicToken(deptName || '');
   const cleanId = deptId !== undefined ? String(deptId).trim() : '';
@@ -805,7 +805,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   onEditReport,
   onCreateCorrectiveActionFromReport,
 }) => {
-  const isAdmin = user.role === 'admin';
+  const isAdmin = user.role === 'admin' || user.role === 'production_manager';
 
   const [activeTab, setActiveTab] = useState<AnalyticsTab>('list');
   const [apiReports, setApiReports] = useState<EvaluationReport[]>([]);
@@ -1036,15 +1036,26 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       prev.map((r) => (matchesTarget(r) ? { ...r, status: nextStatus } : r))
     );
 
-    setCloudReports((prev) => {
-      const updated = prev.map((r) => (matchesTarget(r) ? { ...r, status: nextStatus } : r));
-      try {
-        localStorage.setItem(LOCAL_CLOUD_REPORTS_KEY, JSON.stringify(updated));
-      } catch {
-        // ignore storage quota errors
+    setCloudReports((prev) =>
+      prev.map((r) => (matchesTarget(r) ? { ...r, status: nextStatus } : r))
+    );
+
+    try {
+      const raw = localStorage.getItem(LOCAL_CLOUD_REPORTS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const nextLocal = parsed.map((item: any) =>
+            item && (item.id === reportId || (reportNumber && item.reportNumber === reportNumber))
+              ? { ...item, status: nextStatus }
+              : item
+          );
+          localStorage.setItem(LOCAL_CLOUD_REPORTS_KEY, JSON.stringify(nextLocal));
+        }
       }
-      return updated;
-    });
+    } catch {
+      // ignore storage quota errors
+    }
   };
 
   const openReportDetails = async (id: number, knownStatus?: ReportStatus) => {
@@ -1130,7 +1141,11 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const canSupervisorEdit = (r: EvaluationReport) => {
     if (isAdmin) return true;
     if (!isDepartmentAllowed(user, r.departmentName, r.departmentId)) return false;
-    if (r.createdByUserId === user.id) {
+    const isAuthor =
+      r.createdByUserId === user.id ||
+      normalizeArabicToken(r.createdByName || '') === normalizeArabicToken(user.fullName || '') ||
+      normalizeArabicToken(r.supervisorName || '') === normalizeArabicToken(user.fullName || '');
+    if (isAuthor) {
       if (r.status === 'draft') return true;
       if (r.status === 'needs_corrective_action' && settings?.allowSupervisorEditReturned) {
         return true;

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ShieldAlert } from 'lucide-react';
 import type { ShiftType } from '../../shared/types';
 import { apiRequest } from '../lib/api';
@@ -19,6 +19,7 @@ interface DuplicateEvaluationGuardBannerProps {
   editingReportId?: number | null;
   submitError?: string | null;
   submittedDuplicateInfo?: DuplicateReportInfo | null;
+  suppressBanner?: boolean;
   onDuplicateStatusChange?: (isDuplicate: boolean, existingReport: DuplicateReportInfo | null) => void;
 }
 
@@ -34,17 +35,20 @@ export const DuplicateEvaluationGuardBanner: React.FC<DuplicateEvaluationGuardBa
   editingReportId,
   submitError,
   submittedDuplicateInfo,
+  suppressBanner = false,
   onDuplicateStatusChange,
 }) => {
   const [detectedReport, setDetectedReport] = useState<DuplicateReportInfo | null>(null);
   const [checking, setChecking] = useState(false);
+  const statusCallbackRef = useRef(onDuplicateStatusChange);
+  statusCallbackRef.current = onDuplicateStatusChange;
 
   useEffect(() => {
     let cancelled = false;
 
     if (!departmentId || !evaluationDate) {
       setDetectedReport(null);
-      onDuplicateStatusChange?.(false, null);
+      statusCallbackRef.current?.(false, null);
       return;
     }
 
@@ -69,12 +73,12 @@ export const DuplicateEvaluationGuardBanner: React.FC<DuplicateEvaluationGuardBa
         const found = Boolean(res?.duplicate && res?.existingReport);
         const info = found ? (res.existingReport as DuplicateReportInfo) : null;
         setDetectedReport(info);
-        onDuplicateStatusChange?.(found, info);
+        statusCallbackRef.current?.(found, info);
       } catch {
         if (cancelled) return;
         // في حال عدم توفر نقطة الفحص أو العمل دون اتصال، لا نعطّل النموذج استباقياً
         setDetectedReport(null);
-        onDuplicateStatusChange?.(false, null);
+        statusCallbackRef.current?.(false, null);
       } finally {
         if (!cancelled) {
           setChecking(false);
@@ -87,10 +91,10 @@ export const DuplicateEvaluationGuardBanner: React.FC<DuplicateEvaluationGuardBa
     return () => {
       cancelled = true;
     };
-  }, [departmentId, evaluationDate, shift, editingReportId, onDuplicateStatusChange]);
+  }, [departmentId, evaluationDate, shift, editingReportId]);
 
   const activeDuplicate = submittedDuplicateInfo || detectedReport;
-  const shouldShow = Boolean(submitError || activeDuplicate);
+  const shouldShow = !suppressBanner && Boolean(submitError || activeDuplicate);
 
   if (!shouldShow) {
     return null;
