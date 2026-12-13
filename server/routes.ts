@@ -41,11 +41,43 @@ function todayDateStr(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-function getAssignedDepartmentIdsForSupervisor(supervisorId: number | null): number[] {
-  if (!supervisorId) return [];
+function resolveSupervisorIdForUser(
+  supervisorId: number | null,
+  userId?: number,
+  fullName?: string
+): number | null {
+  if (supervisorId) return supervisorId;
+  if (userId) {
+    const byUser = db
+      .prepare(`SELECT id FROM supervisors WHERE user_id = ? LIMIT 1`)
+      .get(userId) as { id: number } | undefined;
+    if (byUser?.id) return byUser.id;
+  }
+  if (fullName?.trim()) {
+    const byName = db
+      .prepare(`SELECT id FROM supervisors WHERE trim(display_name) = trim(?) LIMIT 1`)
+      .get(fullName) as { id: number } | undefined;
+    if (byName?.id) return byName.id;
+  }
+  return null;
+}
+
+function getAssignedDepartmentIdsForSupervisor(
+  supervisorId: number | null,
+  userId?: number,
+  fullName?: string
+): number[] {
+  const resolvedId = resolveSupervisorIdForUser(supervisorId, userId, fullName);
+  if (!resolvedId) return [];
   const rows = db
-    .prepare(`SELECT department_id FROM department_supervisors WHERE supervisor_id = ?`)
-    .all(supervisorId) as Array<{ department_id: number }>;
+    .prepare(
+      `SELECT ds.department_id
+       FROM department_supervisors ds
+       JOIN departments d ON d.id = ds.department_id
+       WHERE ds.supervisor_id = ? AND d.is_active = 1
+       ORDER BY ds.department_id ASC`
+    )
+    .all(resolvedId) as Array<{ department_id: number }>;
   return rows.map((r) => r.department_id);
 }
 
@@ -272,15 +304,21 @@ apiRouter.post('/auth/login', (req, res) => {
   const session = createSessionForUser(userRow.id);
   setSessionCookie(res, session.rawToken);
 
+  const resolvedSupId =
+    userRow.role === 'supervisor'
+      ? resolveSupervisorIdForUser(userRow.supervisor_id ?? null, userRow.id, userRow.full_name)
+      : userRow.supervisor_id ?? null;
+
   let departmentNames: string[] = [];
-  if (userRow.role === 'supervisor' && userRow.supervisor_id) {
+  if (userRow.role === 'supervisor' && resolvedSupId) {
     const deptRows = db
       .prepare(
         `SELECT d.name FROM department_supervisors ds
          JOIN departments d ON d.id = ds.department_id
-         WHERE ds.supervisor_id = ? AND d.is_active = 1`
+         WHERE ds.supervisor_id = ? AND d.is_active = 1
+         ORDER BY d.id ASC`
       )
-      .all(userRow.supervisor_id) as Array<{ name: string }>;
+      .all(resolvedSupId) as Array<{ name: string }>;
     departmentNames = deptRows.map((d) => d.name);
   }
 
@@ -301,7 +339,7 @@ apiRouter.post('/auth/login', (req, res) => {
       username: userRow.username,
       fullName: userRow.full_name,
       role: userRow.role,
-      supervisorId: userRow.supervisor_id ?? null,
+      supervisorId: resolvedSupId,
       isActive: Boolean(userRow.is_active),
       departmentNames,
     },
@@ -424,7 +462,9 @@ apiRouter.get('/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
   const monthAgo = monthAgoDate.toISOString().slice(0, 10);
 
   const assignedIds =
-    user.role === 'supervisor' ? getAssignedDepartmentIdsForSupervisor(user.supervisorId) : null;
+    user.role === 'supervisor'
+      ? getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName)
+      : null;
 
   let deptQuery = `
     SELECT d.id, d.name, d.code, d.is_active,
@@ -711,7 +751,9 @@ apiRouter.get('/departments', requireAuth, (req: AuthenticatedRequest, res) => {
   const user = req.user!;
   const includeInactive = req.query.includeInactive === 'true' && user.role === 'admin';
   const assignedIds =
-    user.role === 'supervisor' ? getAssignedDepartmentIdsForSupervisor(user.supervisorId) : null;
+    user.role === 'supervisor'
+      ? getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName)
+      : null;
 
   let sql = `
     SELECT d.id, d.name, d.code, d.is_active, d.target_criteria_count,
@@ -856,7 +898,7 @@ apiRouter.get('/departments/:id/criteria', requireAuth, (req: AuthenticatedReque
   const user = req.user!;
 
   if (user.role === 'supervisor') {
-    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId);
+    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
     if (!assigned.includes(deptId)) {
       res.status(403).json({ error: 'غير مصرح لك بالوصول إلى معايير هذا القسم' });
       return;
@@ -1079,6 +1121,7 @@ function writeApprovalLog(params: {
 }
 
 apiRouter.get('/reports/check-duplicate', requireAuth, (req: AuthenticatedRequest, res) => {
+  const user = req.user!;
   const departmentId = Number(req.query.departmentId);
   const evaluationDate = String(req.query.evaluationDate || todayDateStr()).slice(0, 10);
   const shift: ShiftType = 'single';
@@ -1087,6 +1130,14 @@ apiRouter.get('/reports/check-duplicate', requireAuth, (req: AuthenticatedReques
   if (!departmentId || !Number.isFinite(departmentId)) {
     res.json({ duplicate: false, existingReport: null });
     return;
+  }
+
+  if (user.role === 'supervisor') {
+    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
+    if (!assigned.includes(departmentId)) {
+      res.status(403).json({ error: 'غير مصرح لك بالوصول إلى تقارير قسم غير مسند إليك' });
+      return;
+    }
   }
 
   const existing = findDuplicateSubmittedEvaluation({
@@ -1114,13 +1165,24 @@ apiRouter.get('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
   const params: unknown[] = [];
 
   if (user.role === 'supervisor') {
-    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId);
+    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
+    const ownSupId = resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName);
+    if (departmentId) {
+      const reqDeptId = Number(departmentId);
+      if (!assigned.includes(reqDeptId)) {
+        res.status(403).json({ error: 'غير مصرح لك بالاطلاع على تقارير قسم غير مسند إليك' });
+        return;
+      }
+    }
+    if (supervisorId && ownSupId && Number(supervisorId) !== ownSupId) {
+      res.status(403).json({ error: 'غير مصرح لك بالاطلاع على تقارير مشرف آخر' });
+      return;
+    }
     if (assigned.length === 0) {
-      sql += ` AND created_by_user_id = ?`;
-      params.push(user.id);
+      sql += ` AND 1 = 0`;
     } else {
-      sql += ` AND (department_id IN (${assigned.map(() => '?').join(',')}) OR created_by_user_id = ?)`;
-      params.push(...assigned, user.id);
+      sql += ` AND department_id IN (${assigned.map(() => '?').join(',')})`;
+      params.push(...assigned);
     }
   } else {
     if (!status || status !== 'draft') {
@@ -1182,8 +1244,8 @@ apiRouter.get('/reports/:id', requireAuth, (req: AuthenticatedRequest, res) => {
   }
 
   if (user.role === 'supervisor') {
-    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId);
-    if (!assigned.includes(reportRow.department_id) && reportRow.created_by_user_id !== user.id) {
+    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
+    if (!assigned.includes(reportRow.department_id)) {
       res.status(403).json({ error: 'ليس لديك صلاحية لعرض هذا التقرير' });
       return;
     }
@@ -1280,7 +1342,7 @@ apiRouter.post('/reports', requireAuth, requireRole('admin', 'production_manager
   }
 
   if (user.role === 'supervisor') {
-    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId);
+    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
     if (!assigned.includes(departmentId)) {
       res.status(403).json({ error: 'غير مصرح لك بتقييم قسم غير مسند إليك' });
       return;
@@ -1612,7 +1674,8 @@ apiRouter.put('/reports/:id', requireAuth, requireRole('admin', 'production_mana
   const settings = getSystemSettings();
 
   if (user.role === 'supervisor') {
-    if (existing.created_by_user_id !== user.id) {
+    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
+    if (!assigned.includes(existing.department_id) || existing.created_by_user_id !== user.id) {
       res.status(403).json({ error: 'غير مصرح لك بتعديل هذا التقرير' });
       return;
     }
@@ -1990,7 +2053,14 @@ apiRouter.get('/approval-logs', requireAuth, (req: AuthenticatedRequest, res) =>
   const user = req.user!;
   const { method, status, departmentId, search } = req.query as Record<string, string | undefined>;
   const assignedIds =
-    user.role === 'supervisor' ? getAssignedDepartmentIdsForSupervisor(user.supervisorId) : null;
+    user.role === 'supervisor'
+      ? getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName)
+      : null;
+
+  if (assignedIds !== null && departmentId && !assignedIds.includes(Number(departmentId))) {
+    res.status(403).json({ error: 'غير مصرح لك بالاطلاع على سجل اعتماد قسم غير مسند إليك' });
+    return;
+  }
 
   let sql = `SELECT * FROM approval_logs WHERE 1=1`;
   const params: unknown[] = [];
@@ -2055,7 +2125,9 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
   const periods = getComparisonPeriods(rawDate);
   const targetDate = periods.targetDate;
   const assignedIds =
-    user.role === 'supervisor' ? getAssignedDepartmentIdsForSupervisor(user.supervisorId) : null;
+    user.role === 'supervisor'
+      ? getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName)
+      : null;
 
   let whereBase = `WHERE status IN ('submitted', 'under_review', 'approved', 'needs_corrective_action', 'rejected')`;
   const params: unknown[] = [];
@@ -2218,9 +2290,14 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
     WHERE s.is_active = 1
   `;
   const supParams: unknown[] = [];
-  if (user.role === 'supervisor' && user.supervisorId) {
-    supSql += ` AND s.id = ?`;
-    supParams.push(user.supervisorId);
+  if (user.role === 'supervisor') {
+    const resolvedSupId = resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName);
+    if (resolvedSupId) {
+      supSql += ` AND s.id = ?`;
+      supParams.push(resolvedSupId);
+    } else {
+      supSql += ` AND 1 = 0`;
+    }
   }
   const supervisors = db.prepare(supSql).all(...supParams) as Array<{
     id: number;
@@ -2326,7 +2403,14 @@ apiRouter.get('/corrective-actions', requireAuth, (req: AuthenticatedRequest, re
   const { departmentId, status, overdueOnly } = req.query as Record<string, string | undefined>;
   const today = todayDateStr();
   const assignedIds =
-    user.role === 'supervisor' ? getAssignedDepartmentIdsForSupervisor(user.supervisorId) : null;
+    user.role === 'supervisor'
+      ? getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName)
+      : null;
+
+  if (assignedIds !== null && departmentId && !assignedIds.includes(Number(departmentId))) {
+    res.status(403).json({ error: 'غير مصرح لك بالاطلاع على إجراءات تصحيحية لقسم غير مسند إليك' });
+    return;
+  }
 
   let sql = `
     SELECT ca.*, d.name as department_name, r.report_number
@@ -2468,7 +2552,7 @@ apiRouter.put('/corrective-actions/:id', requireAuth, requireRole('admin', 'prod
   }
 
   if (user.role === 'supervisor') {
-    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId);
+    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
     if (!assigned.includes(existing.department_id)) {
       res.status(403).json({ error: 'غير مصرح لك بتعديل إجراء تصحيحي لقسم آخر' });
       return;
@@ -2536,15 +2620,30 @@ apiRouter.put('/corrective-actions/:id', requireAuth, requireRole('admin', 'prod
 // Admin Users, Supervisors, Settings & Backup/Restore Routes
 // ============================================================================
 
-apiRouter.get('/supervisors', requireAuth, (_req, res) => {
-  const rows = db
-    .prepare(
-      `SELECT s.id, s.user_id, u.username, s.display_name, s.phone, s.notes, s.is_active
-       FROM supervisors s
-       JOIN users u ON u.id = s.user_id
-       ORDER BY s.id ASC`
-    )
-    .all() as Array<any>;
+apiRouter.get('/supervisors', requireAuth, (req: AuthenticatedRequest, res) => {
+  const user = req.user!;
+  const resolvedSupId =
+    user.role === 'supervisor'
+      ? resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName)
+      : null;
+
+  let supSql = `
+    SELECT s.id, s.user_id, u.username, s.display_name, s.phone, s.notes, s.is_active
+    FROM supervisors s
+    JOIN users u ON u.id = s.user_id
+  `;
+  const supParams: unknown[] = [];
+  if (user.role === 'supervisor') {
+    if (!resolvedSupId) {
+      res.json({ supervisors: [] });
+      return;
+    }
+    supSql += ` WHERE s.id = ?`;
+    supParams.push(resolvedSupId);
+  }
+  supSql += ` ORDER BY s.id ASC`;
+
+  const rows = db.prepare(supSql).all(...supParams) as Array<any>;
 
   const mappings = db
     .prepare(

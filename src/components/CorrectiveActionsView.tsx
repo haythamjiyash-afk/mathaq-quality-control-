@@ -20,6 +20,18 @@ interface CorrectiveActionsViewProps {
   onClearPrefill?: () => void;
 }
 
+function normalizeArabicToken(value: string): string {
+  return (value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآا]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/\s+/g, ' ');
+}
+
 function isDepartmentAllowed(
   user: ScopedActionsUser,
   deptName?: string,
@@ -29,17 +41,15 @@ function isDepartmentAllowed(
   const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
   if (assigned.length === 0) return false;
 
-  const cleanName = (deptName || '').trim();
-  const cleanId = deptId !== undefined ? String(deptId) : '';
+  const stripPrefix = (v: string) => (v.startsWith('قسم ') ? v.slice(4).trim() : v);
+  const cleanName = stripPrefix(normalizeArabicToken(deptName || ''));
+  const cleanId = deptId !== undefined ? String(deptId).trim() : '';
 
   return assigned.some((item) => {
-    const token = item.trim();
+    const rawToken = (item || '').trim();
+    const token = stripPrefix(normalizeArabicToken(rawToken));
     if (!token) return false;
-    return (
-      (cleanName &&
-        (cleanName === token || cleanName.includes(token) || token.includes(cleanName))) ||
-      (cleanId && cleanId === token)
-    );
+    return (cleanName && cleanName === token) || (cleanId && cleanId === rawToken);
   });
 }
 

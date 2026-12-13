@@ -245,6 +245,16 @@ export function attachUserSectionScope(rawUser: AuthUser): ScopedAuthUser {
     return { ...userWithSections, assignedSections: [] };
   }
 
+  if (Array.isArray((userWithSections as any)?.departmentNames)) {
+    const serverSections = Array.from(
+      new Set((userWithSections as any).departmentNames)
+    ).filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
+    return {
+      ...userWithSections,
+      assignedSections: serverSections,
+    };
+  }
+
   const candidateKeys = [
     userWithSections.username,
     userWithSections.fullName,
@@ -270,8 +280,6 @@ export function attachUserSectionScope(rawUser: AuthUser): ScopedAuthUser {
 
   const fromUserProp: string[] = Array.isArray(userWithSections.assignedSections)
     ? userWithSections.assignedSections
-    : Array.isArray((userWithSections as any)?.departmentNames)
-    ? (userWithSections as any).departmentNames
     : [];
 
   const merged = Array.from(
@@ -1193,8 +1201,12 @@ export default function App() {
 
                   <section className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] px-2 py-3.5 shadow-sm grid grid-cols-3 divide-x divide-x-reverse divide-[#E2C285] text-center">
                     <div className="px-2">
-                      <div className="text-lg font-extrabold text-[#8E1422]">19</div>
-                      <div className="text-[11px] font-semibold text-[#5E3A24]">قسماً تشغيلياً</div>
+                      <div className="text-lg font-extrabold text-[#8E1422]">
+                        {user.role === 'supervisor' ? user.assignedSections?.length ?? 0 : 19}
+                      </div>
+                      <div className="text-[11px] font-semibold text-[#5E3A24]">
+                        {user.role === 'supervisor' ? 'أقسامك المسندة' : 'قسماً تشغيلياً'}
+                      </div>
                     </div>
                     <div className="px-2">
                       <div className="text-lg font-extrabold text-[#8E1422]">171</div>

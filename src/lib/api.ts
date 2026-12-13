@@ -391,6 +391,26 @@ function mapStaticEmployee(store: Record<string, any>, emp: any) {
   };
 }
 
+function throwForbidden(message: string): never {
+  const err: any = new Error(message);
+  err.status = 403;
+  throw err;
+}
+
+function isStaticEmployeeAccessibleToActor(
+  store: Record<string, any>,
+  mappedEmp: any,
+  actor: any
+): boolean {
+  if (!actor) return false;
+  if (actor.role !== 'supervisor') return true;
+  const assigned = resolveStaticAssignedDeptIds(store, actor) || [];
+  const sup = resolveStaticSupervisorForActor(store, actor);
+  if (!sup || assigned.length === 0) return false;
+  if (!assigned.includes(Number(mappedEmp.departmentId))) return false;
+  return Number(mappedEmp.supervisorId) === Number(sup.id);
+}
+
 function getStaticMonthRange(monthKey: string) {
   const [yStr, mStr] = monthKey.split('-');
   const y = Number(yStr);
@@ -435,6 +455,15 @@ function resolveSessionUser(store: Record<string, any>): any | null {
   );
   if (found) {
     if (found.isActive === false || found.active === false) return null;
+    let deptNames: string[] = Array.isArray(found.departmentNames) ? found.departmentNames : [];
+    if (found.role === 'supervisor') {
+      const assignedIds = resolveStaticAssignedDeptIds(store, found);
+      if (assignedIds !== null) {
+        deptNames = getDepartmentsList(store)
+          .filter((d) => (d.isActive ?? d.active ?? true) !== false && assignedIds.includes(Number(d.id)))
+          .map((d) => d.name);
+      }
+    }
     return {
       id: found.id,
       username: found.username,
@@ -442,7 +471,7 @@ function resolveSessionUser(store: Record<string, any>): any | null {
       role: found.role,
       supervisorId: found.supervisorId ?? null,
       isActive: true,
-      departmentNames: Array.isArray(found.departmentNames) ? found.departmentNames : [],
+      departmentNames: deptNames,
     };
   }
   return null;
@@ -492,9 +521,19 @@ function parseBodySafely(body: BodyInit | null | undefined): any {
 }
 
 function buildDashboardPayload(store: Record<string, any>) {
-  const departments = getDepartmentsList(store).filter((d: any) => (d.isActive ?? d.active ?? true) !== false);
-  const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
-  const actions = Array.isArray(store['/api/corrective-actions']) ? store['/api/corrective-actions'] : [];
+  const actor = resolveSessionUser(store);
+  const assignedIds = resolveStaticAssignedDeptIds(store, actor);
+  const departments = getDepartmentsList(store).filter(
+    (d: any) =>
+      (d.isActive ?? d.active ?? true) !== false &&
+      (assignedIds === null || assignedIds.includes(Number(d.id)))
+  );
+  const reports = (Array.isArray(store['/api/reports']) ? store['/api/reports'] : []).filter(
+    (r: any) => assignedIds === null || assignedIds.includes(Number(r?.departmentId))
+  );
+  const actions = (Array.isArray(store['/api/corrective-actions']) ? store['/api/corrective-actions'] : []).filter(
+    (a: any) => assignedIds === null || assignedIds.includes(Number(a?.departmentId))
+  );
   const submittedReports = reports.filter((r: any) => r?.status && r.status !== 'draft');
   const approvedReports = reports.filter((r: any) => r?.status === 'approved');
 
@@ -677,11 +716,17 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
   if (cleanPath.startsWith('/api/dashboard')) return buildDashboardPayload(store);
 
   if (cleanPath === '/api/departments') {
+    const actor = resolveSessionUser(store);
+    const assigned = resolveStaticAssignedDeptIds(store, actor);
     const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
-    const includeInactive = new URLSearchParams(queryPart).get('includeInactive') === 'true';
+    const includeInactive = new URLSearchParams(queryPart).get('includeInactive') === 'true' && actor?.role === 'admin';
     const criteriaMap = getCriteriaMap(store);
     const list = getDepartmentsList(store)
-      .filter((d) => includeInactive || (d.isActive ?? d.active ?? true) !== false)
+      .filter((d) => {
+        if (!includeInactive && (d.isActive ?? d.active ?? true) === false) return false;
+        if (assigned !== null && !assigned.includes(Number(d.id))) return false;
+        return true;
+      })
       .map((d) => {
         const customCrit = criteriaMap[String(d.id)];
         return {
@@ -695,13 +740,24 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
   const critMatch = cleanPath.match(/^\/api\/departments\/(\d+)\/criteria$/);
   if (critMatch) {
     const deptId = Number(critMatch[1]);
+    const actor = resolveSessionUser(store);
+    const assigned = resolveStaticAssignedDeptIds(store, actor);
+    if (assigned !== null && !assigned.includes(deptId)) {
+      throwForbidden('غير مصرح لك بالوصول إلى معايير هذا القسم');
+    }
     const list = getDeptCriteria(store, deptId);
     const map = getCriteriaMap(store);
     return { criteria: list, items: list, isCustomized: Array.isArray(map[String(deptId)]) };
   }
 
   if (cleanPath === '/api/supervisors') {
+    const actor = resolveSessionUser(store);
     const list = getSupervisorsList(store);
+    if (actor?.role === 'supervisor') {
+      const sup = resolveStaticSupervisorForActor(store, actor);
+      const filtered = sup ? list.filter((s) => Number(s.id) === Number(sup.id)) : [];
+      return { supervisors: filtered, items: filtered };
+    }
     return { supervisors: list, items: list };
   }
 
@@ -716,7 +772,17 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
   }
 
   if (cleanPath === '/api/approval-logs') {
-    const logs = Array.isArray(store['/api/approval-logs']) ? store['/api/approval-logs'] : [];
+    const actor = resolveSessionUser(store);
+    const assigned = resolveStaticAssignedDeptIds(store, actor);
+    const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
+    const q = new URLSearchParams(queryPart);
+    const reqDept = q.get('departmentId');
+    if (assigned !== null && reqDept && !assigned.includes(Number(reqDept))) {
+      throwForbidden('غير مصرح لك بالاطلاع على سجل اعتماد قسم غير مسند إليك');
+    }
+    const logs = (Array.isArray(store['/api/approval-logs']) ? store['/api/approval-logs'] : []).filter(
+      (l: any) => assigned === null || assigned.includes(Number(l?.departmentId))
+    );
     return { logs };
   }
 
@@ -747,9 +813,14 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
   }
 
   if (cleanPath === '/api/reports/check-duplicate') {
+    const actor = resolveSessionUser(store);
+    const assigned = resolveStaticAssignedDeptIds(store, actor);
     const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
     const q = new URLSearchParams(queryPart);
     const deptId = Number(q.get('departmentId') || 0);
+    if (assigned !== null && deptId > 0 && !assigned.includes(deptId)) {
+      throwForbidden('غير مصرح لك بالوصول إلى تقارير قسم غير مسند إليك');
+    }
     const evalDate = String(q.get('evaluationDate') || '');
     const excludeId = Number(q.get('excludeReportId') || 0);
     const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
@@ -771,33 +842,60 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
   const singleReportMatch = cleanPath.match(/^\/api\/reports\/(\d+)$/);
   if (singleReportMatch) {
     const repId = Number(singleReportMatch[1]);
+    const actor = resolveSessionUser(store);
+    const assigned = resolveStaticAssignedDeptIds(store, actor);
     const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
     const found = reports.find((r: any) => Number(r?.id) === repId) || null;
+    if (found && assigned !== null && !assigned.includes(Number(found.departmentId))) {
+      throwForbidden('ليس لديك صلاحية لعرض هذا التقرير');
+    }
     return { report: found };
   }
 
   if (cleanPath === '/api/reports') {
-    const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
+    const actor = resolveSessionUser(store);
+    const assigned = resolveStaticAssignedDeptIds(store, actor);
+    const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
+    const q = new URLSearchParams(queryPart);
+    const reqDept = q.get('departmentId');
+    if (assigned !== null && reqDept && !assigned.includes(Number(reqDept))) {
+      throwForbidden('غير مصرح لك بالاطلاع على تقارير قسم غير مسند إليك');
+    }
+    const reports = (Array.isArray(store['/api/reports']) ? store['/api/reports'] : []).filter(
+      (r: any) => assigned === null || assigned.includes(Number(r?.departmentId))
+    );
     return { reports, items: reports, evaluations: reports };
   }
 
   if (cleanPath === '/api/corrective-actions') {
+    const actor = resolveSessionUser(store);
+    const assigned = resolveStaticAssignedDeptIds(store, actor);
+    const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
+    const q = new URLSearchParams(queryPart);
+    const reqDept = q.get('departmentId');
+    if (assigned !== null && reqDept && !assigned.includes(Number(reqDept))) {
+      throwForbidden('غير مصرح لك بالاطلاع على إجراءات تصحيحية لقسم غير مسند إليك');
+    }
     const todayStr = toLocalDateStr(new Date());
-    const actions = (Array.isArray(store['/api/corrective-actions']) ? store['/api/corrective-actions'] : []).map(
-      (a: any) => ({
+    const actions = (Array.isArray(store['/api/corrective-actions']) ? store['/api/corrective-actions'] : [])
+      .filter((a: any) => assigned === null || assigned.includes(Number(a?.departmentId)))
+      .map((a: any) => ({
         ...a,
         isOverdue: a.status !== 'completed' && Boolean(a.targetDate) && String(a.targetDate) < todayStr,
-      })
-    );
+      }));
     return { actions, items: actions };
   }
 
   if (cleanPath === '/api/analytics/summary') {
+    const actor = resolveSessionUser(store);
+    const assigned = resolveStaticAssignedDeptIds(store, actor);
     const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
     const rawDate = new URLSearchParams(queryPart).get('date') || toLocalDateStr(new Date());
     const periods = getComparisonPeriods(rawDate);
     const targetDate = periods.targetDate;
-    const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
+    const reports = (Array.isArray(store['/api/reports']) ? store['/api/reports'] : []).filter(
+      (r: any) => assigned === null || assigned.includes(Number(r?.departmentId))
+    );
     const approvedReports = reports.filter(
       (r: any) =>
         r &&
@@ -820,7 +918,16 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
     const mCur = approvedReports.filter((r: any) => r.evaluationDate >= mStart && r.evaluationDate <= targetDate);
     const mPrev = approvedReports.filter((r: any) => r.evaluationDate >= mPrevStart && r.evaluationDate <= mPrevEnd);
 
-    const depts = getDepartmentsList(store);
+    const depts = getDepartmentsList(store).filter(
+      (d) => assigned === null || assigned.includes(Number(d.id))
+    );
+    const sup = actor?.role === 'supervisor' ? resolveStaticSupervisorForActor(store, actor) : null;
+    const supsList =
+      actor?.role === 'supervisor'
+        ? sup
+          ? getSupervisorsList(store).filter((s) => Number(s.id) === Number(sup.id))
+          : []
+        : getSupervisorsList(store);
 
     return {
       targetDate,
@@ -890,7 +997,7 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
         }),
         recommendations: [],
       },
-      supervisors: getSupervisorsList(store),
+      supervisors: supsList,
     };
   }
 
@@ -904,10 +1011,14 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
     const statusFilter = q.get('status');
     const search = (q.get('search') || '').trim().toLowerCase();
 
+    if (assigned !== null && deptFilter && deptFilter !== 'all' && !assigned.includes(Number(deptFilter))) {
+      throwForbidden('غير مصرح لك بالاطلاع على موظفي قسم غير مسند إليك');
+    }
+
     const list = getEmployeesList(store)
       .map((emp) => mapStaticEmployee(store, emp))
       .filter((emp) => {
-        if (assigned !== null && !assigned.includes(emp.departmentId)) return false;
+        if (!isStaticEmployeeAccessibleToActor(store, emp, actor)) return false;
         if (deptFilter && deptFilter !== 'all' && emp.departmentId !== Number(deptFilter)) return false;
         if (statusFilter && statusFilter !== 'all' && emp.status !== statusFilter) return false;
         if (search) {
@@ -921,6 +1032,7 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
 
   const empHistMatch = cleanPath.match(/^\/api\/employees\/(\d+)\/history$/);
   if (empHistMatch) {
+    const actor = resolveSessionUser(store);
     const employeeId = Number(empHistMatch[1]);
     const emp = getEmployeesList(store).find((e) => Number(e.id) === employeeId);
     if (!emp) {
@@ -928,8 +1040,12 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
       err.status = 404;
       throw err;
     }
+    const mappedEmp = mapStaticEmployee(store, emp);
+    if (!isStaticEmployeeAccessibleToActor(store, mappedEmp, actor)) {
+      throwForbidden('غير مصرح لك بالاطلاع على سجل موظف خارج أقسامك أو إشرافك');
+    }
     return {
-      employee: mapStaticEmployee(store, emp),
+      employee: mappedEmp,
       transfers: getEmployeeTransfersList(store).filter((t) => Number(t.employeeId) === employeeId),
       evaluations: getEmployeeEvaluationsList(store).filter((e) => Number(e.employeeId) === employeeId),
       attendance: getEmployeeAttendanceList(store).filter((a) => Number(a.employeeId) === employeeId),
@@ -945,6 +1061,10 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
     const requestedDeptId = q.get('departmentId') ? Number(q.get('departmentId')) : null;
 
     const assigned = resolveStaticAssignedDeptIds(store, actor);
+    if (assigned !== null && requestedDeptId && !assigned.includes(requestedDeptId)) {
+      throwForbidden('غير مصرح لك بالوصول إلى قسم غير مسند إليك');
+    }
+
     const allDepts = getDepartmentsList(store).filter((d) => (d.isActive ?? d.active ?? true) !== false);
     const visibleDepts =
       assigned === null
@@ -989,6 +1109,7 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
     const employees = getEmployeesList(store)
       .map((e) => mapStaticEmployee(store, e))
       .filter((e) => {
+        if (!isStaticEmployeeAccessibleToActor(store, e, actor)) return false;
         if (e.departmentId === Number(selectedDept.id) && e.status === 'active') return true;
         const hasAtt = allAtt.some(
           (a) => Number(a.employeeId) === e.id && Number(a.departmentId) === Number(selectedDept.id) && a.workDate === workDate
@@ -1038,7 +1159,16 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
 
   const empEvalRevMatch = cleanPath.match(/^\/api\/employee-evaluations\/(\d+)\/revisions$/);
   if (empEvalRevMatch) {
+    const actor = resolveSessionUser(store);
     const evalId = Number(empEvalRevMatch[1]);
+    const ev = getEmployeeEvaluationsList(store).find((e) => Number(e.id) === evalId);
+    if (ev && actor?.role === 'supervisor') {
+      const empRaw = getEmployeesList(store).find((e) => Number(e.id) === Number(ev.employeeId));
+      const mappedEmp = empRaw ? mapStaticEmployee(store, empRaw) : { departmentId: ev.departmentId, supervisorId: ev.supervisorId };
+      if (!isStaticEmployeeAccessibleToActor(store, mappedEmp, actor)) {
+        throwForbidden('غير مصرح لك بعرض سجل تعديلات موظف خارج أقسامك أو إشرافك');
+      }
+    }
     return {
       revisions: getEmployeeRevisionsList(store).filter((r) => Number(r.evaluationId) === evalId),
     };
@@ -1053,13 +1183,22 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
     const targetDate = periods.targetDate;
     const deptFilter = q.get('departmentId');
     const empFilter = q.get('employeeId');
+    if (assigned !== null && deptFilter && deptFilter !== 'all' && !assigned.includes(Number(deptFilter))) {
+      throwForbidden('غير مصرح لك بالاطلاع على تقارير موظفي قسم غير مسند إليك');
+    }
+    if (actor?.role === 'supervisor' && empFilter && empFilter !== 'all') {
+      const empRaw = getEmployeesList(store).find((e) => Number(e.id) === Number(empFilter));
+      if (empRaw && !isStaticEmployeeAccessibleToActor(store, mapStaticEmployee(store, empRaw), actor)) {
+        throwForbidden('غير مصرح لك بالاطلاع على تقارير موظف غير تابع لك');
+      }
+    }
     const settings = { ...DEFAULT_SETTINGS, ...(store['/api/settings']?.settings || {}) };
     const thresholds = settings.employeeRatingThresholds || DEFAULT_EMPLOYEE_RATING_THRESHOLDS;
 
     const employees = getEmployeesList(store)
       .map((e) => mapStaticEmployee(store, e))
       .filter((e) => {
-        if (assigned !== null && !assigned.includes(e.departmentId)) return false;
+        if (!isStaticEmployeeAccessibleToActor(store, e, actor)) return false;
         if (deptFilter && deptFilter !== 'all' && e.departmentId !== Number(deptFilter)) return false;
         if (empFilter && empFilter !== 'all' && e.id !== Number(empFilter)) return false;
         return true;
@@ -1609,6 +1748,9 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
   if (statusMatch && method === 'PATCH' && parsedBody && typeof parsedBody === 'object') {
     const repId = Number(statusMatch[1]);
     const actor = resolveSessionUser(store);
+    if (!actor || (actor.role !== 'admin' && actor.role !== 'production_manager')) {
+      throwForbidden('ليس لديك صلاحية لتغيير حالة التقرير');
+    }
     const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
     const target = reports.find((r: any) => Number(r?.id) === repId);
     if (target?.status === 'approved' && parsedBody.status === 'approved') {
@@ -1667,14 +1809,22 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
   const updateReportMatch = cleanPath.match(/^\/api\/reports\/(\d+)$/);
   if (updateReportMatch && method === 'PUT' && parsedBody && typeof parsedBody === 'object') {
     const repId = Number(updateReportMatch[1]);
+    const actor = resolveSessionUser(store);
+    const assigned = resolveStaticAssignedDeptIds(store, actor);
     const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
     const target = reports.find((r: any) => Number(r?.id) === repId);
+    if (actor?.role === 'supervisor' && target && (!assigned || !assigned.includes(Number(target.departmentId)))) {
+      throwForbidden('غير مصرح لك بتعديل تقرير قسم غير مسند إليك');
+    }
     if (target?.status === 'approved') {
       const err: any = new Error('لا يمكن إعادة اعتماد أو تعديل تقرير معتمد مسبقاً بهذه الطريقة');
       err.status = 409;
       throw err;
     }
     const deptId = Number(parsedBody.departmentId ?? target?.departmentId ?? 0);
+    if (actor?.role === 'supervisor' && (!assigned || !assigned.includes(deptId))) {
+      throwForbidden('غير مصرح لك بتقييم قسم غير مسند إليك');
+    }
     const evalDate = String(parsedBody.evaluationDate ?? target?.evaluationDate ?? '');
     const isSubmitting = parsedBody.action !== 'draft' && parsedBody.status !== 'draft';
     if (isSubmitting) {
@@ -1694,7 +1844,6 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
     }
     const settings = { ...DEFAULT_SETTINGS, ...(store['/api/settings']?.settings || {}) };
     const nowIso = new Date().toISOString();
-    const actor = resolveSessionUser(store);
     const rawScores = Array.isArray(parsedBody.scores) ? parsedBody.scores : [];
     const numericScores = rawScores.map((s: any) => Number(s?.score)).filter((n: number) => Number.isFinite(n));
     const discScore = Number(parsedBody.disciplineScore);
@@ -1774,6 +1923,11 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
   }
 
   if (cleanPath === '/api/reports' && method === 'POST' && parsedBody && typeof parsedBody === 'object') {
+    const actorPost = resolveSessionUser(store);
+    const assignedPost = resolveStaticAssignedDeptIds(store, actorPost);
+    if (actorPost?.role === 'supervisor' && (!assignedPost || !assignedPost.includes(Number(parsedBody.departmentId)))) {
+      throwForbidden('غير مصرح لك بتقييم قسم غير مسند إليك');
+    }
     const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
     const isSubmitting = parsedBody.action !== 'draft' && parsedBody.status !== 'draft';
     if (isSubmitting) {
@@ -1916,6 +2070,10 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
 
   // Employees CRUD, Transfer & Status
   if (cleanPath === '/api/employees' && method === 'POST' && parsedBody && typeof parsedBody === 'object') {
+    const actorEmpCreate = resolveSessionUser(store);
+    if (actorEmpCreate?.role !== 'admin') {
+      throwForbidden('ليس لديك صلاحية لإضافة موظفين');
+    }
     const employees = getEmployeesList(store);
     const code = String(parsedBody.employeeCode || '').trim();
     const fullName = String(parsedBody.fullName || '').trim();
@@ -1956,6 +2114,9 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
   if (updateEmpMatch && method === 'PUT' && parsedBody && typeof parsedBody === 'object') {
     const employeeId = Number(updateEmpMatch[1]);
     const actor = resolveSessionUser(store);
+    if (actor?.role !== 'admin') {
+      throwForbidden('ليس لديك صلاحية لتعديل بيانات الموظفين');
+    }
     const employees = getEmployeesList(store);
     const existing = employees.find((e) => Number(e.id) === employeeId);
     if (!existing) {
@@ -2014,6 +2175,9 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
   if (transferEmpMatch && method === 'POST' && parsedBody && typeof parsedBody === 'object') {
     const employeeId = Number(transferEmpMatch[1]);
     const actor = resolveSessionUser(store);
+    if (actor?.role !== 'admin') {
+      throwForbidden('ليس لديك صلاحية لنقل الموظفين');
+    }
     const employees = getEmployeesList(store);
     const existing = employees.find((e) => Number(e.id) === employeeId);
     if (!existing) {
@@ -2062,6 +2226,10 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
 
   const statusEmpMatch = cleanPath.match(/^\/api\/employees\/(\d+)\/status$/);
   if (statusEmpMatch && method === 'PATCH' && parsedBody && typeof parsedBody === 'object') {
+    const actorStatus = resolveSessionUser(store);
+    if (actorStatus?.role !== 'admin') {
+      throwForbidden('ليس لديك صلاحية لتغيير حالة الموظف');
+    }
     const employeeId = Number(statusEmpMatch[1]);
     const employees = getEmployeesList(store);
     store['/api/employees'] = employees.map((e) =>
@@ -2087,6 +2255,9 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
       throw err;
     }
     const emp = mapStaticEmployee(store, empRaw);
+    if (!isStaticEmployeeAccessibleToActor(store, emp, actor)) {
+      throwForbidden('غير مصرح لك بتقييم موظف غير تابع لك أو خارج أقسامك');
+    }
     const attList = getEmployeeAttendanceList(store);
     const evalList = getEmployeeEvaluationsList(store);
     if (
@@ -2184,6 +2355,15 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
       const err: any = new Error('التقييم غير موجود');
       err.status = 404;
       throw err;
+    }
+    if (actor?.role === 'supervisor') {
+      const empRaw = getEmployeesList(store).find((e) => Number(e.id) === Number(existing.employeeId));
+      const mappedEmp = empRaw
+        ? mapStaticEmployee(store, empRaw)
+        : { departmentId: existing.departmentId, supervisorId: existing.supervisorId };
+      if (!isStaticEmployeeAccessibleToActor(store, mappedEmp, actor)) {
+        throwForbidden('غير مصرح لك بتعديل تقييم لموظف خارج أقسامك أو إشرافك');
+      }
     }
     const editReason = String(parsedBody.editReason || '').trim();
     if (!editReason) {

@@ -80,18 +80,15 @@ function isDepartmentAllowed(
   const assigned = Array.isArray(user.assignedSections) ? user.assignedSections : [];
   if (assigned.length === 0) return false;
 
-  const cleanName = normalizeArabicToken(deptName || '');
+  const stripPrefix = (v: string) => (v.startsWith('قسم ') ? v.slice(4).trim() : v);
+  const cleanName = stripPrefix(normalizeArabicToken(deptName || ''));
   const cleanId = deptId !== undefined ? String(deptId).trim() : '';
 
   return assigned.some((item) => {
     const rawToken = (item || '').trim();
-    const token = normalizeArabicToken(rawToken);
+    const token = stripPrefix(normalizeArabicToken(rawToken));
     if (!token) return false;
-    return (
-      (cleanName &&
-        (cleanName === token || cleanName.includes(token) || token.includes(cleanName))) ||
-      (cleanId && cleanId === rawToken)
-    );
+    return (cleanName && cleanName === token) || (cleanId && cleanId === rawToken);
   });
 }
 
@@ -1207,7 +1204,12 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       const res = await apiRequest<{ logs?: ApprovalLogEntry[] }>(
         `/api/approval-logs?${qs.toString()}`
       );
-      setApprovalLogs(Array.isArray(res?.logs) ? res.logs : []);
+      const rawLogs = Array.isArray(res?.logs) ? res.logs : [];
+      setApprovalLogs(
+        isAdmin
+          ? rawLogs
+          : rawLogs.filter((l) => isDepartmentAllowed(user, l.departmentName, l.departmentId))
+      );
     } catch {
       setApprovalLogs([]);
     } finally {

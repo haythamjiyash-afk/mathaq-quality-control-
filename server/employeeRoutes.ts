@@ -225,13 +225,21 @@ employeeRouter.get('/employees', requireAuth, (req: AuthenticatedRequest, res) =
   const params: unknown[] = [];
 
   if (user.role === 'supervisor') {
+    const resolvedSupId = resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName);
     const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
-    if (assigned.length === 0) {
+    if (departmentId && departmentId !== 'all') {
+      const reqDeptNum = Number(departmentId);
+      if (Number.isFinite(reqDeptNum) && reqDeptNum > 0 && !assigned.includes(reqDeptNum)) {
+        res.status(403).json({ error: 'غير مصرح لك بالاطلاع على موظفي قسم غير مسند إليك' });
+        return;
+      }
+    }
+    if (assigned.length === 0 || !resolvedSupId) {
       res.json({ employees: [] });
       return;
     }
-    sql += ` AND e.department_id IN (${assigned.map(() => '?').join(',')})`;
-    params.push(...assigned);
+    sql += ` AND e.department_id IN (${assigned.map(() => '?').join(',')}) AND COALESCE(e.supervisor_id, ds.supervisor_id) = ?`;
+    params.push(...assigned, resolvedSupId);
   }
 
   if (departmentId && departmentId !== 'all') {
@@ -283,9 +291,14 @@ employeeRouter.get('/employees/:id/history', requireAuth, (req: AuthenticatedReq
   }
 
   if (user.role === 'supervisor') {
+    const resolvedSupId = resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName);
     const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
-    if (!assigned.includes(emp.department_id)) {
-      res.status(403).json({ error: 'غير مصرح لك بالاطلاع على سجل موظف خارج أقسامك' });
+    if (
+      !resolvedSupId ||
+      !assigned.includes(emp.department_id) ||
+      Number(emp.effective_supervisor_id) !== Number(resolvedSupId)
+    ) {
+      res.status(403).json({ error: 'غير مصرح لك بالاطلاع على سجل موظف خارج أقسامك أو إشرافك' });
       return;
     }
   }
@@ -751,6 +764,10 @@ employeeRouter.get('/employee-evaluations/daily-board', requireAuth, (req: Authe
   const departments = db.prepare(deptSql).all(...deptParams) as Array<any>;
 
   const requestedDeptId = departmentId ? Number(departmentId) : null;
+  if (user.role === 'supervisor' && requestedDeptId && (!assignedIds || !assignedIds.includes(requestedDeptId))) {
+    res.status(403).json({ error: 'غير مصرح لك بالوصول إلى قسم غير مسند إليك' });
+    return;
+  }
   const selectedDept =
     (requestedDeptId ? departments.find((d) => d.id === requestedDeptId) : null) || departments[0] || null;
 
@@ -784,33 +801,48 @@ employeeRouter.get('/employee-evaluations/daily-board', requireAuth, (req: Authe
     )
     .get(selectedDept.id, workDate) as any;
 
-  // Include active employees in department PLUS any employee with recorded attendance/evaluation on workDate
-  const employees = db
-    .prepare(
-      `SELECT DISTINCT e.*, d.name as department_name,
-              COALESCE(e.supervisor_id, ds.supervisor_id) as effective_supervisor_id,
-              COALESCE(s_emp.display_name, s_dept.display_name) as effective_supervisor_name
-       FROM employees e
-       JOIN departments d ON d.id = e.department_id
-       LEFT JOIN supervisors s_emp ON s_emp.id = e.supervisor_id
-       LEFT JOIN department_supervisors ds ON ds.department_id = e.department_id
-       LEFT JOIN supervisors s_dept ON s_dept.id = ds.supervisor_id
-       LEFT JOIN employee_attendance ea ON ea.employee_id = e.id AND ea.work_date = ?
-       LEFT JOIN employee_evaluations ee ON ee.employee_id = e.id AND ee.work_date = ?
-       WHERE (e.department_id = ? AND e.status = 'active')
-          OR (ea.department_id = ? AND ea.work_date = ?)
-          OR (ee.department_id = ? AND ee.work_date = ?)
-       ORDER BY e.full_name ASC`
+  const resolvedSupId =
+    user.role === 'supervisor'
+      ? resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName)
+      : null;
+
+  let empBoardSql = `
+    SELECT DISTINCT e.*, d.name as department_name,
+           COALESCE(e.supervisor_id, ds.supervisor_id) as effective_supervisor_id,
+           COALESCE(s_emp.display_name, s_dept.display_name) as effective_supervisor_name
+    FROM employees e
+    JOIN departments d ON d.id = e.department_id
+    LEFT JOIN supervisors s_emp ON s_emp.id = e.supervisor_id
+    LEFT JOIN department_supervisors ds ON ds.department_id = e.department_id
+    LEFT JOIN supervisors s_dept ON s_dept.id = ds.supervisor_id
+    LEFT JOIN employee_attendance ea ON ea.employee_id = e.id AND ea.work_date = ?
+    LEFT JOIN employee_evaluations ee ON ee.employee_id = e.id AND ee.work_date = ?
+    WHERE (
+      (e.department_id = ? AND e.status = 'active')
+      OR (ea.department_id = ? AND ea.work_date = ?)
+      OR (ee.department_id = ? AND ee.work_date = ?)
     )
-    .all(
-      workDate,
-      workDate,
-      selectedDept.id,
-      selectedDept.id,
-      workDate,
-      selectedDept.id,
-      workDate
-    ) as Array<any>;
+  `;
+  const empBoardParams: unknown[] = [
+    workDate,
+    workDate,
+    selectedDept.id,
+    selectedDept.id,
+    workDate,
+    selectedDept.id,
+    workDate,
+  ];
+  if (user.role === 'supervisor') {
+    if (!resolvedSupId) {
+      empBoardSql += ` AND 1 = 0`;
+    } else {
+      empBoardSql += ` AND COALESCE(e.supervisor_id, ds.supervisor_id) = ?`;
+      empBoardParams.push(resolvedSupId);
+    }
+  }
+  empBoardSql += ` ORDER BY e.full_name ASC`;
+
+  const employees = db.prepare(empBoardSql).all(...empBoardParams) as Array<any>;
 
   const empIds = employees.map((e) => e.id);
   const attMap = new Map<number, any>();
@@ -948,9 +980,14 @@ employeeRouter.post(
     }
 
     if (user.role === 'supervisor') {
+      const resolvedSupId = resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName);
       const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
-      if (!assigned.includes(emp.department_id)) {
-        res.status(403).json({ error: 'غير مصرح لك بتقييم موظف في قسم غير مسند إليك' });
+      if (
+        !resolvedSupId ||
+        !assigned.includes(emp.department_id) ||
+        Number(emp.effective_supervisor_id) !== Number(resolvedSupId)
+      ) {
+        res.status(403).json({ error: 'غير مصرح لك بتقييم موظف غير تابع لك أو خارج أقسامك' });
         return;
       }
     }
@@ -1192,9 +1229,23 @@ employeeRouter.put(
     }
 
     if (user.role === 'supervisor') {
+      const resolvedSupId = resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName);
       const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
-      if (!assigned.includes(existing.department_id)) {
-        res.status(403).json({ error: 'غير مصرح لك بتعديل تقييم لموظف خارج أقسامك' });
+      const empOwner = db
+        .prepare(
+          `SELECT e.department_id, COALESCE(e.supervisor_id, ds.supervisor_id) as effective_supervisor_id
+           FROM employees e
+           LEFT JOIN department_supervisors ds ON ds.department_id = e.department_id
+           WHERE e.id = ?`
+        )
+        .get(existing.employee_id) as { department_id: number; effective_supervisor_id: number | null } | undefined;
+      const effSupId = existing.supervisor_id ?? empOwner?.effective_supervisor_id ?? null;
+      if (
+        !resolvedSupId ||
+        !assigned.includes(existing.department_id) ||
+        Number(effSupId) !== Number(resolvedSupId)
+      ) {
+        res.status(403).json({ error: 'غير مصرح لك بتعديل تقييم لموظف خارج أقسامك أو إشرافك' });
         return;
       }
       if (existing.work_date !== todayDateStr()) {
@@ -1370,9 +1421,23 @@ employeeRouter.get('/employee-evaluations/:id/revisions', requireAuth, (req: Aut
   }
 
   if (user.role === 'supervisor') {
+    const resolvedSupId = resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName);
     const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
-    if (!assigned.includes(ev.department_id)) {
-      res.status(403).json({ error: 'غير مصرح لك بعرض سجل تعديلات موظف خارج أقسامك' });
+    const empOwner = db
+      .prepare(
+        `SELECT COALESCE(e.supervisor_id, ds.supervisor_id) as effective_supervisor_id
+         FROM employees e
+         LEFT JOIN department_supervisors ds ON ds.department_id = e.department_id
+         WHERE e.id = ?`
+      )
+      .get(ev.employee_id) as { effective_supervisor_id: number | null } | undefined;
+    const effSupId = ev.supervisor_id ?? empOwner?.effective_supervisor_id ?? null;
+    if (
+      !resolvedSupId ||
+      !assigned.includes(ev.department_id) ||
+      Number(effSupId) !== Number(resolvedSupId)
+    ) {
+      res.status(403).json({ error: 'غير مصرح لك بعرض سجل تعديلات موظف خارج أقسامك أو إشرافك' });
       return;
     }
   }
@@ -1440,7 +1505,37 @@ employeeRouter.get('/employee-reports', requireAuth, (req: AuthenticatedRequest,
   const empParams: unknown[] = [];
 
   if (assignedIds !== null) {
-    if (assignedIds.length === 0) {
+    const resolvedSupId = resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName);
+    if (departmentId && departmentId !== 'all') {
+      const reqDeptNum = Number(departmentId);
+      if (Number.isFinite(reqDeptNum) && reqDeptNum > 0 && !assignedIds.includes(reqDeptNum)) {
+        res.status(403).json({ error: 'غير مصرح لك بالاطلاع على تقارير موظفي قسم غير مسند إليك' });
+        return;
+      }
+    }
+    if (employeeId && employeeId !== 'all') {
+      const reqEmpNum = Number(employeeId);
+      if (Number.isFinite(reqEmpNum) && reqEmpNum > 0) {
+        const targetEmp = db
+          .prepare(
+            `SELECT e.department_id, COALESCE(e.supervisor_id, ds.supervisor_id) as effective_supervisor_id
+             FROM employees e
+             LEFT JOIN department_supervisors ds ON ds.department_id = e.department_id
+             WHERE e.id = ?`
+          )
+          .get(reqEmpNum) as { department_id: number; effective_supervisor_id: number | null } | undefined;
+        if (
+          targetEmp &&
+          (!resolvedSupId ||
+            !assignedIds.includes(targetEmp.department_id) ||
+            Number(targetEmp.effective_supervisor_id) !== Number(resolvedSupId))
+        ) {
+          res.status(403).json({ error: 'غير مصرح لك بالاطلاع على تقارير موظف غير تابع لك' });
+          return;
+        }
+      }
+    }
+    if (assignedIds.length === 0 || !resolvedSupId) {
       res.json({
         targetDate,
         periods,
@@ -1457,8 +1552,8 @@ employeeRouter.get('/employee-reports', requireAuth, (req: AuthenticatedRequest,
       });
       return;
     }
-    empSql += ` AND e.department_id IN (${assignedIds.map(() => '?').join(',')})`;
-    empParams.push(...assignedIds);
+    empSql += ` AND e.department_id IN (${assignedIds.map(() => '?').join(',')}) AND COALESCE(e.supervisor_id, ds.supervisor_id) = ?`;
+    empParams.push(...assignedIds, resolvedSupId);
   }
 
   if (departmentId && departmentId !== 'all') {

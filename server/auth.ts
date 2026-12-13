@@ -157,15 +157,26 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     return;
   }
 
+  let resolvedSupervisorId = row.supervisor_id ?? null;
+  if (row.role === 'supervisor' && !resolvedSupervisorId) {
+    const fallbackSup = db
+      .prepare(
+        `SELECT id FROM supervisors WHERE user_id = ? OR trim(display_name) = trim(?) LIMIT 1`
+      )
+      .get(row.id, row.full_name) as { id: number } | undefined;
+    resolvedSupervisorId = fallbackSup?.id ?? null;
+  }
+
   let departmentNames: string[] = [];
-  if (row.role === 'supervisor' && row.supervisor_id) {
+  if (row.role === 'supervisor' && resolvedSupervisorId) {
     const deptRows = db
       .prepare(
         `SELECT d.name FROM department_supervisors ds
          JOIN departments d ON d.id = ds.department_id
-         WHERE ds.supervisor_id = ? AND d.is_active = 1`
+         WHERE ds.supervisor_id = ? AND d.is_active = 1
+         ORDER BY d.id ASC`
       )
-      .all(row.supervisor_id) as Array<{ name: string }>;
+      .all(resolvedSupervisorId) as Array<{ name: string }>;
     departmentNames = deptRows.map((d) => d.name);
   }
 
@@ -174,7 +185,7 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     username: row.username,
     fullName: row.full_name,
     role: row.role,
-    supervisorId: row.supervisor_id ?? null,
+    supervisorId: resolvedSupervisorId,
     isActive: Boolean(row.is_active),
     departmentNames,
   };

@@ -507,7 +507,9 @@ export const EmployeeManagementView: React.FC<EmployeeManagementViewProps> = ({ 
           onChange={(e) => setFilterDeptId(e.target.value)}
           className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 focus:border-[#8E1422] focus:outline-none"
         >
-          <option value="all">جميع الأقسام</option>
+          <option value="all">
+            {user.role === 'supervisor' ? 'جميع أقسامي المسندة' : 'جميع الأقسام'}
+          </option>
           {departments.map((d) => (
             <option key={d.id} value={d.id}>
               {d.name}
