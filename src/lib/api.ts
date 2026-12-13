@@ -2,6 +2,7 @@ import {
   calculateEvaluationMetrics,
   computePeriodComparison,
   DEFAULT_AUTO_APPROVAL_MIN_SCORE,
+  DEFAULT_EMPLOYEE_RATING_THRESHOLDS,
   DEFAULT_RATING_THRESHOLDS,
   evaluateAutoApproval,
   getComparisonPeriods,
@@ -20,6 +21,7 @@ const SECTION_SCOPE_STORAGE_KEY = 'mathaq_user_section_scopes_v1';
 const DEFAULT_PINS: Record<string, string> = {
   admin: '202600',
   production_manager: '202601',
+  hr: '202602',
   'haytham.jayash': '1001',
   haytham_jayash: '1001',
   'akram.aljaradi': '2002',
@@ -152,6 +154,7 @@ const DEFAULT_SUPERVISORS = [
 const DEFAULT_ACCOUNTS = [
   { id: 1, username: 'admin', fullName: 'مدير النظام', role: 'admin', supervisorId: null, isActive: true, active: true, departmentIds: [], departmentNames: [] },
   { id: 6, username: 'production_manager', fullName: 'مسؤول الإنتاج', role: 'production_manager', supervisorId: null, isActive: true, active: true, departmentIds: [], departmentNames: [] },
+  { id: 7, username: 'hr', fullName: 'الموارد البشرية', role: 'hr', supervisorId: null, isActive: true, active: true, departmentIds: [], departmentNames: [] },
   { id: 2, username: 'haytham.jayash', fullName: 'هيثم جياش', role: 'supervisor', supervisorId: 101, isActive: true, active: true, departmentIds: [1, 2, 3, 4], departmentNames: ['المضغوط والشواية', 'الفحم والمضبي', 'البروست والبيتزا', 'تجميع الأرز'] },
   { id: 3, username: 'akram.aljaradi', fullName: 'أكرم الجرادي', role: 'supervisor', supervisorId: 102, isActive: true, active: true, departmentIds: [5, 6, 7], departmentNames: ['السفري', 'المحروقات', 'العصائر'] },
   { id: 4, username: 'haytham.essa', fullName: 'هيثم عيسى', role: 'supervisor', supervisorId: 104, isActive: true, active: true, departmentIds: [12, 13, 14, 15, 16, 17, 18, 19], departmentNames: ['الأرز والدجاج والسخان', 'اللحوم', 'فرن الخبز', 'تقطيع الدجاج', 'تقطيع الخضار', 'الإدامات', 'تغذية الموظفين', 'المطبخ المركزي'] },
@@ -165,6 +168,7 @@ const DEFAULT_SETTINGS = {
   autoApprovalEnabled: true,
   autoApprovalMinScore: DEFAULT_AUTO_APPROVAL_MIN_SCORE,
   ratingThresholds: DEFAULT_RATING_THRESHOLDS,
+  employeeRatingThresholds: DEFAULT_EMPLOYEE_RATING_THRESHOLDS,
 };
 
 function toLocalDateStr(date = new Date()): string {
@@ -1438,12 +1442,12 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
 
   try {
     const response = await fetch(path, { ...options, headers, credentials: 'include' });
-    if (response.status === 404 || response.status === 405) {
+    const contentType = response.headers.get('content-type') || '';
+    if ((response.status === 404 || response.status === 405) && !contentType.includes('application/json')) {
       return handleStaticFallback<T>(path, options);
     }
 
     let data: any = null;
-    const contentType = response.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
       data = await response.json();
     } else if (contentType.includes('text/html')) {

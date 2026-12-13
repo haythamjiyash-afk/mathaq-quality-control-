@@ -8,8 +8,10 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { DEFAULT_EMPLOYEE_RATING_THRESHOLDS } from '../../shared/calculations';
 import type {
   AuditLogEntry,
+  AuthUser,
   Department,
   EvaluationCriterion,
   SupervisorSummary,
@@ -17,10 +19,20 @@ import type {
   UserRole,
 } from '../../shared/types';
 import { apiRequest } from '../lib/api';
+import { EmployeeManagementView } from './EmployeeManagementView';
 
-type AdminTab = 'departments' | 'users' | 'settings' | 'backup';
+type AdminTab = 'departments' | 'employees' | 'users' | 'settings' | 'backup';
 
-export const AdminSettingsView: React.FC = () => {
+const DEFAULT_ADMIN_USER: AuthUser = {
+  id: 1,
+  username: 'admin',
+  fullName: 'مدير النظام',
+  role: 'admin',
+  supervisorId: null,
+  isActive: true,
+};
+
+export const AdminSettingsView: React.FC<{ user?: AuthUser }> = ({ user }) => {
   const [tab, setTab] = useState<AdminTab>('departments');
   const [departments, setDepartments] = useState<Department[]>([]);
   const [supervisors, setSupervisors] = useState<SupervisorSummary[]>([]);
@@ -330,6 +342,10 @@ export const AdminSettingsView: React.FC = () => {
   const safeThresholds = Array.isArray(settings?.ratingThresholds)
     ? settings.ratingThresholds
     : [];
+  const safeEmployeeThresholds =
+    Array.isArray(settings?.employeeRatingThresholds) && settings.employeeRatingThresholds.length > 0
+      ? settings.employeeRatingThresholds
+      : DEFAULT_EMPLOYEE_RATING_THRESHOLDS;
 
   const selectedDept = safeDepartments.find((d) => d.id === selectedDeptId);
 
@@ -349,6 +365,7 @@ export const AdminSettingsView: React.FC = () => {
         {(
           [
             { id: 'departments', label: 'الأقسام والمعايير' },
+            { id: 'employees', label: 'إدارة الموظفين' },
             { id: 'users', label: 'المستخدمون والمشرفون' },
             { id: 'settings', label: 'إعدادات التقييم والتصنيف' },
             { id: 'backup', label: 'النسخ الاحتياطي وسجل التعديلات' },
@@ -379,6 +396,8 @@ export const AdminSettingsView: React.FC = () => {
           {error}
         </div>
       )}
+
+      {tab === 'employees' && <EmployeeManagementView user={user || DEFAULT_ADMIN_USER} />}
 
       {/* TAB 1: Departments & Criteria */}
       {tab === 'departments' && (
@@ -714,6 +733,7 @@ export const AdminSettingsView: React.FC = () => {
               >
                 <option value="supervisor">مشرف قسم</option>
                 <option value="production_manager">مسؤول الإنتاج</option>
+                <option value="hr">الموارد البشرية</option>
                 <option value="admin">مدير النظام</option>
               </select>
               <input
@@ -797,6 +817,8 @@ export const AdminSettingsView: React.FC = () => {
                           ? 'مدير النظام'
                           : u?.role === 'production_manager'
                           ? 'مسؤول الإنتاج'
+                          : u?.role === 'hr'
+                          ? 'الموارد البشرية'
                           : 'مشرف قسم'}
                       </td>
                       <td className="py-3 px-4 text-[#6B4B3A] max-w-sm">
@@ -1022,6 +1044,67 @@ export const AdminSettingsView: React.FC = () => {
                     </div>
                   );
                 })}
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t border-[#F2ECE0] pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#3B1E10]">
+                  حدود تصنيف تقييم الموظفين اليومي (النسبة المئوية %)
+                </h3>
+                <span className="text-[11px] text-[#6B4B3A]">
+                  تُحسب النسبة تلقائيًا من أصل 6 معايير (صح = 1، خطأ = 0)
+                </span>
+              </div>
+              <div className="space-y-2">
+                {safeEmployeeThresholds.map((t, idx) => (
+                  <div key={t.id ?? idx} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center text-xs">
+                    <input
+                      type="text"
+                      value={t.label || ''}
+                      onChange={(e) => {
+                        const next = [...safeEmployeeThresholds];
+                        next[idx] = { ...t, label: e.target.value };
+                        setSettings({ ...settings, employeeRatingThresholds: next });
+                      }}
+                      className="rounded-lg border border-[#D8CBB3] px-3 py-2"
+                    />
+                    <div className="flex items-center gap-2">
+                      <span className="text-[#6B4B3A]">الحد الأدنى (%):</span>
+                      <input
+                        type="number"
+                        step={0.01}
+                        min={0}
+                        max={100}
+                        value={t.minPercentage ?? 0}
+                        onChange={(e) => {
+                          const next = [...safeEmployeeThresholds];
+                          next[idx] = { ...t, minPercentage: Number(e.target.value) };
+                          setSettings({ ...settings, employeeRatingThresholds: next });
+                        }}
+                        className="w-24 rounded-lg border border-[#D8CBB3] px-2 py-2 font-mono-num text-center"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[#6B4B3A]">اللون:</span>
+                      <select
+                        value={t.color || 'blue'}
+                        onChange={(e) => {
+                          const next = [...safeEmployeeThresholds];
+                          next[idx] = { ...t, color: e.target.value as any };
+                          setSettings({ ...settings, employeeRatingThresholds: next });
+                        }}
+                        className="rounded-lg border border-[#D8CBB3] bg-white px-2.5 py-2 text-xs text-[#3B1E10]"
+                      >
+                        <option value="emerald">أخضر داكن</option>
+                        <option value="teal">أخضر مائي</option>
+                        <option value="blue">أزرق</option>
+                        <option value="amber">برتقالي ذهبي</option>
+                        <option value="red">أحمر</option>
+                      </select>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
 

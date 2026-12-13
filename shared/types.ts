@@ -1,6 +1,23 @@
-export type UserRole = 'admin' | 'production_manager' | 'supervisor';
+export type UserRole = 'admin' | 'production_manager' | 'supervisor' | 'hr';
 
 export type ShiftType = 'single' | 'morning' | 'evening';
+
+export type EmployeeStatus = 'active' | 'suspended' | 'transferred';
+
+export type EmployeeAttendanceStatus =
+  | 'present'
+  | 'absent'
+  | 'on_leave'
+  | 'excused_absence'
+  | 'unexcused_absence';
+
+export type IncentiveWorkflowStatus =
+  | 'pending_nomination'
+  | 'nominated_by_production'
+  | 'hr_approved'
+  | 'hr_returned'
+  | 'final_approved'
+  | 'final_rejected';
 
 export type ReportStatus =
   | 'draft'
@@ -26,6 +43,13 @@ export interface RatingThreshold {
   color: 'emerald' | 'teal' | 'blue' | 'amber' | 'red';
 }
 
+export interface EmployeeRatingThreshold {
+  id: string;
+  label: string;
+  minPercentage: number;
+  color: 'emerald' | 'teal' | 'blue' | 'amber' | 'red';
+}
+
 export interface SystemSettings {
   facilityName: string;
   allowSupervisorEditReturned: boolean;
@@ -33,6 +57,7 @@ export interface SystemSettings {
   autoApprovalEnabled: boolean;
   autoApprovalMinScore: number;
   ratingThresholds: RatingThreshold[];
+  employeeRatingThresholds?: EmployeeRatingThreshold[];
 }
 
 export interface AuthUser {
@@ -250,3 +275,160 @@ export interface DashboardData {
   }>;
   overdueActions: CorrectiveAction[];
 }
+
+export interface Employee {
+  id: number;
+  employeeCode: string;
+  fullName: string;
+  departmentId: number;
+  departmentName: string;
+  supervisorId: number | null;
+  supervisorName: string;
+  fixedShift: string;
+  status: EmployeeStatus;
+  startDate: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmployeeTransferRecord {
+  id: number;
+  employeeId: number;
+  fromDepartmentId: number | null;
+  fromDepartmentName: string;
+  toDepartmentId: number;
+  toDepartmentName: string;
+  fromSupervisorName: string;
+  toSupervisorName: string;
+  transferDate: string;
+  reason: string;
+  transferredByName: string;
+  createdAt: string;
+}
+
+export interface EmployeeCriterionDefinition {
+  id: number;
+  title: string;
+  description: string;
+  sortOrder: number;
+}
+
+export interface EmployeeScoreItem {
+  id?: number;
+  criterionId: number;
+  criterionTitle: string;
+  sortOrder: number;
+  passed: boolean;
+  reason: string;
+}
+
+export interface EmployeeAttendanceRecord {
+  id: number;
+  employeeId: number;
+  employeeCode: string;
+  employeeName: string;
+  departmentId: number;
+  departmentName: string;
+  supervisorId: number | null;
+  supervisorName: string;
+  workDate: string;
+  attendanceStatus: EmployeeAttendanceStatus;
+  absenceReason: string;
+  recordedByUserId: number;
+  recordedByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmployeeEvaluation {
+  id: number;
+  evaluationNumber: string;
+  employeeId: number;
+  employeeCode: string;
+  employeeName: string;
+  fixedShift: string;
+  departmentId: number;
+  departmentName: string;
+  supervisorId: number | null;
+  supervisorName: string;
+  workDate: string;
+  attendanceId: number | null;
+  attendanceStatus: EmployeeAttendanceStatus;
+  totalPoints: number;
+  maxPoints: number;
+  correctCount: number;
+  incorrectCount: number;
+  percentage: number;
+  ratingLabel: string;
+  ratingColor: string;
+  generalNotes: string;
+  improvementSuggestion: string;
+  evaluatedByUserId: number;
+  evaluatedByName: string;
+  updatedByUserId: number;
+  updatedByName: string;
+  revisionCount: number;
+  createdAt: string;
+  updatedAt: string;
+  scores: EmployeeScoreItem[];
+}
+
+export interface EmployeeEvaluationRevision {
+  id: number;
+  evaluationId: number;
+  editedByUserId: number;
+  editedByName: string;
+  editedByRole: string;
+  editReason: string;
+  oldTotalPoints: number;
+  newTotalPoints: number;
+  oldPercentage: number;
+  newPercentage: number;
+  oldRatingLabel: string;
+  newRatingLabel: string;
+  oldPayloadJson: string;
+  newPayloadJson: string;
+  createdAt: string;
+}
+
+export interface EmployeeDailyBoardRow {
+  employee: Employee;
+  attendance: EmployeeAttendanceRecord | null;
+  evaluation: EmployeeEvaluation | null;
+}
+
+export interface EmployeeIncentiveRecord {
+  id: number | null;
+  monthKey: string;
+  employeeId: number;
+  employeeCode: string;
+  employeeName: string;
+  departmentId: number;
+  departmentName: string;
+  supervisorName: string;
+  fixedShift: string;
+  employeeStatus: EmployeeStatus;
+  evaluatedDaysCount: number;
+  presentDaysCount: number;
+  absentDaysCount: number;
+  leaveDaysCount: number;
+  monthlyAveragePercentage: number | null;
+  monthlyAveragePoints: number | null;
+  ratingLabel: string | null;
+  supervisorNotesSummary: string;
+  workflowStatus: IncentiveWorkflowStatus;
+  productionRecommendation: string;
+  suggestedAmount: number | null;
+  nominatedByName: string | null;
+  nominatedAt: string | null;
+  hrDecision: 'pending' | 'verified' | 'returned' | null;
+  hrNotes: string;
+  hrReviewedByName: string | null;
+  hrReviewedAt: string | null;
+  finalDecisionNotes: string;
+  finalDecisionByName: string | null;
+  finalDecisionAt: string | null;
+  updatedAt: string | null;
+}
+

@@ -1,4 +1,8 @@
-import type { RatingThreshold } from './types.js';
+import type {
+  EmployeeCriterionDefinition,
+  EmployeeRatingThreshold,
+  RatingThreshold,
+} from './types.js';
 
 export const DEFAULT_RATING_THRESHOLDS: RatingThreshold[] = [
   { id: 'excellent', label: 'ممتاز', minScore: 9, color: 'emerald' },
@@ -331,4 +335,159 @@ export function computePeriodComparison(
     trendLabel: 'ثابت',
   };
 }
+
+export const EMPLOYEE_EVALUATION_CRITERIA: EmployeeCriterionDefinition[] = [
+  {
+    id: 1,
+    sortOrder: 1,
+    title: 'جودة العمل وإتقان المهام',
+    description: 'دقة التنفيذ ومطابقة العمل لمواصفات الجودة المطلوبة في القسم',
+  },
+  {
+    id: 2,
+    sortOrder: 2,
+    title: 'الالتزام والانضباط',
+    description: 'الالتزام بالحضور والزي الرسمي والتعليمات التشغيلية وضوابط السلامة',
+  },
+  {
+    id: 3,
+    sortOrder: 3,
+    title: 'تحمل المسؤولية',
+    description: 'الحرص على إتمام المهام الموكلة وتفادي الأخطاء ومتابعة التفاصيل',
+  },
+  {
+    id: 4,
+    sortOrder: 4,
+    title: 'سرعة الإنجاز',
+    description: 'إنجاز المهام في الوقت المحدد بكفاءة دون تعطيل لسير العمل',
+  },
+  {
+    id: 5,
+    sortOrder: 5,
+    title: 'التعاون والعمل الجماعي',
+    description: 'التعاون مع الزملاء والمشرف وروح الفريق الإيجابية داخل القسم',
+  },
+  {
+    id: 6,
+    sortOrder: 6,
+    title: 'المبادرة والتميز',
+    description: 'تقديم الإضافة الإيجابية والمبادرة لحل العقبات وتحسين بيئة العمل',
+  },
+];
+
+export const DEFAULT_EMPLOYEE_RATING_THRESHOLDS: EmployeeRatingThreshold[] = [
+  { id: 'excellent', label: 'متميز', minPercentage: 100, color: 'emerald' },
+  { id: 'very_good', label: 'جيد جدًا', minPercentage: 83.33, color: 'teal' },
+  { id: 'good', label: 'جيد', minPercentage: 66.67, color: 'blue' },
+  { id: 'needs_improvement', label: 'يحتاج إلى تحسين', minPercentage: 50, color: 'amber' },
+  { id: 'needs_followup', label: 'يحتاج إلى متابعة', minPercentage: 0, color: 'red' },
+];
+
+export function classifyEmployeePercentage(
+  percentage: number,
+  thresholds: EmployeeRatingThreshold[] = DEFAULT_EMPLOYEE_RATING_THRESHOLDS
+): { label: string; color: EmployeeRatingThreshold['color'] } {
+  const sorted = [...thresholds].sort((a, b) => b.minPercentage - a.minPercentage);
+  for (const t of sorted) {
+    if (percentage >= t.minPercentage) {
+      return { label: t.label, color: t.color };
+    }
+  }
+  const fallback = sorted[sorted.length - 1];
+  return fallback
+    ? { label: fallback.label, color: fallback.color }
+    : { label: 'يحتاج إلى متابعة', color: 'red' };
+}
+
+export interface CalculatedEmployeeEvaluation {
+  totalPoints: number;
+  maxPoints: number;
+  correctCount: number;
+  incorrectCount: number;
+  percentage: number;
+  ratingLabel: string;
+  ratingColor: EmployeeRatingThreshold['color'];
+}
+
+export function calculateEmployeeEvaluationMetrics(
+  passedFlags: boolean[],
+  thresholds: EmployeeRatingThreshold[] = DEFAULT_EMPLOYEE_RATING_THRESHOLDS
+): CalculatedEmployeeEvaluation {
+  const expectedCount = EMPLOYEE_EVALUATION_CRITERIA.length;
+  if (passedFlags.length !== expectedCount) {
+    throw new Error(`يجب تقييم جميع المعايير الستة (${expectedCount} معايير)`);
+  }
+  const correctCount = passedFlags.filter(Boolean).length;
+  const incorrectCount = expectedCount - correctCount;
+  const totalPoints = correctCount;
+  const percentage = round2((correctCount / expectedCount) * 100);
+  const { label, color } = classifyEmployeePercentage(percentage, thresholds);
+
+  return {
+    totalPoints,
+    maxPoints: expectedCount,
+    correctCount,
+    incorrectCount,
+    percentage,
+    ratingLabel: label,
+    ratingColor: color,
+  };
+}
+
+export function computeEmployeePercentageComparison(
+  currentPercentages: number[],
+  previousPercentages: number[]
+): {
+  currentAverage: number | null;
+  previousAverage: number | null;
+  deltaPercentage: number | null;
+  trendStatus: ComparisonTrendStatus;
+  trendLabel: string;
+} {
+  const validCur = currentPercentages.filter((v) => typeof v === 'number' && Number.isFinite(v));
+  const validPrev = previousPercentages.filter((v) => typeof v === 'number' && Number.isFinite(v));
+
+  const currentAverage =
+    validCur.length > 0 ? round2(validCur.reduce((s, v) => s + v, 0) / validCur.length) : null;
+  const previousAverage =
+    validPrev.length > 0 ? round2(validPrev.reduce((s, v) => s + v, 0) / validPrev.length) : null;
+
+  if (currentAverage === null || previousAverage === null) {
+    return {
+      currentAverage,
+      previousAverage,
+      deltaPercentage: null,
+      trendStatus: 'no_data',
+      trendLabel: 'لا توجد بيانات مقارنة',
+    };
+  }
+
+  const deltaPercentage = round2(currentAverage - previousAverage);
+  if (deltaPercentage > 0) {
+    return {
+      currentAverage,
+      previousAverage,
+      deltaPercentage,
+      trendStatus: 'improved',
+      trendLabel: 'تحسن',
+    };
+  }
+  if (deltaPercentage < 0) {
+    return {
+      currentAverage,
+      previousAverage,
+      deltaPercentage,
+      trendStatus: 'declined',
+      trendLabel: 'تراجع',
+    };
+  }
+  return {
+    currentAverage,
+    previousAverage,
+    deltaPercentage: 0,
+    trendStatus: 'stable',
+    trendLabel: 'ثابت',
+  };
+}
+
 

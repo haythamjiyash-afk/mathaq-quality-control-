@@ -1,7 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'fs';
 import path from 'path';
-import { DEFAULT_AUTO_APPROVAL_MIN_SCORE, DEFAULT_RATING_THRESHOLDS } from '../shared/calculations.js';
+import {
+  DEFAULT_AUTO_APPROVAL_MIN_SCORE,
+  DEFAULT_EMPLOYEE_RATING_THRESHOLDS,
+  DEFAULT_RATING_THRESHOLDS,
+} from '../shared/calculations.js';
 import type { SystemSettings } from '../shared/types.js';
 import { INITIAL_SUPERVISORS_AND_DEPARTMENTS } from './seedData.js';
 
@@ -90,7 +94,7 @@ export function initDatabase(): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       username TEXT NOT NULL UNIQUE,
       full_name TEXT NOT NULL,
-      role TEXT NOT NULL CHECK (role IN ('admin', 'production_manager', 'supervisor')),
+      role TEXT NOT NULL CHECK (role IN ('admin', 'production_manager', 'supervisor', 'hr')),
       password_hash TEXT NOT NULL DEFAULT '',
       password_salt TEXT NOT NULL DEFAULT '',
       is_active INTEGER NOT NULL DEFAULT 1,
@@ -306,10 +310,223 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_criteria_dept ON evaluation_criteria(department_id, sort_order);
     CREATE INDEX IF NOT EXISTS idx_approval_logs_report ON approval_logs(report_id, id DESC);
     CREATE INDEX IF NOT EXISTS idx_approval_logs_created ON approval_logs(created_at DESC, id DESC);
+
+    CREATE TABLE IF NOT EXISTS employees (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_code TEXT NOT NULL UNIQUE,
+      full_name TEXT NOT NULL,
+      department_id INTEGER NOT NULL,
+      supervisor_id INTEGER,
+      fixed_shift TEXT NOT NULL DEFAULT 'الوردية الصباحية',
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'transferred')),
+      start_date TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      created_by_user_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (department_id) REFERENCES departments(id),
+      FOREIGN KEY (supervisor_id) REFERENCES supervisors(id),
+      FOREIGN KEY (created_by_user_id) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS employee_transfers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      from_department_id INTEGER,
+      to_department_id INTEGER NOT NULL,
+      from_supervisor_id INTEGER,
+      to_supervisor_id INTEGER,
+      transfer_date TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      transferred_by_user_id INTEGER,
+      transferred_by_name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE,
+      FOREIGN KEY (from_department_id) REFERENCES departments(id),
+      FOREIGN KEY (to_department_id) REFERENCES departments(id),
+      FOREIGN KEY (from_supervisor_id) REFERENCES supervisors(id),
+      FOREIGN KEY (to_supervisor_id) REFERENCES supervisors(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS employee_attendance (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      department_id INTEGER NOT NULL,
+      supervisor_id INTEGER,
+      work_date TEXT NOT NULL,
+      attendance_status TEXT NOT NULL CHECK (
+        attendance_status IN ('present', 'absent', 'on_leave', 'excused_absence', 'unexcused_absence')
+      ),
+      absence_reason TEXT NOT NULL DEFAULT '',
+      recorded_by_user_id INTEGER NOT NULL,
+      recorded_by_name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(employee_id, work_date),
+      FOREIGN KEY (employee_id) REFERENCES employees(id),
+      FOREIGN KEY (department_id) REFERENCES departments(id),
+      FOREIGN KEY (supervisor_id) REFERENCES supervisors(id),
+      FOREIGN KEY (recorded_by_user_id) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS employee_evaluations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      evaluation_number TEXT NOT NULL UNIQUE,
+      employee_id INTEGER NOT NULL,
+      employee_code_snapshot TEXT NOT NULL,
+      employee_name_snapshot TEXT NOT NULL,
+      fixed_shift_snapshot TEXT NOT NULL DEFAULT '',
+      department_id INTEGER NOT NULL,
+      department_name_snapshot TEXT NOT NULL,
+      supervisor_id INTEGER,
+      supervisor_name_snapshot TEXT NOT NULL DEFAULT '',
+      work_date TEXT NOT NULL,
+      attendance_id INTEGER,
+      total_points INTEGER NOT NULL,
+      max_points INTEGER NOT NULL DEFAULT 6,
+      correct_count INTEGER NOT NULL,
+      incorrect_count INTEGER NOT NULL,
+      percentage REAL NOT NULL,
+      rating_label TEXT NOT NULL,
+      rating_color TEXT NOT NULL,
+      general_notes TEXT NOT NULL DEFAULT '',
+      improvement_suggestion TEXT NOT NULL DEFAULT '',
+      evaluated_by_user_id INTEGER NOT NULL,
+      evaluated_by_name TEXT NOT NULL,
+      updated_by_user_id INTEGER NOT NULL,
+      updated_by_name TEXT NOT NULL,
+      revision_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(employee_id, work_date),
+      FOREIGN KEY (employee_id) REFERENCES employees(id),
+      FOREIGN KEY (department_id) REFERENCES departments(id),
+      FOREIGN KEY (supervisor_id) REFERENCES supervisors(id),
+      FOREIGN KEY (attendance_id) REFERENCES employee_attendance(id),
+      FOREIGN KEY (evaluated_by_user_id) REFERENCES users(id),
+      FOREIGN KEY (updated_by_user_id) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS employee_evaluation_scores (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      evaluation_id INTEGER NOT NULL,
+      criterion_id INTEGER NOT NULL,
+      criterion_title TEXT NOT NULL,
+      sort_order INTEGER NOT NULL,
+      passed INTEGER NOT NULL CHECK (passed IN (0, 1)),
+      reason TEXT NOT NULL DEFAULT '',
+      FOREIGN KEY (evaluation_id) REFERENCES employee_evaluations(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS employee_evaluation_revisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      evaluation_id INTEGER NOT NULL,
+      edited_by_user_id INTEGER NOT NULL,
+      edited_by_name TEXT NOT NULL,
+      edited_by_role TEXT NOT NULL,
+      edit_reason TEXT NOT NULL DEFAULT '',
+      old_total_points INTEGER NOT NULL,
+      new_total_points INTEGER NOT NULL,
+      old_percentage REAL NOT NULL,
+      new_percentage REAL NOT NULL,
+      old_rating_label TEXT NOT NULL,
+      new_rating_label TEXT NOT NULL,
+      old_payload_json TEXT NOT NULL,
+      new_payload_json TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (evaluation_id) REFERENCES employee_evaluations(id) ON DELETE CASCADE,
+      FOREIGN KEY (edited_by_user_id) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS employee_incentives (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      month_key TEXT NOT NULL,
+      employee_id INTEGER NOT NULL,
+      department_id INTEGER NOT NULL,
+      workflow_status TEXT NOT NULL DEFAULT 'pending_nomination' CHECK (
+        workflow_status IN (
+          'pending_nomination',
+          'nominated_by_production',
+          'hr_approved',
+          'hr_returned',
+          'final_approved',
+          'final_rejected'
+        )
+      ),
+      production_recommendation TEXT NOT NULL DEFAULT '',
+      suggested_amount REAL,
+      nominated_by_user_id INTEGER,
+      nominated_by_name TEXT,
+      nominated_at TEXT,
+      hr_decision TEXT CHECK (hr_decision IN ('pending', 'verified', 'returned')),
+      hr_notes TEXT NOT NULL DEFAULT '',
+      hr_reviewed_by_user_id INTEGER,
+      hr_reviewed_by_name TEXT,
+      hr_reviewed_at TEXT,
+      final_decision_notes TEXT NOT NULL DEFAULT '',
+      final_decision_by_user_id INTEGER,
+      final_decision_by_name TEXT,
+      final_decision_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(month_key, employee_id),
+      FOREIGN KEY (employee_id) REFERENCES employees(id),
+      FOREIGN KEY (department_id) REFERENCES departments(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_employees_dept ON employees(department_id, status);
+    CREATE INDEX IF NOT EXISTS idx_employees_sup ON employees(supervisor_id, status);
+    CREATE INDEX IF NOT EXISTS idx_emp_attendance_date ON employee_attendance(work_date, department_id);
+    CREATE INDEX IF NOT EXISTS idx_emp_eval_date ON employee_evaluations(work_date, department_id);
+    CREATE INDEX IF NOT EXISTS idx_emp_eval_emp ON employee_evaluations(employee_id, work_date);
+    CREATE INDEX IF NOT EXISTS idx_emp_incentives_month ON employee_incentives(month_key, workflow_status);
   `);
 
+  migrateUsersTableIfNeeded();
   migrateReportsTableIfNeeded();
   seedInitialCatalog();
+}
+
+function migrateUsersTableIfNeeded(): void {
+  const tableDef = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'`)
+    .get() as { sql?: string } | undefined;
+
+  if (!tableDef?.sql || tableDef.sql.includes("'hr'")) {
+    return;
+  }
+
+  db.pragma('foreign_keys = OFF');
+  try {
+    const migrateTx = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE users_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          username TEXT NOT NULL UNIQUE,
+          full_name TEXT NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('admin', 'production_manager', 'supervisor', 'hr')),
+          password_hash TEXT NOT NULL DEFAULT '',
+          password_salt TEXT NOT NULL DEFAULT '',
+          is_active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        INSERT INTO users_migrated (
+          id, username, full_name, role, password_hash, password_salt, is_active, created_at, updated_at
+        )
+        SELECT
+          id, username, full_name, role, password_hash, password_salt, is_active, created_at, updated_at
+        FROM users;
+
+        DROP TABLE users;
+        ALTER TABLE users_migrated RENAME TO users;
+      `);
+    });
+    migrateTx();
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
 }
 
 function migrateReportsTableIfNeeded(): void {
@@ -444,6 +661,7 @@ function seedInitialCatalog(): void {
       autoApprovalEnabled: true,
       autoApprovalMinScore: DEFAULT_AUTO_APPROVAL_MIN_SCORE,
       ratingThresholds: DEFAULT_RATING_THRESHOLDS,
+      employeeRatingThresholds: DEFAULT_EMPLOYEE_RATING_THRESHOLDS,
     };
     db.prepare(
       `INSERT INTO system_settings (key, value_json) VALUES ('system_config', ?)`
@@ -468,8 +686,24 @@ function seedInitialCatalog(): void {
     ).run();
   }
 
+  const empEvalSeqExists = db
+    .prepare(`SELECT key FROM system_settings WHERE key = 'employee_eval_sequence'`)
+    .get();
+  if (!empEvalSeqExists) {
+    db.prepare(
+      `INSERT INTO system_settings (key, value_json) VALUES ('employee_eval_sequence', '0')`
+    ).run();
+  }
+
+  const hrExists = db.prepare(`SELECT id FROM users WHERE role = 'hr' LIMIT 1`).get();
+
   const userCount = db.prepare(`SELECT COUNT(*) as cnt FROM users`).get() as { cnt: number };
   if (userCount.cnt > 0) {
+    if (!hrExists) {
+      db.prepare(
+        `INSERT OR IGNORE INTO users (username, full_name, role, password_hash, password_salt, is_active) VALUES ('hr', 'الموارد البشرية', 'hr', '', '', 1)`
+      ).run();
+    }
     return;
   }
 
@@ -492,6 +726,7 @@ function seedInitialCatalog(): void {
   const seedTx = db.transaction(() => {
     insertUser.run('admin', 'مدير النظام', 'admin');
     insertUser.run('production', 'مسؤول الإنتاج', 'production_manager');
+    insertUser.run('hr', 'الموارد البشرية', 'hr');
 
     for (const supDef of INITIAL_SUPERVISORS_AND_DEPARTMENTS) {
       const uRes = insertUser.run(supDef.username, supDef.displayName, 'supervisor');
@@ -532,6 +767,7 @@ export function getSystemSettings(): SystemSettings {
     autoApprovalEnabled: true,
     autoApprovalMinScore: DEFAULT_AUTO_APPROVAL_MIN_SCORE,
     ratingThresholds: DEFAULT_RATING_THRESHOLDS,
+    employeeRatingThresholds: DEFAULT_EMPLOYEE_RATING_THRESHOLDS,
   };
 
   if (!row) {
@@ -555,6 +791,10 @@ export function getSystemSettings(): SystemSettings {
         Array.isArray(parsed.ratingThresholds) && parsed.ratingThresholds.length > 0
           ? parsed.ratingThresholds
           : defaults.ratingThresholds,
+      employeeRatingThresholds:
+        Array.isArray(parsed.employeeRatingThresholds) && parsed.employeeRatingThresholds.length > 0
+          ? parsed.employeeRatingThresholds
+          : defaults.employeeRatingThresholds,
     };
   } catch {
     return defaults;
@@ -573,6 +813,20 @@ export function nextReportNumber(): string {
   ).run(String(next));
   const year = new Date().getFullYear();
   return `RPT-${year}-${String(next).padStart(4, '0')}`;
+}
+
+export function nextEmployeeEvaluationNumber(): string {
+  const row = db
+    .prepare(`SELECT value_json FROM system_settings WHERE key = 'employee_eval_sequence'`)
+    .get() as { value_json: string } | undefined;
+  const current = row ? Number(row.value_json) : 0;
+  const next = current + 1;
+  db.prepare(
+    `INSERT INTO system_settings (key, value_json, updated_at) VALUES ('employee_eval_sequence', ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = datetime('now')`
+  ).run(String(next));
+  const year = new Date().getFullYear();
+  return `EMP-${year}-${String(next).padStart(4, '0')}`;
 }
 
 export function nextActionCode(): string {

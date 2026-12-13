@@ -33,6 +33,7 @@ import {
   nextReportNumber,
   writeAuditLog,
 } from './db.js';
+import { employeeRouter } from './employeeRoutes.js';
 
 export const apiRouter = express.Router();
 
@@ -120,7 +121,7 @@ apiRouter.get('/auth/status', (_req, res) => {
   const accounts = db
     .prepare(
       `SELECT username, full_name as fullName, role FROM users WHERE is_active = 1 ORDER BY
-       CASE role WHEN 'admin' THEN 1 WHEN 'production_manager' THEN 2 ELSE 3 END, id ASC`
+       CASE role WHEN 'admin' THEN 1 WHEN 'production_manager' THEN 2 WHEN 'hr' THEN 3 ELSE 4 END, id ASC`
     )
     .all() as Array<{ username: string; fullName: string; role: UserRole }>;
   res.json({ bootstrapped, accounts });
@@ -203,6 +204,9 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
 const USERNAME_ALIASES: Record<string, string> = {
   production_manager: 'production',
   'production.manager': 'production',
+  hr: 'hr',
+  hr_manager: 'hr',
+  'hr.manager': 'hr',
   'haytham.jayash': 'haitham_j',
   haytham_jayash: 'haitham_j',
   'akram.aljaradi': 'akram',
@@ -1227,7 +1231,7 @@ apiRouter.get('/reports/:id', requireAuth, (req: AuthenticatedRequest, res) => {
   });
 });
 
-apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.post('/reports', requireAuth, requireRole('admin', 'production_manager', 'supervisor'), (req: AuthenticatedRequest, res) => {
   const user = req.user!;
   const {
     departmentId,
@@ -1595,7 +1599,7 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
   res.status(201).json({ report: mapReportRow(created) });
 });
 
-apiRouter.put('/reports/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.put('/reports/:id', requireAuth, requireRole('admin', 'production_manager', 'supervisor'), (req: AuthenticatedRequest, res) => {
   const reportId = Number(req.params.id);
   const user = req.user!;
   const existing = db.prepare(`SELECT * FROM reports WHERE id = ?`).get(reportId) as any;
@@ -2454,7 +2458,7 @@ apiRouter.post(
   }
 );
 
-apiRouter.put('/corrective-actions/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.put('/corrective-actions/:id', requireAuth, requireRole('admin', 'production_manager', 'supervisor'), (req: AuthenticatedRequest, res) => {
   const actionId = Number(req.params.id);
   const user = req.user!;
   const existing = db.prepare(`SELECT * FROM corrective_actions WHERE id = ?`).get(actionId) as any;
@@ -2780,6 +2784,15 @@ apiRouter.put('/settings', requireAuth, requireRole('admin'), (req: Authenticate
     ratingThresholds: Array.isArray(incoming.ratingThresholds) && incoming.ratingThresholds.length >= 2
       ? incoming.ratingThresholds
       : current.ratingThresholds,
+    employeeRatingThresholds:
+      Array.isArray(incoming.employeeRatingThresholds) && incoming.employeeRatingThresholds.length >= 2
+        ? incoming.employeeRatingThresholds.map((t) => ({
+            id: String(t.id || ''),
+            label: String(t.label || '').trim() || 'غير مصنف',
+            minPercentage: Math.max(0, Math.min(100, round2(Number(t.minPercentage) || 0))),
+            color: t.color || 'blue',
+          }))
+        : current.employeeRatingThresholds,
   };
 
   db.prepare(
@@ -2833,6 +2846,13 @@ apiRouter.get('/admin/backup', requireAuth, requireRole('admin'), (req: Authenti
     'report_attachments',
     'report_notes',
     'corrective_actions',
+    'employees',
+    'employee_transfers',
+    'employee_attendance',
+    'employee_evaluations',
+    'employee_evaluation_scores',
+    'employee_evaluation_revisions',
+    'employee_incentives',
     'audit_logs',
     'system_settings',
   ];
@@ -2875,6 +2895,13 @@ apiRouter.post('/admin/restore', requireAuth, requireRole('admin'), (req: Authen
     db.pragma('foreign_keys = OFF');
     const tx = db.transaction(() => {
       const clearOrder = [
+        'employee_incentives',
+        'employee_evaluation_revisions',
+        'employee_evaluation_scores',
+        'employee_evaluations',
+        'employee_attendance',
+        'employee_transfers',
+        'employees',
         'approval_logs',
         'report_attachments',
         'report_scores',
@@ -2923,3 +2950,6 @@ apiRouter.post('/admin/restore', requireAuth, requireRole('admin'), (req: Authen
 
   res.json({ ok: true });
 });
+
+apiRouter.use(employeeRouter);
+

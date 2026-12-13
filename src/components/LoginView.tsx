@@ -16,6 +16,7 @@ const ROLE_LABELS: Record<UserRole, string> = {
   admin: 'مدير النظام',
   production_manager: 'مسؤول الإنتاج',
   supervisor: 'مشرف قسم',
+  hr: 'الموارد البشرية',
 };
 
 const STORAGE_KEYS = {
@@ -32,6 +33,7 @@ function resolveNumericUserId(username: string): number {
     'haytham.essa': 4,
     'hussam.almahya': 5,
     'production.manager': 6,
+    hr: 7,
   };
   if (knownIds[key]) return knownIds[key];
   let hash = 100;
@@ -45,6 +47,7 @@ function resolveNumericUserId(username: string): number {
 const BUILTIN_ACCOUNTS: AccountOption[] = [
   { username: 'admin', fullName: 'مدير النظام', role: 'admin', defaultPin: '202600' },
   { username: 'production_manager', fullName: 'مسؤول الإنتاج', role: 'production_manager', defaultPin: '202601' },
+  { username: 'hr', fullName: 'الموارد البشرية', role: 'hr', defaultPin: '202602' },
   { username: 'haytham.jayash', fullName: 'هيثم جياش', role: 'supervisor', defaultPin: '1001' },
   { username: 'akram.aljaradi', fullName: 'أكرم الجرادي', role: 'supervisor', defaultPin: '2002' },
   { username: 'haytham.essa', fullName: 'هيثم عيسى', role: 'supervisor', defaultPin: '3003' },
@@ -61,6 +64,9 @@ const CANONICAL_ACCOUNT_ALIAS: Record<string, string> = {
   admin: 'admin',
   production: 'production_manager',
   'production.manager': 'production_manager',
+  hr: 'hr',
+  hr_manager: 'hr',
+  'hr.manager': 'hr',
   haitham_j: 'haytham.jayash',
   'haitham.j': 'haytham.jayash',
   'haytham.jayash': 'haytham.jayash',
