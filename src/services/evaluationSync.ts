@@ -227,7 +227,7 @@ export async function updateEvaluationStatus(
 export function subscribeToEvaluations(
   onData: (records: SupervisorEvaluationRecord[]) => void,
   onError?: (error: Error) => void,
-  maxItems = 50
+  maxItems = 500
 ): () => void {
   if (!db) {
     return () => {};
@@ -270,11 +270,26 @@ export function subscribeToEvaluations(
           evaluationDate,
           evaluationTime,
           score: data.score ?? '-',
+          overallScore: typeof data.overallScore === 'number' ? data.overallScore : undefined,
+          overallPercentage:
+            typeof data.overallPercentage === 'number' ? data.overallPercentage : undefined,
+          criteriaAverage:
+            typeof data.criteriaAverage === 'number' ? data.criteriaAverage : undefined,
+          disciplineScore:
+            typeof data.disciplineScore === 'number' ? data.disciplineScore : undefined,
+          ratingLabel: typeof data.ratingLabel === 'string' ? data.ratingLabel : undefined,
+          ratingColor: typeof data.ratingColor === 'string' ? data.ratingColor : undefined,
+          improvementSuggestions:
+            typeof data.improvementSuggestions === 'string' ? data.improvementSuggestions : undefined,
+          approvalMethod: data.approvalMethod ?? undefined,
+          approvedByName: data.approvedByName ?? undefined,
+          approvedAt: data.approvedAt ?? undefined,
+          reviewReason: data.reviewReason ?? undefined,
           notes: typeof data.notes === 'string' ? data.notes : '',
           status: normalizeCloudStatus(data.status),
           createdAtMs,
           isRead: Boolean(data.isRead),
-        };
+        } as SupervisorEvaluationRecord;
       });
       onData(items);
     },

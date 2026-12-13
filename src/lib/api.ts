@@ -1,8 +1,11 @@
 import {
   calculateEvaluationMetrics,
+  computePeriodComparison,
   DEFAULT_AUTO_APPROVAL_MIN_SCORE,
   DEFAULT_RATING_THRESHOLDS,
   evaluateAutoApproval,
+  getComparisonPeriods,
+  round2,
   SYSTEM_AUTO_APPROVAL_LABEL,
 } from '../../shared/calculations';
 
@@ -670,39 +673,100 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
 
   if (cleanPath === '/api/analytics/summary') {
     const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
-    const targetDate = new URLSearchParams(queryPart).get('date') || toLocalDateStr(new Date());
+    const rawDate = new URLSearchParams(queryPart).get('date') || toLocalDateStr(new Date());
+    const periods = getComparisonPeriods(rawDate);
+    const targetDate = periods.targetDate;
     const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
+    const approvedReports = reports.filter(
+      (r: any) =>
+        r &&
+        r.status === 'approved' &&
+        typeof r.overallScore === 'number' &&
+        Number.isFinite(r.overallScore)
+    );
+
     const dailyReports = reports.filter(
       (r: any) => r && r.status !== 'draft' && r.evaluationDate === targetDate
     );
+
+    const { currentStart: wStart, previousStart: wPrevStart, previousEnd: wPrevEnd } = periods.weekly;
+    const { currentStart: mStart, previousStart: mPrevStart, previousEnd: mPrevEnd } = periods.monthly;
+
+    const wCur = approvedReports.filter((r: any) => r.evaluationDate >= wStart && r.evaluationDate <= targetDate);
+    const wPrev = approvedReports.filter((r: any) => r.evaluationDate >= wPrevStart && r.evaluationDate <= wPrevEnd);
+
+    const mAll = reports.filter((r: any) => r && r.status !== 'draft' && r.evaluationDate >= mStart && r.evaluationDate <= targetDate);
+    const mCur = approvedReports.filter((r: any) => r.evaluationDate >= mStart && r.evaluationDate <= targetDate);
+    const mPrev = approvedReports.filter((r: any) => r.evaluationDate >= mPrevStart && r.evaluationDate <= mPrevEnd);
+
+    const depts = getDepartmentsList(store);
+
     return {
       targetDate,
       daily: { date: targetDate, averageScore: null, reports: dailyReports },
       weekly: {
-        startDate: targetDate,
-        totalEvaluations: reports.length,
-        departments: getDepartmentsList(store).map((d) => ({
-          departmentId: d.id,
-          departmentName: d.name,
-          evaluationsCount: 0,
-          currentAverage: null,
-          previousAverage: null,
-          delta: null,
-        })),
+        startDate: wStart,
+        endDate: targetDate,
+        previousStartDate: wPrevStart,
+        previousEndDate: wPrevEnd,
+        totalEvaluations: wCur.length,
+        previousTotalEvaluations: wPrev.length,
+        departments: depts.map((d) => {
+          const curScores = wCur.filter((r: any) => Number(r.departmentId) === Number(d.id)).map((r: any) => Number(r.overallScore));
+          const prevScores = wPrev.filter((r: any) => Number(r.departmentId) === Number(d.id)).map((r: any) => Number(r.overallScore));
+          const cmp = computePeriodComparison(curScores, prevScores);
+          return {
+            departmentId: d.id,
+            departmentName: d.name,
+            evaluationsCount: curScores.length,
+            previousEvaluationsCount: prevScores.length,
+            currentAverage: cmp.currentAverage,
+            previousAverage: cmp.previousAverage,
+            delta: cmp.delta,
+            deltaPercentage: cmp.deltaPercentage,
+            trendStatus: cmp.trendStatus,
+            trendLabel: cmp.trendLabel,
+          };
+        }),
         recurringIssues: [],
       },
       monthly: {
-        startDate: targetDate,
-        totalEvaluations: reports.length,
-        departments: getDepartmentsList(store).map((d) => ({
-          departmentId: d.id,
-          departmentName: d.name,
-          evaluationsCount: 0,
-          approvedCount: 0,
-          averageScore: null,
-          averagePercentage: null,
-          disciplineAverage: null,
-        })),
+        startDate: mStart,
+        endDate: targetDate,
+        previousStartDate: mPrevStart,
+        previousEndDate: mPrevEnd,
+        totalEvaluations: mAll.length,
+        approvedTotalEvaluations: mCur.length,
+        previousTotalEvaluations: mPrev.length,
+        departments: depts.map((d) => {
+          const allDept = mAll.filter((r: any) => Number(r.departmentId) === Number(d.id));
+          const curDept = mCur.filter((r: any) => Number(r.departmentId) === Number(d.id));
+          const prevDept = mPrev.filter((r: any) => Number(r.departmentId) === Number(d.id));
+          const cmp = computePeriodComparison(
+            curDept.map((r: any) => Number(r.overallScore)),
+            prevDept.map((r: any) => Number(r.overallScore))
+          );
+          const discVals = curDept
+            .map((r: any) => r.disciplineScore)
+            .filter((v: any): v is number => typeof v === 'number' && Number.isFinite(v));
+          const discAvg = discVals.length > 0 ? round2(discVals.reduce((a: number, b: number) => a + b, 0) / discVals.length) : null;
+          return {
+            departmentId: d.id,
+            departmentName: d.name,
+            evaluationsCount: allDept.length,
+            approvedCount: curDept.length,
+            previousEvaluationsCount: prevDept.length,
+            averageScore: cmp.currentAverage,
+            averagePercentage: cmp.currentAverage !== null ? round2((cmp.currentAverage / 10) * 100) : null,
+            disciplineAverage: discAvg,
+            currentAverage: cmp.currentAverage,
+            previousAverage: cmp.previousAverage,
+            delta: cmp.delta,
+            deltaPercentage: cmp.deltaPercentage,
+            trendStatus: cmp.trendStatus,
+            trendLabel: cmp.trendLabel,
+          };
+        }),
         recommendations: [],
       },
       supervisors: getSupervisorsList(store),

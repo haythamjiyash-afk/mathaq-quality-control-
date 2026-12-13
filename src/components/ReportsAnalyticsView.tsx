@@ -9,6 +9,11 @@ import {
   Wrench,
   Edit3,
 } from 'lucide-react';
+import {
+  computePeriodComparison,
+  getComparisonPeriods,
+  round2,
+} from '../../shared/calculations';
 import type {
   ApprovalLogEntry,
   AuthUser,
@@ -419,13 +424,112 @@ function deduplicateDailyReports(reports: EvaluationReport[], targetDate: string
   return Array.from(seen.values());
 }
 
-function hasPositiveDepartmentCounts(list: any[]): boolean {
-  if (!Array.isArray(list) || list.length === 0) return false;
-  return list.some((d) => Number(d?.evaluationsCount) > 0);
+function resolveCanonicalDept(
+  deptName: string | undefined,
+  deptId: number | undefined,
+  departments: Department[]
+): { key: string; departmentId: number; departmentName: string } {
+  if (typeof deptId === 'number' && deptId > 0) {
+    const byId = departments.find((d) => d.id === deptId);
+    if (byId) {
+      return { key: `id:${byId.id}`, departmentId: byId.id, departmentName: byId.name };
+    }
+    return {
+      key: `id:${deptId}`,
+      departmentId: deptId,
+      departmentName: (deptName || 'قسم غير محدد').trim(),
+    };
+  }
+  const normalizedTarget = normalizeDeptDedupeKey(deptName, deptId);
+  const byName = departments.find(
+    (d) => normalizeDeptDedupeKey(d.name, d.id) === normalizedTarget
+  );
+  if (byName) {
+    return { key: `id:${byName.id}`, departmentId: byName.id, departmentName: byName.name };
+  }
+  return {
+    key: `name:${normalizedTarget}`,
+    departmentId: deptId || 0,
+    departmentName: (deptName || 'قسم غير محدد').trim(),
+  };
 }
 
-function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: string) {
+function getComparisonActivityScore(list: any[]): number {
+  if (!Array.isArray(list) || list.length === 0) return 0;
+  return list.reduce(
+    (sum, d) =>
+      sum +
+      (Number(d?.evaluationsCount) || 0) +
+      (Number(d?.approvedCount) || 0) +
+      (Number(d?.previousEvaluationsCount) || 0),
+    0
+  );
+}
+
+function enrichComparisonRow(row: any) {
+  const cur =
+    row?.currentAverage !== null && row?.currentAverage !== undefined
+      ? Number(row.currentAverage)
+      : row?.averageScore !== null && row?.averageScore !== undefined
+        ? Number(row.averageScore)
+        : null;
+  const prev =
+    row?.previousAverage !== null && row?.previousAverage !== undefined
+      ? Number(row.previousAverage)
+      : null;
+
+  if (cur !== null && prev !== null && Number.isFinite(cur) && Number.isFinite(prev)) {
+    const delta =
+      row?.delta !== null && row?.delta !== undefined && Number.isFinite(Number(row.delta))
+        ? round2(Number(row.delta))
+        : round2(cur - prev);
+    const deltaPercentage =
+      row?.deltaPercentage !== null &&
+      row?.deltaPercentage !== undefined &&
+      Number.isFinite(Number(row.deltaPercentage))
+        ? round2(Number(row.deltaPercentage))
+        : round2(delta * 10);
+    const trendStatus =
+      delta > 0 ? 'improved' : delta < 0 ? 'declined' : 'stable';
+    const trendLabel =
+      delta > 0 ? 'تحسن' : delta < 0 ? 'تراجع' : 'ثابت';
+    return {
+      ...row,
+      currentAverage: round2(cur),
+      previousAverage: round2(prev),
+      delta,
+      deltaPercentage,
+      trendStatus,
+      trendLabel,
+    };
+  }
+
+  return {
+    ...row,
+    currentAverage: cur !== null && Number.isFinite(cur) ? round2(cur) : null,
+    previousAverage: prev !== null && Number.isFinite(prev) ? round2(prev) : null,
+    delta: null,
+    deltaPercentage: null,
+    trendStatus: 'no_data',
+    trendLabel: 'لا توجد بيانات مقارنة',
+  };
+}
+
+function computeDerivedAnalytics(
+  allReports: EvaluationReport[],
+  rawTargetDate: string,
+  departments: Department[] = []
+) {
+  const periods = getComparisonPeriods(rawTargetDate);
+  const targetDate = periods.targetDate;
+
   const submittedReports = allReports.filter((r) => r.status !== 'draft');
+  const approvedReports = submittedReports.filter(
+    (r) =>
+      r.status === 'approved' &&
+      typeof r.overallScore === 'number' &&
+      Number.isFinite(r.overallScore)
+  );
 
   const dailyReports = deduplicateDailyReports(submittedReports, targetDate);
   const dailyScores = dailyReports
@@ -433,68 +537,92 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
     .filter((s): s is number => typeof s === 'number' && Number.isFinite(s));
   const dailyAvg =
     dailyScores.length > 0
-      ? dailyScores.reduce((acc, v) => acc + v, 0) / dailyScores.length
+      ? round2(dailyScores.reduce((acc, v) => acc + v, 0) / dailyScores.length)
       : null;
 
-  const endMs = new Date(`${targetDate}T23:59:59`).getTime();
-  const startWeekMs = endMs - 6 * 24 * 60 * 60 * 1000;
-  const startWeekDate = new Date(startWeekMs).toISOString().slice(0, 10);
+  const {
+    currentStart: startWeekDate,
+    previousStart: prevWeekStartDate,
+    previousEnd: prevWeekEndDate,
+  } = periods.weekly;
 
-  let weekReports = submittedReports.filter(
+  const {
+    currentStart: startMonthDate,
+    previousStart: prevMonthStartDate,
+    previousEnd: prevMonthEndDate,
+  } = periods.monthly;
+
+  const weekAllReports = submittedReports.filter(
     (r) => r.evaluationDate >= startWeekDate && r.evaluationDate <= targetDate
   );
-  if (weekReports.length === 0 && submittedReports.length > 0) {
-    weekReports = submittedReports;
+  const weekCurApproved = approvedReports.filter(
+    (r) => r.evaluationDate >= startWeekDate && r.evaluationDate <= targetDate
+  );
+  const weekPrevApproved = approvedReports.filter(
+    (r) => r.evaluationDate >= prevWeekStartDate && r.evaluationDate <= prevWeekEndDate
+  );
+
+  const monthAllReports = submittedReports.filter(
+    (r) => r.evaluationDate >= startMonthDate && r.evaluationDate <= targetDate
+  );
+  const monthCurApproved = approvedReports.filter(
+    (r) => r.evaluationDate >= startMonthDate && r.evaluationDate <= targetDate
+  );
+  const monthPrevApproved = approvedReports.filter(
+    (r) => r.evaluationDate >= prevMonthStartDate && r.evaluationDate <= prevMonthEndDate
+  );
+
+  const deptCatalogMap = new Map<string, { departmentId: number; departmentName: string }>();
+  for (const d of departments) {
+    deptCatalogMap.set(`id:${d.id}`, { departmentId: d.id, departmentName: d.name });
   }
-
-  const deptMap = new Map<
-    string,
-    {
-      departmentId: number;
-      departmentName: string;
-      evaluationsCount: number;
-      approvedCount: number;
-      scores: number[];
-      percentages: number[];
-      disciplines: number[];
-    }
-  >();
-
-  for (const r of weekReports) {
-    const key = normalizeArabicToken(r.departmentName || '') || String(r.departmentId);
-    if (!deptMap.has(key)) {
-      deptMap.set(key, {
-        departmentId: r.departmentId || 0,
-        departmentName: r.departmentName || 'قسم غير محدد',
-        evaluationsCount: 0,
-        approvedCount: 0,
-        scores: [],
-        percentages: [],
-        disciplines: [],
+  for (const r of [
+    ...weekCurApproved,
+    ...weekPrevApproved,
+    ...monthAllReports,
+    ...monthPrevApproved,
+  ]) {
+    const resolved = resolveCanonicalDept(r.departmentName, r.departmentId, departments);
+    if (!deptCatalogMap.has(resolved.key)) {
+      deptCatalogMap.set(resolved.key, {
+        departmentId: resolved.departmentId,
+        departmentName: resolved.departmentName,
       });
     }
-    const entry = deptMap.get(key)!;
-    entry.evaluationsCount += 1;
-    if (r.status === 'approved') entry.approvedCount += 1;
-    if (typeof r.overallScore === 'number') entry.scores.push(r.overallScore);
-    if (typeof r.overallPercentage === 'number') entry.percentages.push(r.overallPercentage);
-    if (typeof r.disciplineScore === 'number') entry.disciplines.push(r.disciplineScore);
   }
 
-  const weeklyDepartments = Array.from(deptMap.values()).map((d) => {
-    const currentAverage =
-      d.scores.length > 0 ? d.scores.reduce((a, b) => a + b, 0) / d.scores.length : null;
+  const canonicalDepts = Array.from(deptCatalogMap.entries());
+
+  const weeklyDepartments = canonicalDepts.map(([deptKey, deptMeta]) => {
+    const curScores = weekCurApproved
+      .filter(
+        (r) =>
+          resolveCanonicalDept(r.departmentName, r.departmentId, departments).key === deptKey
+      )
+      .map((r) => r.overallScore as number);
+    const prevScores = weekPrevApproved
+      .filter(
+        (r) =>
+          resolveCanonicalDept(r.departmentName, r.departmentId, departments).key === deptKey
+      )
+      .map((r) => r.overallScore as number);
+
+    const cmp = computePeriodComparison(curScores, prevScores);
     return {
-      departmentId: d.departmentId,
-      departmentName: d.departmentName,
-      evaluationsCount: d.evaluationsCount,
-      currentAverage,
-      previousAverage: null,
-      delta: null,
+      departmentId: deptMeta.departmentId,
+      departmentName: deptMeta.departmentName,
+      evaluationsCount: curScores.length,
+      previousEvaluationsCount: prevScores.length,
+      currentAverage: cmp.currentAverage,
+      previousAverage: cmp.previousAverage,
+      delta: cmp.delta,
+      deltaPercentage: cmp.deltaPercentage,
+      trendStatus: cmp.trendStatus,
+      trendLabel: cmp.trendLabel,
     };
   });
 
-  const recurringIssues = weekReports
+  const recurringIssues = weekAllReports
     .filter((r) => r.notes && r.notes.trim())
     .map((r) => ({
       departmentId: r.departmentId,
@@ -504,67 +632,52 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
       date: r.evaluationDate,
     }));
 
-  const startMonthMs = endMs - 29 * 24 * 60 * 60 * 1000;
-  const startMonthDate = new Date(startMonthMs).toISOString().slice(0, 10);
-  let monthReports = submittedReports.filter(
-    (r) => r.evaluationDate >= startMonthDate && r.evaluationDate <= targetDate
-  );
-  if (monthReports.length === 0 && submittedReports.length > 0) {
-    monthReports = submittedReports;
-  }
+  const monthlyDepartments = canonicalDepts.map(([deptKey, deptMeta]) => {
+    const allInMonth = monthAllReports.filter(
+      (r) =>
+        resolveCanonicalDept(r.departmentName, r.departmentId, departments).key === deptKey
+    );
+    const curApproved = monthCurApproved.filter(
+      (r) =>
+        resolveCanonicalDept(r.departmentName, r.departmentId, departments).key === deptKey
+    );
+    const prevApproved = monthPrevApproved.filter(
+      (r) =>
+        resolveCanonicalDept(r.departmentName, r.departmentId, departments).key === deptKey
+    );
 
-  const monthDeptMap = new Map<
-    string,
-    {
-      departmentId: number;
-      departmentName: string;
-      evaluationsCount: number;
-      approvedCount: number;
-      scores: number[];
-      percentages: number[];
-      disciplines: number[];
-    }
-  >();
+    const curScores = curApproved.map((r) => r.overallScore as number);
+    const prevScores = prevApproved.map((r) => r.overallScore as number);
+    const cmp = computePeriodComparison(curScores, prevScores);
 
-  for (const r of monthReports) {
-    const key = normalizeArabicToken(r.departmentName || '') || String(r.departmentId);
-    if (!monthDeptMap.has(key)) {
-      monthDeptMap.set(key, {
-        departmentId: r.departmentId || 0,
-        departmentName: r.departmentName || 'قسم غير محدد',
-        evaluationsCount: 0,
-        approvedCount: 0,
-        scores: [],
-        percentages: [],
-        disciplines: [],
-      });
-    }
-    const entry = monthDeptMap.get(key)!;
-    entry.evaluationsCount += 1;
-    if (r.status === 'approved') entry.approvedCount += 1;
-    if (typeof r.overallScore === 'number') entry.scores.push(r.overallScore);
-    if (typeof r.overallPercentage === 'number') entry.percentages.push(r.overallPercentage);
-    if (typeof r.disciplineScore === 'number') entry.disciplines.push(r.disciplineScore);
-  }
+    const discValues = curApproved
+      .map((r) => r.disciplineScore)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    const disciplineAverage =
+      discValues.length > 0
+        ? round2(discValues.reduce((a, b) => a + b, 0) / discValues.length)
+        : null;
 
-  const monthlyDepartments = Array.from(monthDeptMap.values()).map((d) => ({
-    departmentId: d.departmentId,
-    departmentName: d.departmentName,
-    evaluationsCount: d.evaluationsCount,
-    approvedCount: d.approvedCount,
-    averageScore:
-      d.scores.length > 0 ? d.scores.reduce((a, b) => a + b, 0) / d.scores.length : null,
-    averagePercentage:
-      d.percentages.length > 0
-        ? d.percentages.reduce((a, b) => a + b, 0) / d.percentages.length
-        : null,
-    disciplineAverage:
-      d.disciplines.length > 0
-        ? d.disciplines.reduce((a, b) => a + b, 0) / d.disciplines.length
-        : null,
-  }));
+    return {
+      departmentId: deptMeta.departmentId,
+      departmentName: deptMeta.departmentName,
+      evaluationsCount: allInMonth.length,
+      approvedCount: curApproved.length,
+      previousEvaluationsCount: prevApproved.length,
+      averageScore: cmp.currentAverage,
+      averagePercentage:
+        cmp.currentAverage !== null ? round2((cmp.currentAverage / 10) * 100) : null,
+      disciplineAverage,
+      currentAverage: cmp.currentAverage,
+      previousAverage: cmp.previousAverage,
+      delta: cmp.delta,
+      deltaPercentage: cmp.deltaPercentage,
+      trendStatus: cmp.trendStatus,
+      trendLabel: cmp.trendLabel,
+    };
+  });
 
-  const recommendations = monthReports
+  const recommendations = monthAllReports
     .filter((r) => r.improvementSuggestions && r.improvementSuggestions.trim())
     .map((r) => ({
       departmentId: r.departmentId,
@@ -630,10 +743,10 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
     activeMonitoringDaysCount: s.activeDays.size,
     approvedReportsCount: s.approvedReportsCount,
     departmentsAverageScore:
-      s.scores.length > 0 ? s.scores.reduce((a, b) => a + b, 0) / s.scores.length : null,
+      s.scores.length > 0 ? round2(s.scores.reduce((a, b) => a + b, 0) / s.scores.length) : null,
     departmentsAveragePercentage:
       s.percentages.length > 0
-        ? s.percentages.reduce((a, b) => a + b, 0) / s.percentages.length
+        ? round2(s.percentages.reduce((a, b) => a + b, 0) / s.percentages.length)
         : null,
     lastSubmissionDate: s.lastSubmissionDate || null,
   }));
@@ -647,13 +760,22 @@ function computeDerivedAnalytics(allReports: EvaluationReport[], targetDate: str
     },
     weekly: {
       startDate: startWeekDate,
-      totalEvaluations: weekReports.length,
+      endDate: targetDate,
+      previousStartDate: prevWeekStartDate,
+      previousEndDate: prevWeekEndDate,
+      totalEvaluations: weekCurApproved.length,
+      previousTotalEvaluations: weekPrevApproved.length,
       departments: weeklyDepartments,
       recurringIssues,
     },
     monthly: {
       startDate: startMonthDate,
-      totalEvaluations: monthReports.length,
+      endDate: targetDate,
+      previousStartDate: prevMonthStartDate,
+      previousEndDate: prevMonthEndDate,
+      totalEvaluations: monthAllReports.length,
+      approvedTotalEvaluations: monthCurApproved.length,
+      previousTotalEvaluations: monthPrevApproved.length,
       departments: monthlyDepartments,
       recommendations,
     },
@@ -666,7 +788,8 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
   const dailySrc = src.daily && typeof src.daily === 'object' ? src.daily : {};
   const weeklySrc = src.weekly && typeof src.weekly === 'object' ? src.weekly : {};
   const monthlySrc = src.monthly && typeof src.monthly === 'object' ? src.monthly : {};
-  const targetDate = fallbackDate || src.targetDate || dailySrc.date;
+  const periods = getComparisonPeriods(fallbackDate || src.targetDate || dailySrc.date);
+  const targetDate = periods.targetDate;
 
   const apiDailyReports = Array.isArray(dailySrc.reports)
     ? dailySrc.reports
@@ -688,30 +811,34 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
       ? dailyScores.reduce((a: number, b: number) => a + b, 0) / dailyScores.length
       : null;
 
-  const useDerivedWeekly =
-    !hasPositiveDepartmentCounts(weeklySrc.departments) &&
-    hasPositiveDepartmentCounts(derivedFallback?.weekly?.departments);
-
-  const weeklyDepts = useDerivedWeekly
+  const rawWeeklyDepts = Array.isArray(weeklySrc.departments) ? weeklySrc.departments : [];
+  const derivedWeeklyDepts = Array.isArray(derivedFallback?.weekly?.departments)
     ? derivedFallback.weekly.departments
-    : Array.isArray(weeklySrc.departments) && weeklySrc.departments.length > 0
-      ? weeklySrc.departments
-      : derivedFallback?.weekly?.departments || [];
+    : [];
+
+  const useDerivedWeekly =
+    derivedWeeklyDepts.length > 0 &&
+    (rawWeeklyDepts.length === 0 ||
+      getComparisonActivityScore(derivedWeeklyDepts) >= getComparisonActivityScore(rawWeeklyDepts));
+
+  const weeklyDepts = (useDerivedWeekly ? derivedWeeklyDepts : rawWeeklyDepts).map(enrichComparisonRow);
 
   const weeklyIssues =
     Array.isArray(weeklySrc.recurringIssues) && weeklySrc.recurringIssues.length > 0
       ? weeklySrc.recurringIssues
       : derivedFallback?.weekly?.recurringIssues || [];
 
-  const useDerivedMonthly =
-    !hasPositiveDepartmentCounts(monthlySrc.departments) &&
-    hasPositiveDepartmentCounts(derivedFallback?.monthly?.departments);
-
-  const monthlyDepts = useDerivedMonthly
+  const rawMonthlyDepts = Array.isArray(monthlySrc.departments) ? monthlySrc.departments : [];
+  const derivedMonthlyDepts = Array.isArray(derivedFallback?.monthly?.departments)
     ? derivedFallback.monthly.departments
-    : Array.isArray(monthlySrc.departments) && monthlySrc.departments.length > 0
-      ? monthlySrc.departments
-      : derivedFallback?.monthly?.departments || [];
+    : [];
+
+  const useDerivedMonthly =
+    derivedMonthlyDepts.length > 0 &&
+    (rawMonthlyDepts.length === 0 ||
+      getComparisonActivityScore(derivedMonthlyDepts) >= getComparisonActivityScore(rawMonthlyDepts));
+
+  const monthlyDepts = (useDerivedMonthly ? derivedMonthlyDepts : rawMonthlyDepts).map(enrichComparisonRow);
 
   const monthlyRecs =
     Array.isArray(monthlySrc.recommendations) && monthlySrc.recommendations.length > 0
@@ -786,25 +913,54 @@ function normalizeAnalytics(raw: any, fallbackDate: string, derivedFallback?: an
     },
     weekly: {
       startDate: useDerivedWeekly
-        ? derivedFallback?.weekly?.startDate || targetDate
-        : weeklySrc.startDate || derivedFallback?.weekly?.startDate || targetDate,
+        ? derivedFallback?.weekly?.startDate || periods.weekly.currentStart
+        : weeklySrc.startDate || periods.weekly.currentStart,
+      endDate: targetDate,
+      previousStartDate: useDerivedWeekly
+        ? derivedFallback?.weekly?.previousStartDate || periods.weekly.previousStart
+        : weeklySrc.previousStartDate || periods.weekly.previousStart,
+      previousEndDate: useDerivedWeekly
+        ? derivedFallback?.weekly?.previousEndDate || periods.weekly.previousEnd
+        : weeklySrc.previousEndDate || periods.weekly.previousEnd,
       totalEvaluations: useDerivedWeekly
         ? derivedFallback?.weekly?.totalEvaluations || 0
-        : typeof weeklySrc.totalEvaluations === 'number' && weeklySrc.totalEvaluations > 0
+        : typeof weeklySrc.totalEvaluations === 'number'
           ? weeklySrc.totalEvaluations
           : derivedFallback?.weekly?.totalEvaluations || 0,
+      previousTotalEvaluations: useDerivedWeekly
+        ? derivedFallback?.weekly?.previousTotalEvaluations || 0
+        : typeof weeklySrc.previousTotalEvaluations === 'number'
+          ? weeklySrc.previousTotalEvaluations
+          : derivedFallback?.weekly?.previousTotalEvaluations || 0,
       departments: weeklyDepts,
       recurringIssues: weeklyIssues,
     },
     monthly: {
       startDate: useDerivedMonthly
-        ? derivedFallback?.monthly?.startDate || targetDate
-        : monthlySrc.startDate || derivedFallback?.monthly?.startDate || targetDate,
+        ? derivedFallback?.monthly?.startDate || periods.monthly.currentStart
+        : monthlySrc.startDate || periods.monthly.currentStart,
+      endDate: targetDate,
+      previousStartDate: useDerivedMonthly
+        ? derivedFallback?.monthly?.previousStartDate || periods.monthly.previousStart
+        : monthlySrc.previousStartDate || periods.monthly.previousStart,
+      previousEndDate: useDerivedMonthly
+        ? derivedFallback?.monthly?.previousEndDate || periods.monthly.previousEnd
+        : monthlySrc.previousEndDate || periods.monthly.previousEnd,
       totalEvaluations: useDerivedMonthly
         ? derivedFallback?.monthly?.totalEvaluations || 0
-        : typeof monthlySrc.totalEvaluations === 'number' && monthlySrc.totalEvaluations > 0
+        : typeof monthlySrc.totalEvaluations === 'number'
           ? monthlySrc.totalEvaluations
           : derivedFallback?.monthly?.totalEvaluations || 0,
+      approvedTotalEvaluations: useDerivedMonthly
+        ? derivedFallback?.monthly?.approvedTotalEvaluations || 0
+        : typeof monthlySrc.approvedTotalEvaluations === 'number'
+          ? monthlySrc.approvedTotalEvaluations
+          : derivedFallback?.monthly?.approvedTotalEvaluations || 0,
+      previousTotalEvaluations: useDerivedMonthly
+        ? derivedFallback?.monthly?.previousTotalEvaluations || 0
+        : typeof monthlySrc.previousTotalEvaluations === 'number'
+          ? monthlySrc.previousTotalEvaluations
+          : derivedFallback?.monthly?.previousTotalEvaluations || 0,
       departments: monthlyDepts,
       recommendations: monthlyRecs,
     },
@@ -821,6 +977,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
 
   const [activeTab, setActiveTab] = useState<AnalyticsTab>('list');
   const [apiReports, setApiReports] = useState<EvaluationReport[]>([]);
+  const [unfilteredApiReports, setUnfilteredApiReports] = useState<EvaluationReport[]>([]);
   const [cloudReports, setCloudReports] = useState<EvaluationReport[]>(() => readLocalStoredReports());
   const [cloudDocIdByReportNumber, setCloudDocIdByReportNumber] = useState<Record<string, string>>(
     {}
@@ -920,6 +1077,15 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
     };
   }, []);
 
+  const analyticsSourceReports = useMemo(
+    () =>
+      mergeUniqueReports(
+        unfilteredApiReports.length > 0 ? unfilteredApiReports : apiReports,
+        cloudReports
+      ),
+    [unfilteredApiReports, apiReports, cloudReports]
+  );
+
   const combinedAllReports = useMemo(() => {
     const merged = mergeUniqueReports(apiReports, cloudReports);
 
@@ -1014,8 +1180,18 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
 
   const loadAnalytics = async () => {
     try {
-      const res = await apiRequest<any>(`/api/analytics/summary?date=${analyticsDate}`);
-      setRawAnalytics(res);
+      const [summaryRes, allRepRes] = await Promise.allSettled([
+        apiRequest<any>(`/api/analytics/summary?date=${analyticsDate}`),
+        apiRequest<{ reports?: EvaluationReport[] }>('/api/reports'),
+      ]);
+      if (summaryRes.status === 'fulfilled') {
+        setRawAnalytics(summaryRes.value);
+      } else {
+        setRawAnalytics(null);
+      }
+      if (allRepRes.status === 'fulfilled' && Array.isArray(allRepRes.value?.reports)) {
+        setUnfilteredApiReports(allRepRes.value.reports);
+      }
     } catch {
       setRawAnalytics(null);
     }
@@ -1239,7 +1415,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   };
 
   const safeAnalytics = useMemo(() => {
-    const derived = computeDerivedAnalytics(combinedAllReports, analyticsDate);
+    const derived = computeDerivedAnalytics(analyticsSourceReports, analyticsDate, departments);
     const norm = normalizeAnalytics(rawAnalytics, analyticsDate, derived);
 
     if (isAdmin) return norm;
@@ -1265,6 +1441,10 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       (sum: number, d: any) => sum + (Number(d.evaluationsCount) || 0),
       0
     );
+    const weeklyPrevTotalEvals = weeklyDepts.reduce(
+      (sum: number, d: any) => sum + (Number(d.previousEvaluationsCount) || 0),
+      0
+    );
 
     const monthlyDepts = norm.monthly.departments.filter((d: any) =>
       isDepartmentAllowed(user, d.departmentName, d.departmentId)
@@ -1274,6 +1454,14 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
     );
     const monthlyTotalEvals = monthlyDepts.reduce(
       (sum: number, d: any) => sum + (Number(d.evaluationsCount) || 0),
+      0
+    );
+    const monthlyApprovedTotal = monthlyDepts.reduce(
+      (sum: number, d: any) => sum + (Number(d.approvedCount) || 0),
+      0
+    );
+    const monthlyPrevTotalEvals = monthlyDepts.reduce(
+      (sum: number, d: any) => sum + (Number(d.previousEvaluationsCount) || 0),
       0
     );
 
@@ -1289,16 +1477,19 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         departments: weeklyDepts,
         recurringIssues: weeklyIssues,
         totalEvaluations: weeklyTotalEvals,
+        previousTotalEvaluations: weeklyPrevTotalEvals,
       },
       monthly: {
         ...norm.monthly,
         departments: monthlyDepts,
         recommendations: monthlyRecs,
         totalEvaluations: monthlyTotalEvals,
+        approvedTotalEvaluations: monthlyApprovedTotal,
+        previousTotalEvaluations: monthlyPrevTotalEvals,
       },
       supervisors: [],
     };
-  }, [rawAnalytics, combinedAllReports, analyticsDate, user, isAdmin]);
+  }, [rawAnalytics, analyticsSourceReports, analyticsDate, departments, user, isAdmin]);
 
   const availableTabs: Array<{ id: AnalyticsTab; label: string }> = [
     { id: 'list', label: 'سجل التقارير التفصيلي' },
@@ -1822,8 +2013,9 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
               التقرير الأسبوعي ({safeAnalytics.weekly.startDate} إلى {safeAnalytics.targetDate})
             </h2>
             <p className="text-xs text-[#6B4B3A] mt-0.5">
-              مقارنة أداء الأقسام خلال الأسبوع الحالي مقارنة بالأسبوع السابق (
-              {safeAnalytics.weekly.totalEvaluations} تقييم)
+              مقارنة أداء الأقسام للتقييمات المعتمدة خلال الأسبوع الحالي ({safeAnalytics.weekly.totalEvaluations} تقييم معتمد) مقارنة بالأسبوع السابق (
+              {safeAnalytics.weekly.previousStartDate} إلى {safeAnalytics.weekly.previousEndDate} ·{' '}
+              {safeAnalytics.weekly.previousTotalEvaluations ?? 0} تقييم معتمد)
             </p>
           </div>
 
@@ -1839,35 +2031,67 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F2ECE0]">
-                {safeAnalytics.weekly.departments.map((d: any) => (
-                  <tr key={d.departmentId || d.departmentName} className="hover:bg-[#FAF7F0]/60">
-                    <td className="py-3 px-4 font-semibold text-[#2A150B]">{d.departmentName}</td>
-                    <td className="py-3 px-4 text-center font-mono-num whitespace-nowrap">
-                      {d.evaluationsCount}
-                    </td>
-                    <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10] whitespace-nowrap">
-                      {d.currentAverage !== null && d.currentAverage !== undefined
-                        ? `${Number(d.currentAverage).toFixed(2)} / 10`
-                        : '—'}
-                    </td>
-                    <td className="py-3 px-4 text-center font-mono-num text-[#6B4B3A] whitespace-nowrap">
-                      {d.previousAverage !== null && d.previousAverage !== undefined
-                        ? `${Number(d.previousAverage).toFixed(2)} / 10`
-                        : '—'}
-                    </td>
-                    <td className="py-3 px-4 text-center font-mono-num font-bold whitespace-nowrap">
-                      {d.delta !== null && d.delta !== undefined ? (
-                        <span className={d.delta >= 0 ? 'text-emerald-700' : 'text-[#9E1B2B]'}>
-                          {d.delta >= 0
-                            ? `+${Number(d.delta).toFixed(2)}`
-                            : Number(d.delta).toFixed(2)}
-                        </span>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {safeAnalytics.weekly.departments.map((d: any) => {
+                  const hasCur = d.currentAverage !== null && d.currentAverage !== undefined;
+                  const hasPrev = d.previousAverage !== null && d.previousAverage !== undefined;
+                  const hasCmp = hasCur && hasPrev && d.delta !== null && d.delta !== undefined;
+                  const deltaNum = hasCmp ? Number(d.delta) : 0;
+                  const deltaPct = hasCmp
+                    ? Number(
+                        d.deltaPercentage !== null && d.deltaPercentage !== undefined
+                          ? d.deltaPercentage
+                          : round2(deltaNum * 10)
+                      )
+                    : 0;
+                  return (
+                    <tr key={d.departmentId || d.departmentName} className="hover:bg-[#FAF7F0]/60">
+                      <td className="py-3 px-4 font-semibold text-[#2A150B]">{d.departmentName}</td>
+                      <td className="py-3 px-4 text-center font-mono-num whitespace-nowrap">
+                        {d.evaluationsCount}
+                      </td>
+                      <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10] whitespace-nowrap">
+                        {hasCur ? (
+                          `${Number(d.currentAverage).toFixed(2)} / 10`
+                        ) : (
+                          <span className="text-[#8E6A52] font-normal">لا توجد تقييمات معتمدة</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-center font-mono-num text-[#6B4B3A] whitespace-nowrap">
+                        {hasPrev ? (
+                          `${Number(d.previousAverage).toFixed(2)} / 10`
+                        ) : (
+                          <span className="text-[#8E6A52] font-normal">لا توجد بيانات مقارنة</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-center whitespace-nowrap">
+                        {hasCmp ? (
+                          deltaNum > 0 ? (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold font-mono-num">
+                              <span>تحسن</span>
+                              <span>
+                                +{deltaNum.toFixed(2)} / 10 (+{deltaPct.toFixed(1)}%)
+                              </span>
+                            </span>
+                          ) : deltaNum < 0 ? (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#9E1B2B]/10 border border-[#9E1B2B]/25 text-[#9E1B2B] font-semibold font-mono-num">
+                              <span>تراجع</span>
+                              <span>
+                                {deltaNum.toFixed(2)} / 10 ({deltaPct.toFixed(1)}%)
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#FAF7F0] border border-[#E6DCC8] text-[#6B4B3A] font-semibold font-mono-num">
+                              <span>ثابت</span>
+                              <span>0.00 / 10 (0.0%)</span>
+                            </span>
+                          )
+                        ) : (
+                          <span className="text-[#8E6A52] font-normal">لا توجد بيانات مقارنة</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1910,7 +2134,17 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
               إجمالي التقييمات خلال 30 يومًا:{' '}
               <strong className="font-mono-num text-[#3B1E10]">
                 {safeAnalytics.monthly.totalEvaluations}
+              </strong>{' '}
+              (المعتمد:{' '}
+              <strong className="font-mono-num text-emerald-700">
+                {safeAnalytics.monthly.approvedTotalEvaluations ?? 0}
               </strong>
+              ) · مقارنة بالشهر السابق ({safeAnalytics.monthly.previousStartDate} إلى{' '}
+              {safeAnalytics.monthly.previousEndDate} ·{' '}
+              <strong className="font-mono-num text-[#3B1E10]">
+                {safeAnalytics.monthly.previousTotalEvaluations ?? 0}
+              </strong>{' '}
+              تقييم معتمد)
             </p>
           </div>
 
@@ -1923,36 +2157,86 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                   <th className="py-3 px-4 font-semibold text-center">المعتمد</th>
                   <th className="py-3 px-4 font-semibold text-center">متوسط الأداء العام</th>
                   <th className="py-3 px-4 font-semibold text-center">النسبة المئوية</th>
+                  <th className="py-3 px-4 font-semibold text-center">متوسط الشهر السابق</th>
+                  <th className="py-3 px-4 font-semibold text-center">التغير (التحسن/التراجع)</th>
                   <th className="py-3 px-4 font-semibold text-center">متوسط الالتزام والانضباط</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F2ECE0]">
-                {safeAnalytics.monthly.departments.map((d: any) => (
-                  <tr key={d.departmentId || d.departmentName} className="hover:bg-[#FAF7F0]/60">
-                    <td className="py-3 px-4 font-semibold text-[#2A150B]">{d.departmentName}</td>
-                    <td className="py-3 px-4 text-center font-mono-num whitespace-nowrap">
-                      {d.evaluationsCount}
-                    </td>
-                    <td className="py-3 px-4 text-center font-mono-num text-emerald-700 font-semibold whitespace-nowrap">
-                      {d.approvedCount}
-                    </td>
-                    <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10] whitespace-nowrap">
-                      {d.averageScore !== null && d.averageScore !== undefined
-                        ? `${Number(d.averageScore).toFixed(2)} / 10`
-                        : '—'}
-                    </td>
-                    <td className="py-3 px-4 text-center font-mono-num whitespace-nowrap">
-                      {d.averagePercentage !== null && d.averagePercentage !== undefined
-                        ? `${Number(d.averagePercentage).toFixed(1)}%`
-                        : '—'}
-                    </td>
-                    <td className="py-3 px-4 text-center font-mono-num whitespace-nowrap">
-                      {d.disciplineAverage !== null && d.disciplineAverage !== undefined
-                        ? `${Number(d.disciplineAverage).toFixed(2)} / 10`
-                        : '—'}
-                    </td>
-                  </tr>
-                ))}
+                {safeAnalytics.monthly.departments.map((d: any) => {
+                  const hasCur = d.averageScore !== null && d.averageScore !== undefined;
+                  const hasPrev = d.previousAverage !== null && d.previousAverage !== undefined;
+                  const hasCmp = hasCur && hasPrev && d.delta !== null && d.delta !== undefined;
+                  const deltaNum = hasCmp ? Number(d.delta) : 0;
+                  const deltaPct = hasCmp
+                    ? Number(
+                        d.deltaPercentage !== null && d.deltaPercentage !== undefined
+                          ? d.deltaPercentage
+                          : round2(deltaNum * 10)
+                      )
+                    : 0;
+                  return (
+                    <tr key={d.departmentId || d.departmentName} className="hover:bg-[#FAF7F0]/60">
+                      <td className="py-3 px-4 font-semibold text-[#2A150B]">{d.departmentName}</td>
+                      <td className="py-3 px-4 text-center font-mono-num whitespace-nowrap">
+                        {d.evaluationsCount}
+                      </td>
+                      <td className="py-3 px-4 text-center font-mono-num text-emerald-700 font-semibold whitespace-nowrap">
+                        {d.approvedCount}
+                      </td>
+                      <td className="py-3 px-4 text-center font-mono-num font-bold text-[#3B1E10] whitespace-nowrap">
+                        {hasCur ? (
+                          `${Number(d.averageScore).toFixed(2)} / 10`
+                        ) : (
+                          <span className="text-[#8E6A52] font-normal">لا توجد تقييمات معتمدة</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-center font-mono-num whitespace-nowrap">
+                        {d.averagePercentage !== null && d.averagePercentage !== undefined
+                          ? `${Number(d.averagePercentage).toFixed(1)}%`
+                          : '—'}
+                      </td>
+                      <td className="py-3 px-4 text-center font-mono-num text-[#6B4B3A] whitespace-nowrap">
+                        {hasPrev ? (
+                          `${Number(d.previousAverage).toFixed(2)} / 10`
+                        ) : (
+                          <span className="text-[#8E6A52] font-normal">لا توجد بيانات مقارنة</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-center whitespace-nowrap">
+                        {hasCmp ? (
+                          deltaNum > 0 ? (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold font-mono-num">
+                              <span>تحسن</span>
+                              <span>
+                                +{deltaNum.toFixed(2)} / 10 (+{deltaPct.toFixed(1)}%)
+                              </span>
+                            </span>
+                          ) : deltaNum < 0 ? (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#9E1B2B]/10 border border-[#9E1B2B]/25 text-[#9E1B2B] font-semibold font-mono-num">
+                              <span>تراجع</span>
+                              <span>
+                                {deltaNum.toFixed(2)} / 10 ({deltaPct.toFixed(1)}%)
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#FAF7F0] border border-[#E6DCC8] text-[#6B4B3A] font-semibold font-mono-num">
+                              <span>ثابت</span>
+                              <span>0.00 / 10 (0.0%)</span>
+                            </span>
+                          )
+                        ) : (
+                          <span className="text-[#8E6A52] font-normal">لا توجد بيانات مقارنة</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-center font-mono-num whitespace-nowrap">
+                        {d.disciplineAverage !== null && d.disciplineAverage !== undefined
+                          ? `${Number(d.disciplineAverage).toFixed(2)} / 10`
+                          : '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

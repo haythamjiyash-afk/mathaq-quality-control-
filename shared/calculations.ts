@@ -204,3 +204,131 @@ export function evaluateAutoApproval(input: AutoApprovalEvaluationInput): AutoAp
     reviewReason: null,
   };
 }
+
+export type ComparisonTrendStatus = 'improved' | 'declined' | 'stable' | 'no_data';
+
+export interface PeriodComparisonMetrics {
+  currentAverage: number | null;
+  previousAverage: number | null;
+  delta: number | null;
+  deltaPercentage: number | null;
+  trendStatus: ComparisonTrendStatus;
+  trendLabel: string;
+}
+
+export interface ComparisonWindow {
+  currentStart: string;
+  currentEnd: string;
+  previousStart: string;
+  previousEnd: string;
+}
+
+export function addDaysToIsoDate(dateStr: string, deltaDays: number): string {
+  const clean = String(dateStr || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    const now = new Date();
+    const dt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + deltaDays));
+    return dt.toISOString().slice(0, 10);
+  }
+  const [y, m, d] = clean.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+export function getComparisonPeriods(targetDate: string): {
+  targetDate: string;
+  weekly: ComparisonWindow;
+  monthly: ComparisonWindow;
+} {
+  const normalizedTarget = /^\d{4}-\d{2}-\d{2}$/.test(String(targetDate || '').slice(0, 10))
+    ? String(targetDate).slice(0, 10)
+    : addDaysToIsoDate('', 0);
+
+  const wCurStart = addDaysToIsoDate(normalizedTarget, -6);
+  const wPrevEnd = addDaysToIsoDate(wCurStart, -1);
+  const wPrevStart = addDaysToIsoDate(wPrevEnd, -6);
+
+  const mCurStart = addDaysToIsoDate(normalizedTarget, -29);
+  const mPrevEnd = addDaysToIsoDate(mCurStart, -1);
+  const mPrevStart = addDaysToIsoDate(mPrevEnd, -29);
+
+  return {
+    targetDate: normalizedTarget,
+    weekly: {
+      currentStart: wCurStart,
+      currentEnd: normalizedTarget,
+      previousStart: wPrevStart,
+      previousEnd: wPrevEnd,
+    },
+    monthly: {
+      currentStart: mCurStart,
+      currentEnd: normalizedTarget,
+      previousStart: mPrevStart,
+      previousEnd: mPrevEnd,
+    },
+  };
+}
+
+export function computePeriodComparison(
+  currentScores: number[],
+  previousScores: number[]
+): PeriodComparisonMetrics {
+  const validCurrent = currentScores.filter((s) => typeof s === 'number' && Number.isFinite(s));
+  const validPrevious = previousScores.filter((s) => typeof s === 'number' && Number.isFinite(s));
+
+  const currentAverage =
+    validCurrent.length > 0
+      ? round2(validCurrent.reduce((sum, v) => sum + v, 0) / validCurrent.length)
+      : null;
+
+  const previousAverage =
+    validPrevious.length > 0
+      ? round2(validPrevious.reduce((sum, v) => sum + v, 0) / validPrevious.length)
+      : null;
+
+  if (currentAverage === null || previousAverage === null) {
+    return {
+      currentAverage,
+      previousAverage,
+      delta: null,
+      deltaPercentage: null,
+      trendStatus: 'no_data',
+      trendLabel: 'لا توجد بيانات مقارنة',
+    };
+  }
+
+  const delta = round2(currentAverage - previousAverage);
+  const deltaPercentage = round2(delta * 10);
+
+  if (delta > 0) {
+    return {
+      currentAverage,
+      previousAverage,
+      delta,
+      deltaPercentage,
+      trendStatus: 'improved',
+      trendLabel: 'تحسن',
+    };
+  }
+
+  if (delta < 0) {
+    return {
+      currentAverage,
+      previousAverage,
+      delta,
+      deltaPercentage,
+      trendStatus: 'declined',
+      trendLabel: 'تراجع',
+    };
+  }
+
+  return {
+    currentAverage,
+    previousAverage,
+    delta: 0,
+    deltaPercentage: 0,
+    trendStatus: 'stable',
+    trendLabel: 'ثابت',
+  };
+}
+

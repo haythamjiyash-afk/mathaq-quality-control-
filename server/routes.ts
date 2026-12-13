@@ -1,7 +1,9 @@
 import express from 'express';
 import {
   calculateEvaluationMetrics,
+  computePeriodComparison,
   evaluateAutoApproval,
+  getComparisonPeriods,
   round2,
   SYSTEM_AUTO_APPROVAL_LABEL,
 } from '../shared/calculations.js';
@@ -2045,7 +2047,9 @@ apiRouter.get('/approval-logs', requireAuth, (req: AuthenticatedRequest, res) =>
 
 apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res) => {
   const user = req.user!;
-  const targetDate = (req.query.date as string) || todayDateStr();
+  const rawDate = (req.query.date as string) || todayDateStr();
+  const periods = getComparisonPeriods(rawDate);
+  const targetDate = periods.targetDate;
   const assignedIds =
     user.role === 'supervisor' ? getAssignedDepartmentIdsForSupervisor(user.supervisorId) : null;
 
@@ -2064,6 +2068,32 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
     .prepare(`SELECT * FROM reports ${whereBase} ORDER BY evaluation_date DESC, id DESC`)
     .all(...params) as Array<any>;
 
+  // التقييمات المعتمدة فقط لأغراض المقارنة وحساب متوسطات الفترات
+  let whereApproved = `WHERE status = 'approved' AND overall_score IS NOT NULL`;
+  const approvedParams: unknown[] = [];
+  if (assignedIds !== null) {
+    if (assignedIds.length === 0) {
+      whereApproved += ` AND 1=0`;
+    } else {
+      whereApproved += ` AND department_id IN (${assignedIds.map(() => '?').join(',')})`;
+      approvedParams.push(...assignedIds);
+    }
+  }
+
+  const allApprovedReports = db
+    .prepare(
+      `SELECT id, department_id, overall_score, discipline_score, evaluation_date
+       FROM reports ${whereApproved}
+       ORDER BY evaluation_date DESC, id DESC`
+    )
+    .all(...approvedParams) as Array<{
+    id: number;
+    department_id: number;
+    overall_score: number;
+    discipline_score: number | null;
+    evaluation_date: string;
+  }>;
+
   const rawDailyReports = allReports
     .filter((r) => r.evaluation_date === targetDate)
     .map(mapReportRow);
@@ -2079,30 +2109,35 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
   }
   const dailyReports = Array.from(dailyByDeptMap.values());
 
-  const dEnd = new Date(targetDate);
-  const dStart = new Date(dEnd);
-  dStart.setDate(dStart.getDate() - 6);
-  const dPrevEnd = new Date(dStart);
-  dPrevEnd.setDate(dPrevEnd.getDate() - 1);
-  const dPrevStart = new Date(dPrevEnd);
-  dPrevStart.setDate(dPrevStart.getDate() - 6);
+  const {
+    currentStart: wStartStr,
+    previousStart: wPrevStartStr,
+    previousEnd: wPrevEndStr,
+  } = periods.weekly;
+  const {
+    currentStart: mStartStr,
+    previousStart: mPrevStartStr,
+    previousEnd: mPrevEndStr,
+  } = periods.monthly;
 
-  const wStartStr = dStart.toISOString().slice(0, 10);
-  const wPrevStartStr = dPrevStart.toISOString().slice(0, 10);
-  const wPrevEndStr = dPrevEnd.toISOString().slice(0, 10);
-
-  const currentWeekReports = allReports.filter(
+  const currentWeekAll = allReports.filter(
     (r) => r.evaluation_date >= wStartStr && r.evaluation_date <= targetDate
   );
-  const prevWeekReports = allReports.filter(
+  const currentWeekApproved = allApprovedReports.filter(
+    (r) => r.evaluation_date >= wStartStr && r.evaluation_date <= targetDate
+  );
+  const prevWeekApproved = allApprovedReports.filter(
     (r) => r.evaluation_date >= wPrevStartStr && r.evaluation_date <= wPrevEndStr
   );
 
-  const mStart = new Date(dEnd);
-  mStart.setDate(mStart.getDate() - 29);
-  const mStartStr = mStart.toISOString().slice(0, 10);
-  const monthlyReports = allReports.filter(
+  const currentMonthAll = allReports.filter(
     (r) => r.evaluation_date >= mStartStr && r.evaluation_date <= targetDate
+  );
+  const currentMonthApproved = allApprovedReports.filter(
+    (r) => r.evaluation_date >= mStartStr && r.evaluation_date <= targetDate
+  );
+  const prevMonthApproved = allApprovedReports.filter(
+    (r) => r.evaluation_date >= mPrevStartStr && r.evaluation_date <= mPrevEndStr
   );
 
   const depts = db
@@ -2112,47 +2147,63 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
   const weeklyDepartmentComparison = depts
     .filter((d) => assignedIds === null || assignedIds.includes(d.id))
     .map((dept) => {
-      const cur = currentWeekReports.filter((r) => r.department_id === dept.id);
-      const prev = prevWeekReports.filter((r) => r.department_id === dept.id);
-      const curAvg =
-        cur.length > 0
-          ? round2(cur.reduce((s, r) => s + (r.overall_score ?? 0), 0) / cur.length)
-          : null;
-      const prevAvg =
-        prev.length > 0
-          ? round2(prev.reduce((s, r) => s + (r.overall_score ?? 0), 0) / prev.length)
-          : null;
-      const delta = curAvg !== null && prevAvg !== null ? round2(curAvg - prevAvg) : null;
+      const curScores = currentWeekApproved
+        .filter((r) => r.department_id === dept.id)
+        .map((r) => r.overall_score);
+      const prevScores = prevWeekApproved
+        .filter((r) => r.department_id === dept.id)
+        .map((r) => r.overall_score);
+
+      const comparison = computePeriodComparison(curScores, prevScores);
       return {
         departmentId: dept.id,
         departmentName: dept.name,
-        currentAverage: curAvg,
-        previousAverage: prevAvg,
-        delta,
-        evaluationsCount: cur.length,
+        currentAverage: comparison.currentAverage,
+        previousAverage: comparison.previousAverage,
+        delta: comparison.delta,
+        deltaPercentage: comparison.deltaPercentage,
+        trendStatus: comparison.trendStatus,
+        trendLabel: comparison.trendLabel,
+        evaluationsCount: curScores.length,
+        previousEvaluationsCount: prevScores.length,
       };
     });
 
   const monthlyDepartmentSummary = depts
     .filter((d) => assignedIds === null || assignedIds.includes(d.id))
     .map((dept) => {
-      const list = monthlyReports.filter((r) => r.department_id === dept.id);
-      const avg =
-        list.length > 0
-          ? round2(list.reduce((s, r) => s + (r.overall_score ?? 0), 0) / list.length)
-          : null;
+      const allInMonth = currentMonthAll.filter((r) => r.department_id === dept.id);
+      const curApproved = currentMonthApproved.filter((r) => r.department_id === dept.id);
+      const prevApproved = prevMonthApproved.filter((r) => r.department_id === dept.id);
+
+      const curScores = curApproved.map((r) => r.overall_score);
+      const prevScores = prevApproved.map((r) => r.overall_score);
+      const comparison = computePeriodComparison(curScores, prevScores);
+
+      const validDisciplines = curApproved
+        .map((r) => r.discipline_score)
+        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
       const discAvg =
-        list.length > 0
-          ? round2(list.reduce((s, r) => s + (r.discipline_score ?? 0), 0) / list.length)
+        validDisciplines.length > 0
+          ? round2(validDisciplines.reduce((s, v) => s + v, 0) / validDisciplines.length)
           : null;
+
       return {
         departmentId: dept.id,
         departmentName: dept.name,
-        evaluationsCount: list.length,
-        approvedCount: list.filter((r) => r.status === 'approved').length,
-        averageScore: avg,
-        averagePercentage: avg !== null ? round2((avg / 10) * 100) : null,
+        evaluationsCount: allInMonth.length,
+        approvedCount: curApproved.length,
+        previousEvaluationsCount: prevApproved.length,
+        averageScore: comparison.currentAverage,
+        averagePercentage:
+          comparison.currentAverage !== null ? round2((comparison.currentAverage / 10) * 100) : null,
         disciplineAverage: discAvg,
+        currentAverage: comparison.currentAverage,
+        previousAverage: comparison.previousAverage,
+        delta: comparison.delta,
+        deltaPercentage: comparison.deltaPercentage,
+        trendStatus: comparison.trendStatus,
+        trendLabel: comparison.trendLabel,
       };
     });
 
@@ -2224,9 +2275,12 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
     weekly: {
       startDate: wStartStr,
       endDate: targetDate,
-      totalEvaluations: currentWeekReports.length,
+      previousStartDate: wPrevStartStr,
+      previousEndDate: wPrevEndStr,
+      totalEvaluations: currentWeekApproved.length,
+      previousTotalEvaluations: prevWeekApproved.length,
       departments: weeklyDepartmentComparison,
-      recurringIssues: currentWeekReports
+      recurringIssues: currentWeekAll
         .filter((r) => r.notes && r.notes.trim())
         .slice(0, 15)
         .map((r) => ({
@@ -2239,9 +2293,13 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
     monthly: {
       startDate: mStartStr,
       endDate: targetDate,
-      totalEvaluations: monthlyReports.length,
+      previousStartDate: mPrevStartStr,
+      previousEndDate: mPrevEndStr,
+      totalEvaluations: currentMonthAll.length,
+      approvedTotalEvaluations: currentMonthApproved.length,
+      previousTotalEvaluations: prevMonthApproved.length,
       departments: monthlyDepartmentSummary,
-      recommendations: monthlyReports
+      recommendations: currentMonthAll
         .filter((r) => r.improvement_suggestions && r.improvement_suggestions.trim())
         .slice(0, 20)
         .map((r) => ({
