@@ -41,6 +41,7 @@ const VALID_STATUSES: ReportStatus[] = [
   'under_review',
   'approved',
   'needs_corrective_action',
+  'rejected',
 ];
 
 function toLocalDateStr(date: Date): string {
@@ -261,6 +262,11 @@ function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
     ratingColor,
     notes: notesText,
     improvementSuggestions: item.improvementSuggestions || '',
+    approvedByName: item.approvedByName ?? null,
+    approvedAt: item.approvedAt ?? null,
+    approvalMethod: item.approvalMethod ?? null,
+    reviewReason: item.reviewReason ?? null,
+    submittedAt: item.submittedAt ?? null,
     attachments: Array.isArray(item.attachments) ? item.attachments : [],
     scores: Array.isArray(item.scores) ? item.scores : [],
     ...(createdMs > 0 ? { createdAtMs: createdMs } : {}),
@@ -354,6 +360,11 @@ function pickPreferredReport(a: EvaluationReport, b: EvaluationReport): Evaluati
     ratingColor: primary.ratingColor || secondary.ratingColor,
     notes: primary.notes || secondary.notes,
     improvementSuggestions: primary.improvementSuggestions || secondary.improvementSuggestions,
+    approvedByName: primary.approvedByName || secondary.approvedByName || null,
+    approvedAt: primary.approvedAt || secondary.approvedAt || null,
+    approvalMethod: primary.approvalMethod || secondary.approvalMethod || null,
+    reviewReason: primary.reviewReason || secondary.reviewReason || null,
+    submittedAt: primary.submittedAt || secondary.submittedAt || null,
     scores:
       Array.isArray(primary.scores) && primary.scores.length > 0
         ? primary.scores
@@ -619,6 +630,34 @@ function buildDashboardFromReports(
     facilityAverageScore !== null ? facilityAverageScore * 10 : null;
 
   const approvedCount = nonDraft.filter((r) => r.status === 'approved').length;
+  const autoApprovedReportsCount = nonDraft.filter(
+    (r) => r.status === 'approved' && r.approvalMethod === 'auto'
+  ).length;
+  const underReviewReportsCount = nonDraft.filter((r) => r.status === 'under_review').length;
+  const rejectedReportsCount = nonDraft.filter((r) => r.status === 'rejected').length;
+  const recentApprovedReports = [...nonDraft]
+    .filter((r) => r.status === 'approved')
+    .sort((a, b) =>
+      String(b.approvedAt || b.updatedAt || b.evaluationDate || '').localeCompare(
+        String(a.approvedAt || a.updatedAt || a.evaluationDate || '')
+      )
+    )
+    .slice(0, 8)
+    .map((r) => ({
+      id: r.id,
+      reportNumber: r.reportNumber,
+      departmentId: r.departmentId,
+      departmentName: r.departmentName,
+      supervisorName: r.supervisorName,
+      overallScore: r.overallScore ?? null,
+      overallPercentage: r.overallPercentage ?? null,
+      ratingLabel: r.ratingLabel ?? null,
+      approvalMethod: r.approvalMethod ?? null,
+      approvedByName: r.approvedByName ?? null,
+      approvedAt: r.approvedAt ?? null,
+      evaluationDate: r.evaluationDate,
+    }));
+
   const totalActiveDepartments =
     catalogDepartments.length > 0 ? catalogDepartments.length : departmentRows.length;
 
@@ -655,6 +694,9 @@ function buildDashboardFromReports(
       totalActiveDepartments,
       submittedReportsCount: filteredReports.length,
       approvedReportsCount: approvedCount,
+      autoApprovedReportsCount,
+      underReviewReportsCount,
+      rejectedReportsCount,
       dailyReportsCount: dailyCount,
       weeklyReportsCount: weeklyCount,
       monthlyReportsCount: monthlyCount,
@@ -663,6 +705,10 @@ function buildDashboardFromReports(
     },
     topDepartments,
     needsImprovementDepartments,
+    recentApprovedReports:
+      recentApprovedReports.length > 0
+        ? recentApprovedReports
+        : baseDashboard?.recentApprovedReports || [],
     departmentRows,
     trendSeries: trendSeries.length > 0 ? trendSeries : baseDashboard?.trendSeries || [],
     overdueActions: baseDashboard?.overdueActions || [],
@@ -849,6 +895,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     kpis,
     topDepartments,
     needsImprovementDepartments,
+    recentApprovedReports = [],
     departmentRows,
     trendSeries,
     overdueActions,
@@ -1040,6 +1087,45 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
+      {/* Approval Breakdown Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 shadow-xs flex items-center justify-between">
+          <div>
+            <div className="text-xs font-medium text-[#6B4B3A]">التقارير المعتمدة تلقائياً</div>
+            <div className="mt-1 font-mono-num text-2xl font-bold text-emerald-700">
+              {kpis.autoApprovedReportsCount ?? 0}
+            </div>
+          </div>
+          <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
+            اعتماد تلقائي
+          </span>
+        </div>
+
+        <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 shadow-xs flex items-center justify-between">
+          <div>
+            <div className="text-xs font-medium text-[#6B4B3A]">تقارير تحتاج إلى مراجعة</div>
+            <div className="mt-1 font-mono-num text-2xl font-bold text-amber-700">
+              {kpis.underReviewReportsCount ?? 0}
+            </div>
+          </div>
+          <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-800">
+            يحتاج إلى مراجعة
+          </span>
+        </div>
+
+        <div className="bg-white rounded-xl border border-[#E6DCC8] p-4 shadow-xs flex items-center justify-between">
+          <div>
+            <div className="text-xs font-medium text-[#6B4B3A]">التقارير المرفوضة</div>
+            <div className="mt-1 font-mono-num text-2xl font-bold text-[#9E1B2B]">
+              {kpis.rejectedReportsCount ?? 0}
+            </div>
+          </div>
+          <span className="px-2.5 py-1 rounded-lg bg-red-50 border border-red-200 text-[11px] font-bold text-red-800">
+            مرفوض
+          </span>
+        </div>
+      </div>
+
       {/* Top Performing & Needs Improvement (مخفية عن المشرفين) */}
       {!isSupervisor && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1132,6 +1218,74 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           <PerformanceTrendChart points={trendSeries} />
         </div>
+      </div>
+
+      {/* Latest Approved Reports */}
+      <div className="bg-white rounded-xl border border-[#E6DCC8] overflow-hidden shadow-xs">
+        <div className="px-5 py-4 border-b border-[#E6DCC8] flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-[#3B1E10]">آخر التقارير التي تم اعتمادها</h3>
+            <p className="text-xs text-[#6B4B3A]">
+              عرض أحدث التقارير المعتمدة تلقائياً بواسطة النظام أو يدوياً مع النتيجة والتاريخ
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenReports}
+            className="no-print text-xs font-semibold text-[#9E1B2B] hover:underline shrink-0"
+          >
+            سجل الاعتماد الكامل ←
+          </button>
+        </div>
+        {recentApprovedReports.length === 0 ? (
+          <div className="p-6 text-center text-xs text-[#8E6A52]">
+            لا توجد تقارير معتمدة حتى الآن.
+          </div>
+        ) : (
+          <div className="divide-y divide-[#F2ECE0]">
+            {recentApprovedReports.map((rep) => (
+              <div
+                key={`${rep.reportNumber}-${rep.id}`}
+                className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs hover:bg-[#FAF7F0]/60"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono-num font-bold text-[#3B1E10]">
+                      {rep.reportNumber}
+                    </span>
+                    <span className="font-bold text-[#9E1B2B]">{rep.departmentName}</span>
+                    <span className="text-[#D8CBB3]">·</span>
+                    <span className="text-[#4A200D]">{rep.supervisorName}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold ${
+                        rep.approvalMethod === 'auto'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-[#FDF6E7] text-[#4A200D] border-[#C88A1E]/40'
+                      }`}
+                    >
+                      {rep.approvalMethod === 'auto' ? 'تلقائي' : 'يدوي'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[#6B4B3A]">
+                    {rep.approvedByName || 'اعتماد تلقائي بواسطة النظام'}
+                    {rep.approvedAt
+                      ? ` · ${String(rep.approvedAt).replace('T', ' ').slice(0, 16)}`
+                      : ` · ${rep.evaluationDate}`}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span dir="ltr" className="font-mono-num font-bold text-[#3B1E10]">
+                    {rep.overallScore !== null && rep.overallScore !== undefined
+                      ? `${Number(rep.overallScore).toFixed(2)} / 10 (${Number(
+                          rep.overallPercentage ?? 0
+                        ).toFixed(0)}%)`
+                      : '—'}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Main 8-Column Department Table */}

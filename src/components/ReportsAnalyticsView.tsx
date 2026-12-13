@@ -10,6 +10,7 @@ import {
   Edit3,
 } from 'lucide-react';
 import type {
+  ApprovalLogEntry,
   AuthUser,
   Department,
   EvaluationReport,
@@ -33,7 +34,7 @@ interface ReportsAnalyticsViewProps {
   onCreateCorrectiveActionFromReport: (report: EvaluationReport) => void;
 }
 
-type AnalyticsTab = 'list' | 'daily' | 'weekly' | 'monthly' | 'supervisors';
+type AnalyticsTab = 'list' | 'approvals' | 'daily' | 'weekly' | 'monthly' | 'supervisors';
 
 const LOCAL_CLOUD_REPORTS_KEY = 'mathaq_cloud_evaluations_v1';
 
@@ -43,6 +44,7 @@ const VALID_STATUSES: ReportStatus[] = [
   'under_review',
   'approved',
   'needs_corrective_action',
+  'rejected',
 ];
 
 function normalizeReportStatus(raw: unknown): ReportStatus {
@@ -270,6 +272,11 @@ function mapRawItemToReport(item: any, index: number): EvaluationReport | null {
     ratingColor,
     notes: notesText,
     improvementSuggestions: item.improvementSuggestions || '',
+    approvedByName: item.approvedByName ?? null,
+    approvedAt: item.approvedAt ?? null,
+    approvalMethod: item.approvalMethod ?? null,
+    reviewReason: item.reviewReason ?? null,
+    submittedAt: item.submittedAt ?? null,
     attachments: Array.isArray(item.attachments) ? item.attachments : [],
     scores: Array.isArray(item.scores) ? item.scores : [],
     ...(createdMs > 0 ? { createdAtMs: createdMs } : {}),
@@ -354,6 +361,11 @@ function pickPreferredReport(a: EvaluationReport, b: EvaluationReport): Evaluati
     ratingColor: primary.ratingColor || secondary.ratingColor,
     notes: primary.notes || secondary.notes,
     improvementSuggestions: primary.improvementSuggestions || secondary.improvementSuggestions,
+    approvedByName: primary.approvedByName || secondary.approvedByName || null,
+    approvedAt: primary.approvedAt || secondary.approvedAt || null,
+    approvalMethod: primary.approvalMethod || secondary.approvalMethod || null,
+    reviewReason: primary.reviewReason || secondary.reviewReason || null,
+    submittedAt: primary.submittedAt || secondary.submittedAt || null,
     scores:
       Array.isArray(primary.scores) && primary.scores.length > 0
         ? primary.scores
@@ -832,6 +844,13 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const [selectedReport, setSelectedReport] = useState<EvaluationReport | null>(null);
   const [printReport, setPrintReport] = useState<EvaluationReport | null>(null);
   const [statusUpdating, setStatusUpdating] = useState(false);
+  const [actionReasonInput, setActionReasonInput] = useState('');
+
+  const [approvalLogs, setApprovalLogs] = useState<ApprovalLogEntry[]>([]);
+  const [approvalMethodFilter, setApprovalMethodFilter] = useState('');
+  const [approvalStatusFilter, setApprovalStatusFilter] = useState('');
+  const [approvalSearch, setApprovalSearch] = useState('');
+  const [approvalLogsLoading, setApprovalLogsLoading] = useState(false);
 
   const handleSelectReportForEdit = (report: EvaluationReport) => {
     try {
@@ -1002,6 +1021,24 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
     }
   };
 
+  const loadApprovalLogs = async () => {
+    setApprovalLogsLoading(true);
+    try {
+      const qs = new URLSearchParams();
+      if (approvalMethodFilter) qs.set('method', approvalMethodFilter);
+      if (approvalStatusFilter) qs.set('status', approvalStatusFilter);
+      if (approvalSearch.trim()) qs.set('search', approvalSearch.trim());
+      const res = await apiRequest<{ logs?: ApprovalLogEntry[] }>(
+        `/api/approval-logs?${qs.toString()}`
+      );
+      setApprovalLogs(Array.isArray(res?.logs) ? res.logs : []);
+    } catch {
+      setApprovalLogs([]);
+    } finally {
+      setApprovalLogsLoading(false);
+    }
+  };
+
   useEffect(() => {
     loadMetadata();
   }, []);
@@ -1020,24 +1057,31 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
     loadAnalytics();
   }, [analyticsDate]);
 
+  useEffect(() => {
+    if (activeTab === 'approvals') {
+      loadApprovalLogs();
+    }
+  }, [activeTab, approvalMethodFilter, approvalStatusFilter]);
+
   const applyLocalStatusUpdate = (
     reportId: number,
     nextStatus: ReportStatus,
-    reportNumber?: string
+    reportNumber?: string,
+    extraPatch?: Partial<EvaluationReport>
   ) => {
     const matchesTarget = (r: EvaluationReport) =>
       r.id === reportId || (Boolean(reportNumber) && r.reportNumber === reportNumber);
 
     setSelectedReport((prev) =>
-      prev && matchesTarget(prev) ? { ...prev, status: nextStatus } : prev
+      prev && matchesTarget(prev) ? { ...prev, status: nextStatus, ...extraPatch } : prev
     );
 
     setApiReports((prev) =>
-      prev.map((r) => (matchesTarget(r) ? { ...r, status: nextStatus } : r))
+      prev.map((r) => (matchesTarget(r) ? { ...r, status: nextStatus, ...extraPatch } : r))
     );
 
     setCloudReports((prev) =>
-      prev.map((r) => (matchesTarget(r) ? { ...r, status: nextStatus } : r))
+      prev.map((r) => (matchesTarget(r) ? { ...r, status: nextStatus, ...extraPatch } : r))
     );
 
     try {
@@ -1047,7 +1091,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         if (Array.isArray(parsed)) {
           const nextLocal = parsed.map((item: any) =>
             item && (item.id === reportId || (reportNumber && item.reportNumber === reportNumber))
-              ? { ...item, status: nextStatus }
+              ? { ...item, status: nextStatus, ...extraPatch }
               : item
           );
           localStorage.setItem(LOCAL_CLOUD_REPORTS_KEY, JSON.stringify(nextLocal));
@@ -1097,23 +1141,43 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   const handleStatusChange = async (reportId: number, nextStatus: ReportStatus) => {
     if (!isAdmin) return;
     setError(null);
-    setStatusUpdating(true);
 
     const currentReport =
       selectedReport && selectedReport.id === reportId
         ? selectedReport
         : combinedAllReports.find((r) => r.id === reportId);
 
+    if (nextStatus === 'approved' && currentReport?.status === 'approved') {
+      setError('لا يمكن اعتماد التقرير أكثر من مرة؛ التقرير معتمد بالفعل.');
+      return;
+    }
+
+    const trimmedReason = actionReasonInput.trim();
+    if (nextStatus === 'rejected' && !trimmedReason) {
+      setError('يرجى إدخال سبب الرفض قبل رفض التقرير.');
+      return;
+    }
+
+    setStatusUpdating(true);
+
     const isApiReport = apiReports.some((r) => r.id === reportId);
     const isCloudOnlyReport =
       Boolean(currentReport?.reportNumber?.startsWith('CLD-')) && !isApiReport;
 
     try {
+      let updatedFromServer: EvaluationReport | null = null;
       if (!isCloudOnlyReport) {
-        await apiRequest(`/api/reports/${reportId}/status`, {
-          method: 'PATCH',
-          body: JSON.stringify({ status: nextStatus }),
-        });
+        const res = await apiRequest<{ report?: EvaluationReport }>(
+          `/api/reports/${reportId}/status`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              status: nextStatus,
+              reviewReason: trimmedReason || undefined,
+            }),
+          }
+        );
+        updatedFromServer = res?.report ?? null;
       }
 
       const mod: any = evaluationSyncModule;
@@ -1123,11 +1187,30 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         await mod.updateEvaluationStatus(cloudDocId, nextStatus).catch(() => {});
       }
 
-      applyLocalStatusUpdate(reportId, nextStatus, currentReport?.reportNumber);
+      const patchData: Partial<EvaluationReport> = updatedFromServer
+        ? {
+            approvalMethod: updatedFromServer.approvalMethod ?? null,
+            approvedByName: updatedFromServer.approvedByName ?? null,
+            approvedAt: updatedFromServer.approvedAt ?? null,
+            reviewReason: updatedFromServer.reviewReason ?? null,
+          }
+        : nextStatus === 'approved'
+          ? {
+              approvalMethod: 'manual',
+              approvedByName: user.fullName,
+              approvedAt: new Date().toISOString(),
+              reviewReason: null,
+            }
+          : {
+              reviewReason: trimmedReason || currentReport?.reviewReason || null,
+            };
+
+      applyLocalStatusUpdate(reportId, nextStatus, currentReport?.reportNumber, patchData);
+      setActionReasonInput('');
 
       if (!isCloudOnlyReport) {
         await openReportDetails(reportId, nextStatus);
-        await Promise.allSettled([loadReports(), loadAnalytics()]);
+        await Promise.allSettled([loadReports(), loadAnalytics(), loadApprovalLogs()]);
       }
     } catch (err: any) {
       setError(err?.message || 'تعذر تحديث حالة التقرير');
@@ -1219,6 +1302,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
 
   const availableTabs: Array<{ id: AnalyticsTab; label: string }> = [
     { id: 'list', label: 'سجل التقارير التفصيلي' },
+    { id: 'approvals', label: 'سجل الاعتماد' },
     { id: 'daily', label: 'التقرير اليومي' },
     { id: 'weekly', label: 'التقرير الأسبوعي' },
     { id: 'monthly', label: 'التقرير الشهري' },
@@ -1353,8 +1437,9 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
               >
                 <option value="">جميع الحالات</option>
                 <option value="submitted">مرسل</option>
-                <option value="under_review">قيد المراجعة</option>
+                <option value="under_review">يحتاج إلى مراجعة</option>
                 <option value="approved">معتمد</option>
+                <option value="rejected">مرفوض</option>
                 <option value="needs_corrective_action">يحتاج إلى إجراء تصحيحي</option>
                 <option value="draft">مسودة</option>
               </select>
@@ -1507,6 +1592,135 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                               <span className="text-[11px] text-[#8E6A52]">—</span>
                             )}
                           </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB: Independent Approval Logs */}
+      {activeTab === 'approvals' && (
+        <div className="space-y-4">
+          <div className="no-print bg-white rounded-xl border border-[#E6DCC8] p-4 space-y-3 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-[#3B1E10]">سجل الاعتماد المستقل للتقارير</h2>
+                <p className="text-xs text-[#6B4B3A]">
+                  تتبع كامل لجميع عمليات الاعتماد التلقائي واليدوي وقرارات المراجعة والرفض
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={loadApprovalLogs}
+                className="rounded-lg bg-[#9E1B2B] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#7F1422] self-start"
+              >
+                تحديث السجل
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="relative">
+                <input
+                  type="text"
+                  value={approvalSearch}
+                  onChange={(e) => setApprovalSearch(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && loadApprovalLogs()}
+                  placeholder="بحث برقم التقرير أو القسم أو المشرف..."
+                  className="w-full rounded-lg border border-[#D8CBB3] pr-9 pl-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
+                />
+                <Search className="w-4 h-4 text-[#8E6A52] absolute right-3 top-1/2 -translate-y-1/2" />
+              </div>
+
+              <select
+                value={approvalMethodFilter}
+                onChange={(e) => setApprovalMethodFilter(e.target.value)}
+                className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
+              >
+                <option value="">جميع طرق الاعتماد</option>
+                <option value="auto">اعتماد تلقائي</option>
+                <option value="manual">يدوي</option>
+              </select>
+
+              <select
+                value={approvalStatusFilter}
+                onChange={(e) => setApprovalStatusFilter(e.target.value)}
+                className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
+              >
+                <option value="">جميع الحالات</option>
+                <option value="approved">معتمد</option>
+                <option value="under_review">يحتاج إلى مراجعة</option>
+                <option value="rejected">مرفوض</option>
+                <option value="needs_corrective_action">يحتاج إلى إجراء تصحيحي</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-[#E6DCC8] overflow-hidden shadow-xs">
+            {approvalLogsLoading && approvalLogs.length === 0 ? (
+              <div className="p-8 text-center text-xs text-[#6B4B3A]">جاري تحميل سجل الاعتماد...</div>
+            ) : approvalLogs.length === 0 ? (
+              <div className="p-10 text-center space-y-1.5">
+                <p className="text-sm font-semibold text-[#3B1E10]">لا توجد سجلات اعتماد مسجلة بعد</p>
+                <p className="text-xs text-[#8E6A52]">
+                  عند إرسال أي تقرير تقييم سيُسجل تلقائياً هنا مع النتيجة وطريقة الاعتماد
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-right text-xs">
+                  <thead className="bg-[#FAF7F0] text-[#4A200D] border-b border-[#E6DCC8]">
+                    <tr>
+                      <th className="py-3 px-4 font-semibold whitespace-nowrap">رقم التقرير</th>
+                      <th className="py-3 px-4 font-semibold whitespace-nowrap">اسم القسم</th>
+                      <th className="py-3 px-4 font-semibold whitespace-nowrap">اسم المشرف</th>
+                      <th className="py-3 px-4 font-semibold whitespace-nowrap">تاريخ ووقت الإرسال</th>
+                      <th className="py-3 px-4 font-semibold whitespace-nowrap">تاريخ ووقت الاعتماد</th>
+                      <th className="py-3 px-4 font-semibold whitespace-nowrap">طريقة الاعتماد</th>
+                      <th className="py-3 px-4 font-semibold whitespace-nowrap">الحالة</th>
+                      <th className="py-3 px-4 font-semibold min-w-[220px]">
+                        سبب التحويل للمراجعة / الرفض
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F2ECE0]">
+                    {approvalLogs.map((log) => (
+                      <tr key={log.id} className="hover:bg-[#FAF7F0]/60">
+                        <td className="py-3 px-4 font-mono-num font-bold text-[#3B1E10] whitespace-nowrap">
+                          {log.reportNumber}
+                        </td>
+                        <td className="py-3 px-4 font-semibold text-[#2A150B] whitespace-nowrap">
+                          {log.departmentName}
+                        </td>
+                        <td className="py-3 px-4 text-[#4A200D] whitespace-nowrap">
+                          {log.supervisorName}
+                        </td>
+                        <td className="py-3 px-4 font-mono-num text-[#6B4B3A] whitespace-nowrap">
+                          {log.submittedAt ? String(log.submittedAt).replace('T', ' ').slice(0, 16) : '—'}
+                        </td>
+                        <td className="py-3 px-4 font-mono-num text-[#6B4B3A] whitespace-nowrap">
+                          {log.approvedAt ? String(log.approvedAt).replace('T', ' ').slice(0, 16) : '—'}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${
+                              log.approvalMethod === 'auto'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-[#FDF6E7] text-[#4A200D] border-[#C88A1E]/40'
+                            }`}
+                          >
+                            {log.approvalMethod === 'auto' ? 'تلقائي' : 'يدوي'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <ReportStatusLabel status={log.decisionStatus} />
+                        </td>
+                        <td className="py-3 px-4 text-[#4A200D]">
+                          {log.reviewReason || '—'}
                         </td>
                       </tr>
                     ))}
@@ -1877,14 +2091,44 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                     {selectedReport.evaluationDate} {selectedReport.evaluationTime}
                   </span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <ReportStatusLabel status={selectedReport.status} />
-                  <RatingLabel
-                    label={selectedReport.ratingLabel}
-                    color={selectedReport.ratingColor}
-                  />
+                  <div className="flex items-center gap-2">
+                    <ReportStatusLabel status={selectedReport.status} />
+                    <RatingLabel
+                      label={selectedReport.ratingLabel}
+                      color={selectedReport.ratingColor}
+                    />
+                  </div>
                 </div>
-              </div>
+
+                {(selectedReport.approvedByName ||
+                  selectedReport.approvalMethod ||
+                  selectedReport.reviewReason) && (
+                  <div className="space-y-2 text-xs">
+                    {(selectedReport.approvedByName || selectedReport.approvalMethod) && (
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-emerald-900">
+                        <div>
+                          <strong>جهة الاعتماد:</strong>{' '}
+                          {selectedReport.approvedByName || 'اعتماد النظام'}
+                          {selectedReport.approvalMethod === 'auto'
+                            ? ' (تلقائي)'
+                            : selectedReport.approvalMethod === 'manual'
+                              ? ' (يدوي)'
+                              : ''}
+                        </div>
+                        {selectedReport.approvedAt && (
+                          <span className="font-mono-num text-[11px]">
+                            {String(selectedReport.approvedAt).replace('T', ' ').slice(0, 16)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {selectedReport.reviewReason && (
+                      <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-amber-900">
+                        <strong>سبب المراجعة / الرفض:</strong> {selectedReport.reviewReason}
+                      </div>
+                    )}
+                  </div>
+                )}
 
               <div className="grid grid-cols-3 gap-3 text-center">
                 <div className="border border-[#E6DCC8] rounded-xl p-3">
@@ -1979,49 +2223,96 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
                 )}
 
               {canManageStatus && selectedReport.status !== 'draft' && (
-                <div className="pt-4 border-t border-[#E6DCC8] flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={statusUpdating}
-                      onClick={() => handleStatusChange(selectedReport.id, 'under_review')}
-                      className="rounded-lg border border-[#C88A1E]/50 bg-[#FDF6E7] px-3 py-2 text-xs font-semibold text-[#4A200D] hover:bg-[#F9EBD0]"
-                    >
-                      قيد المراجعة
-                    </button>
-                    <button
-                      type="button"
-                      disabled={statusUpdating}
-                      onClick={() => handleStatusChange(selectedReport.id, 'approved')}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#9E1B2B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#7F1422]"
-                    >
-                      <CheckCircle2 className="w-4 h-4 text-[#E5A93B]" />
-                      <span>اعتماد التقرير</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={statusUpdating}
-                      onClick={() =>
-                        handleStatusChange(selectedReport.id, 'needs_corrective_action')
-                      }
-                      className="rounded-lg border border-[#9E1B2B]/40 bg-[#FDEEEF] px-3 py-2 text-xs font-semibold text-[#9E1B2B] hover:bg-[#FADADD]"
-                    >
-                      يحتاج إلى إجراء تصحيحي
-                    </button>
-                  </div>
+                <div className="pt-4 border-t border-[#E6DCC8] space-y-3">
+                  {selectedReport.status === 'approved' ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                        <span>
+                          هذا التقرير معتمد ({selectedReport.approvedByName || 'معتمد'}) ولا يمكن اعتماده مرة أخرى
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = selectedReport;
+                          setSelectedReport(null);
+                          onCreateCorrectiveActionFromReport(target);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0]"
+                      >
+                        <Wrench className="w-4 h-4 text-[#C88A1E]" />
+                        <span>تسجيل إجراء تصحيحي</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#4A200D] mb-1">
+                          سبب المراجعة أو الرفض (مطلوب عند رفض التقرير)
+                        </label>
+                        <input
+                          type="text"
+                          value={actionReasonInput}
+                          onChange={(e) => setActionReasonInput(e.target.value)}
+                          placeholder="اكتب السبب عند التحويل للمراجعة أو الرفض..."
+                          className="w-full rounded-lg border border-[#D8CBB3] bg-[#FAF7F0] px-3 py-2 text-xs text-[#2A150B] focus:border-[#9E1B2B] focus:outline-none"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={statusUpdating}
+                            onClick={() => handleStatusChange(selectedReport.id, 'under_review')}
+                            className="rounded-lg border border-[#C88A1E]/50 bg-[#FDF6E7] px-3 py-2 text-xs font-semibold text-[#4A200D] hover:bg-[#F9EBD0]"
+                          >
+                            تحويل للمراجعة
+                          </button>
+                          <button
+                            type="button"
+                            disabled={statusUpdating}
+                            onClick={() => handleStatusChange(selectedReport.id, 'approved')}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#9E1B2B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#7F1422]"
+                          >
+                            <CheckCircle2 className="w-4 h-4 text-[#E5A93B]" />
+                            <span>اعتماد التقرير يدوياً</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={statusUpdating}
+                            onClick={() => handleStatusChange(selectedReport.id, 'rejected')}
+                            className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800 hover:bg-red-100"
+                          >
+                            رفض التقرير
+                          </button>
+                          <button
+                            type="button"
+                            disabled={statusUpdating}
+                            onClick={() =>
+                              handleStatusChange(selectedReport.id, 'needs_corrective_action')
+                            }
+                            className="rounded-lg border border-[#9E1B2B]/40 bg-[#FDEEEF] px-3 py-2 text-xs font-semibold text-[#9E1B2B] hover:bg-[#FADADD]"
+                          >
+                            يحتاج إلى إجراء تصحيحي
+                          </button>
+                        </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = selectedReport;
-                      setSelectedReport(null);
-                      onCreateCorrectiveActionFromReport(target);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0]"
-                  >
-                    <Wrench className="w-4 h-4 text-[#C88A1E]" />
-                    <span>تسجيل إجراء تصحيحي</span>
-                  </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = selectedReport;
+                            setSelectedReport(null);
+                            onCreateCorrectiveActionFromReport(target);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0]"
+                        >
+                          <Wrench className="w-4 h-4 text-[#C88A1E]" />
+                          <span>تسجيل إجراء تصحيحي</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
             </div>

@@ -19,7 +19,8 @@ export type CloudEvaluationStatus =
   | 'submitted'
   | 'under_review'
   | 'approved'
-  | 'needs_corrective_action';
+  | 'needs_corrective_action'
+  | 'rejected';
 
 export interface SupervisorEvaluationRecord {
   id: string;
@@ -66,6 +67,10 @@ export interface NewEvaluationInput {
   improvementSuggestions?: string;
   scores?: CloudCriterionScore[];
   status?: CloudEvaluationStatus;
+  approvalMethod?: 'auto' | 'manual' | null;
+  approvedByName?: string | null;
+  approvedAt?: string | null;
+  reviewReason?: string | null;
 }
 
 const EVALUATIONS_COLLECTION = 'evaluations';
@@ -109,7 +114,8 @@ function normalizeCloudStatus(raw: unknown): CloudEvaluationStatus {
     raw === 'submitted' ||
     raw === 'under_review' ||
     raw === 'approved' ||
-    raw === 'needs_corrective_action'
+    raw === 'needs_corrective_action' ||
+    raw === 'rejected'
   ) {
     return raw;
   }
@@ -169,6 +175,10 @@ export async function publishEvaluationToCloud(
     improvementSuggestions: payload.improvementSuggestions ?? '',
     scores: safeScores,
     status: normalizeCloudStatus(payload.status),
+    approvalMethod: payload.approvalMethod ?? null,
+    approvedByName: payload.approvedByName ?? null,
+    approvedAt: payload.approvedAt ?? null,
+    reviewReason: payload.reviewReason ?? null,
   };
 
   if (payload.reportNumber) {

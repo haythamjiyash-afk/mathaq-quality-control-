@@ -73,6 +73,12 @@ function formatRelativeTime(timestampMs: number): string {
 
 const DEFAULT_USER_SECTIONS: Record<string, string[]> = {
   // هيثم جياش
+  haitham_j: [
+    'المضغوط والشواية',
+    'الفحم والمضبي',
+    'البروست والبيتزا',
+    'تجميع الأرز',
+  ],
   haytham_jayash: [
     'المضغوط والشواية',
     'الفحم والمضبي',
@@ -99,6 +105,11 @@ const DEFAULT_USER_SECTIONS: Record<string, string[]> = {
   ],
 
   // أكرم الجرادي / الحرادي
+  akram: [
+    'السفري',
+    'المحروقات',
+    'العصائر',
+  ],
   akram_aljaradi: [
     'السفري',
     'المحروقات',
@@ -131,6 +142,16 @@ const DEFAULT_USER_SECTIONS: Record<string, string[]> = {
   ],
 
   // هيثم عيسى
+  haitham_e: [
+    'الأرز والدجاج والسخان',
+    'اللحوم',
+    'فرن الخبز',
+    'تقطيع الدجاج',
+    'تقطيع الخضار',
+    'الإدامات',
+    'تغذية الموظفين',
+    'المطبخ المركزي',
+  ],
   haytham_essa: [
     'الأرز والدجاج والسخان',
     'اللحوم',
@@ -163,6 +184,12 @@ const DEFAULT_USER_SECTIONS: Record<string, string[]> = {
   ],
 
   // حسام المحيا
+  husam: [
+    'التجميع الحار المحلي',
+    'التجميع البارد المحلي',
+    'تجميع العوائل',
+    'الحلويات',
+  ],
   hussam_almahya: [
     'التجميع الحار المحلي',
     'التجميع البارد المحلي',

@@ -43,6 +43,7 @@ export const ReportStatusLabel: React.FC<{ status: string }> = ({ status }) => {
   else if (status === 'submitted') cls = 'text-[#4A200D] bg-[#FDF6E7] border-[#C88A1E]/40';
   else if (status === 'under_review') cls = 'text-amber-800 bg-amber-50 border-amber-200';
   else if (status === 'needs_corrective_action') cls = 'text-[#9E1B2B] bg-[#FDEEEF] border-[#9E1B2B]/30';
+  else if (status === 'rejected') cls = 'text-red-800 bg-red-50 border-red-200';
 
   return (
     <span className={`inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-md border whitespace-nowrap ${cls}`}>

@@ -4,9 +4,10 @@ import type { DashboardData, EvaluationReport } from '../../shared/types';
 export const STATUS_AR: Record<string, string> = {
   draft: 'مسودة',
   submitted: 'مرسل',
-  under_review: 'قيد المراجعة',
+  under_review: 'يحتاج إلى مراجعة',
   approved: 'معتمد',
   needs_corrective_action: 'يحتاج إلى إجراء تصحيحي',
+  rejected: 'مرفوض',
 };
 
 export const SHIFT_AR: Record<string, string> = {
@@ -37,8 +38,11 @@ export function exportReportsToExcel(reports: EvaluationReport[], fileName = 'ت
     'النسبة المئوية (%)': r.overallPercentage !== null ? `${r.overallPercentage}%` : '—',
     'التصنيف': r.ratingLabel || '—',
     'الحالة': STATUS_AR[r.status] || r.status,
+    'طريقة الاعتماد':
+      r.approvalMethod === 'auto' ? 'تلقائي' : r.approvalMethod === 'manual' ? 'يدوي' : '—',
     'الملاحظات والمشكلات': r.notes || '',
     'المقترحات التطويرية': r.improvementSuggestions || '',
+    'سبب المراجعة / الرفض': r.reviewReason || '—',
     'مُنشئ التقرير': r.createdByName,
     'المعتمد بواسطة': r.approvedByName || '—',
   }));

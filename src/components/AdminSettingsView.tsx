@@ -1025,6 +1025,43 @@ export const AdminSettingsView: React.FC = () => {
               </div>
             </div>
 
+            <div className="space-y-3 border-t border-[#F2ECE0] pt-4 text-xs text-[#4A200D]">
+              <h3 className="text-sm font-bold text-[#3B1E10]">إعدادات الاعتماد التلقائي للتقارير</h3>
+              <label className="flex items-center gap-2 font-semibold">
+                <input
+                  type="checkbox"
+                  checked={settings.autoApprovalEnabled !== false}
+                  onChange={(e) =>
+                    setSettings({ ...settings, autoApprovalEnabled: e.target.checked })
+                  }
+                />
+                <span>تفعيل الاعتماد التلقائي للتقارير المستوفية للشروط فور إرسالها</span>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="text-[#4A200D] font-semibold">
+                  حد الاعتماد التلقائي (الحد الأدنى للأداء العام من 10):
+                </label>
+                <input
+                  type="number"
+                  step={0.5}
+                  min={0}
+                  max={10}
+                  value={settings.autoApprovalMinScore ?? 7.5}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      autoApprovalMinScore: Math.max(0, Math.min(10, Number(e.target.value) || 0)),
+                    })
+                  }
+                  className="w-24 rounded-lg border border-[#D8CBB3] px-2.5 py-1.5 font-mono-num text-center font-bold text-[#9E1B2B]"
+                />
+                <span className="text-[11px] text-[#6B4B3A]">
+                  التقارير الأقل من هذا الحد أو التي تحتوي على مخالفة سلامة غذاء أو ملاحظة تستدعي تدخل مسؤول الإنتاج تُحوّل تلقائياً إلى «يحتاج إلى مراجعة».
+                </span>
+              </div>
+            </div>
+
             <div className="space-y-2 border-t border-[#F2ECE0] pt-4 text-xs text-[#4A200D]">
               <label className="flex items-center gap-2">
                 <input

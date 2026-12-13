@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'fs';
 import path from 'path';
-import { DEFAULT_RATING_THRESHOLDS } from '../shared/calculations.js';
+import { DEFAULT_AUTO_APPROVAL_MIN_SCORE, DEFAULT_RATING_THRESHOLDS } from '../shared/calculations.js';
 import type { SystemSettings } from '../shared/types.js';
 import { INITIAL_SUPERVISORS_AND_DEPARTMENTS } from './seedData.js';
 
@@ -165,11 +165,16 @@ export function initDatabase(): void {
       notes TEXT NOT NULL DEFAULT '',
       improvement_suggestions TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'draft' CHECK (
-        status IN ('draft', 'submitted', 'under_review', 'approved', 'needs_corrective_action')
+        status IN ('draft', 'submitted', 'under_review', 'approved', 'needs_corrective_action', 'rejected')
       ),
       approved_by_user_id INTEGER,
       approved_by_name TEXT,
       approved_at TEXT,
+      approval_method TEXT CHECK (approval_method IN ('auto', 'manual')),
+      review_reason TEXT,
+      submitted_at TEXT,
+      has_critical_food_safety_violation INTEGER NOT NULL DEFAULT 0,
+      requires_manager_review INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (department_id) REFERENCES departments(id),
@@ -274,14 +279,156 @@ export function initDatabase(): void {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS approval_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      report_id INTEGER NOT NULL,
+      report_number TEXT NOT NULL,
+      department_id INTEGER NOT NULL,
+      department_name TEXT NOT NULL,
+      supervisor_name TEXT NOT NULL DEFAULT '',
+      submitted_at TEXT,
+      approved_at TEXT,
+      approval_method TEXT NOT NULL CHECK (approval_method IN ('auto', 'manual')),
+      decision_status TEXT NOT NULL CHECK (
+        decision_status IN ('submitted', 'under_review', 'approved', 'needs_corrective_action', 'rejected')
+      ),
+      review_reason TEXT,
+      actor_user_id INTEGER,
+      actor_name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (report_id) REFERENCES reports(id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_reports_dept_date ON reports(department_id, evaluation_date);
     CREATE INDEX IF NOT EXISTS idx_reports_status ON reports(status);
     CREATE INDEX IF NOT EXISTS idx_reports_sup ON reports(supervisor_id);
     CREATE INDEX IF NOT EXISTS idx_actions_dept_status ON corrective_actions(department_id, status);
     CREATE INDEX IF NOT EXISTS idx_criteria_dept ON evaluation_criteria(department_id, sort_order);
+    CREATE INDEX IF NOT EXISTS idx_approval_logs_report ON approval_logs(report_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_approval_logs_created ON approval_logs(created_at DESC, id DESC);
   `);
 
+  migrateReportsTableIfNeeded();
   seedInitialCatalog();
+}
+
+function migrateReportsTableIfNeeded(): void {
+  const tableDef = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'reports'`)
+    .get() as { sql?: string } | undefined;
+
+  if (!tableDef?.sql) return;
+
+  const cols = db.prepare(`PRAGMA table_info(reports)`).all() as Array<{ name: string }>;
+  const colNames = new Set(cols.map((c) => c.name));
+  const hasRejectedInCheck = tableDef.sql.includes("'rejected'");
+  const hasAllNewCols =
+    colNames.has('approval_method') &&
+    colNames.has('review_reason') &&
+    colNames.has('submitted_at') &&
+    colNames.has('has_critical_food_safety_violation') &&
+    colNames.has('requires_manager_review');
+
+  if (hasRejectedInCheck && hasAllNewCols) {
+    return;
+  }
+
+  db.pragma('foreign_keys = OFF');
+  try {
+    const migrateTx = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE reports_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          report_number TEXT NOT NULL UNIQUE,
+          submission_token TEXT UNIQUE,
+          evaluation_date TEXT NOT NULL,
+          evaluation_time TEXT NOT NULL,
+          shift TEXT NOT NULL CHECK (shift IN ('morning', 'evening')),
+          department_id INTEGER NOT NULL,
+          department_name_snapshot TEXT NOT NULL,
+          supervisor_id INTEGER,
+          supervisor_name_snapshot TEXT NOT NULL DEFAULT '',
+          created_by_user_id INTEGER NOT NULL,
+          created_by_name TEXT NOT NULL,
+          updated_by_user_id INTEGER NOT NULL,
+          updated_by_name TEXT NOT NULL,
+          criteria_average REAL,
+          discipline_score REAL,
+          overall_score REAL,
+          overall_percentage REAL,
+          rating_label TEXT,
+          rating_color TEXT,
+          notes TEXT NOT NULL DEFAULT '',
+          improvement_suggestions TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'draft' CHECK (
+            status IN ('draft', 'submitted', 'under_review', 'approved', 'needs_corrective_action', 'rejected')
+          ),
+          approved_by_user_id INTEGER,
+          approved_by_name TEXT,
+          approved_at TEXT,
+          approval_method TEXT CHECK (approval_method IN ('auto', 'manual')),
+          review_reason TEXT,
+          submitted_at TEXT,
+          has_critical_food_safety_violation INTEGER NOT NULL DEFAULT 0,
+          requires_manager_review INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (department_id) REFERENCES departments(id),
+          FOREIGN KEY (supervisor_id) REFERENCES supervisors(id),
+          FOREIGN KEY (created_by_user_id) REFERENCES users(id),
+          FOREIGN KEY (updated_by_user_id) REFERENCES users(id)
+        );
+      `);
+
+      const approvalMethodExpr = colNames.has('approval_method') ? 'approval_method' : 'NULL';
+      const reviewReasonExpr = colNames.has('review_reason') ? 'review_reason' : 'NULL';
+      const submittedAtExpr = colNames.has('submitted_at')
+        ? 'submitted_at'
+        : `CASE WHEN status != 'draft' THEN created_at ELSE NULL END`;
+      const foodSafetyExpr = colNames.has('has_critical_food_safety_violation')
+        ? 'has_critical_food_safety_violation'
+        : '0';
+      const managerReviewExpr = colNames.has('requires_manager_review')
+        ? 'requires_manager_review'
+        : '0';
+
+      db.exec(`
+        INSERT INTO reports_migrated (
+          id, report_number, submission_token, evaluation_date, evaluation_time, shift,
+          department_id, department_name_snapshot, supervisor_id, supervisor_name_snapshot,
+          created_by_user_id, created_by_name, updated_by_user_id, updated_by_name,
+          criteria_average, discipline_score, overall_score, overall_percentage,
+          rating_label, rating_color, notes, improvement_suggestions, status,
+          approved_by_user_id, approved_by_name, approved_at,
+          approval_method, review_reason, submitted_at,
+          has_critical_food_safety_violation, requires_manager_review,
+          created_at, updated_at
+        )
+        SELECT
+          id, report_number, submission_token, evaluation_date, evaluation_time, shift,
+          department_id, department_name_snapshot, supervisor_id, supervisor_name_snapshot,
+          created_by_user_id, created_by_name, updated_by_user_id, updated_by_name,
+          criteria_average, discipline_score, overall_score, overall_percentage,
+          rating_label, rating_color, notes, improvement_suggestions, status,
+          approved_by_user_id, approved_by_name, approved_at,
+          ${approvalMethodExpr}, ${reviewReasonExpr}, ${submittedAtExpr},
+          ${foodSafetyExpr}, ${managerReviewExpr},
+          created_at, updated_at
+        FROM reports;
+      `);
+
+      db.exec(`
+        DROP TABLE reports;
+        ALTER TABLE reports_migrated RENAME TO reports;
+        CREATE INDEX IF NOT EXISTS idx_reports_dept_date ON reports(department_id, evaluation_date);
+        CREATE INDEX IF NOT EXISTS idx_reports_status ON reports(status);
+        CREATE INDEX IF NOT EXISTS idx_reports_sup ON reports(supervisor_id);
+      `);
+    });
+    migrateTx();
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
 }
 
 function seedInitialCatalog(): void {
@@ -294,6 +441,8 @@ function seedInitialCatalog(): void {
       facilityName: 'مطاعم المذاق اليمني – صالة الإنتاج المركزية',
       allowSupervisorEditReturned: true,
       allowSupervisorEditApproved: false,
+      autoApprovalEnabled: true,
+      autoApprovalMinScore: DEFAULT_AUTO_APPROVAL_MIN_SCORE,
       ratingThresholds: DEFAULT_RATING_THRESHOLDS,
     };
     db.prepare(
@@ -376,15 +525,40 @@ export function getSystemSettings(): SystemSettings {
     .prepare(`SELECT value_json FROM system_settings WHERE key = 'system_config'`)
     .get() as { value_json: string } | undefined;
 
+  const defaults: SystemSettings = {
+    facilityName: 'مطاعم المذاق اليمني – صالة الإنتاج المركزية',
+    allowSupervisorEditReturned: true,
+    allowSupervisorEditApproved: false,
+    autoApprovalEnabled: true,
+    autoApprovalMinScore: DEFAULT_AUTO_APPROVAL_MIN_SCORE,
+    ratingThresholds: DEFAULT_RATING_THRESHOLDS,
+  };
+
   if (!row) {
-    return {
-      facilityName: 'مطاعم المذاق اليمني – صالة الإنتاج المركزية',
-      allowSupervisorEditReturned: true,
-      allowSupervisorEditApproved: false,
-      ratingThresholds: DEFAULT_RATING_THRESHOLDS,
-    };
+    return defaults;
   }
-  return JSON.parse(row.value_json) as SystemSettings;
+
+  try {
+    const parsed = JSON.parse(row.value_json) as Partial<SystemSettings>;
+    return {
+      ...defaults,
+      ...parsed,
+      autoApprovalEnabled:
+        typeof parsed.autoApprovalEnabled === 'boolean'
+          ? parsed.autoApprovalEnabled
+          : defaults.autoApprovalEnabled,
+      autoApprovalMinScore:
+        typeof parsed.autoApprovalMinScore === 'number' && Number.isFinite(parsed.autoApprovalMinScore)
+          ? Math.max(0, Math.min(10, parsed.autoApprovalMinScore))
+          : defaults.autoApprovalMinScore,
+      ratingThresholds:
+        Array.isArray(parsed.ratingThresholds) && parsed.ratingThresholds.length > 0
+          ? parsed.ratingThresholds
+          : defaults.ratingThresholds,
+    };
+  } catch {
+    return defaults;
+  }
 }
 
 export function nextReportNumber(): string {

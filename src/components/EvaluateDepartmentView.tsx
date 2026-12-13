@@ -14,6 +14,7 @@ import type {
   ReportStatus,
   ShiftType,
 } from '../../shared/types';
+import { calculateEvaluationMetrics } from '../../shared/calculations';
 import { apiRequest } from '../lib/api';
 import { publishEvaluationToCloud } from '../services/evaluationSync';
 import {
@@ -46,11 +47,15 @@ interface CriterionItem {
 const LOCAL_CLOUD_REPORTS_KEY = 'mathaq_cloud_evaluations_v1';
 
 const DEFAULT_CRITERIA: CriterionItem[] = [
-  { id: 'hygiene', label: 'النظافة العامة والسلامة الغذائية', weight: 25, score: 8 },
-  { id: 'quality', label: 'جودة التحضير والمذاق والالتزام بالوصفة', weight: 25, score: 8 },
-  { id: 'speed', label: 'سرعة الإنجاز وانسيابية التشغيل', weight: 20, score: 8 },
-  { id: 'packaging', label: 'التغليف والوزن والتقديم المطابق للمعايير', weight: 15, score: 8 },
-  { id: 'discipline', label: 'انضباط الطاقم والزي والمعدات', weight: 15, score: 8 },
+  { id: 'c1', label: 'النظافة العامة والتعقيم', weight: 11.1, score: 8 },
+  { id: 'c2', label: 'الالتزام بمعايير سلامة الغذاء', weight: 11.1, score: 8 },
+  { id: 'c3', label: 'جودة التحضير والمذاق والالتزام بالوصفة', weight: 11.1, score: 8 },
+  { id: 'c4', label: 'الالتزام بدرجات الحرارة القياسية', weight: 11.1, score: 8 },
+  { id: 'c5', label: 'سرعة الإنجاز وانسيابية التشغيل', weight: 11.1, score: 8 },
+  { id: 'c6', label: 'التغليف والوزن والتقديم المطابق للمعايير', weight: 11.1, score: 8 },
+  { id: 'c7', label: 'ترتيب موقع العمل وتنظيم المخزون', weight: 11.1, score: 8 },
+  { id: 'c8', label: 'كفاءة استخدام المعدات والخامات', weight: 11.1, score: 8 },
+  { id: 'c9', label: 'انضباط الطاقم والزي والمعدات', weight: 11.2, score: 8 },
 ];
 
 const FALLBACK_DEPARTMENTS: Department[] = [
@@ -307,6 +312,9 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     user?.fullName || user?.username || 'مشرف الإنتاج'
   );
   const [criteria, setCriteria] = useState<CriterionItem[]>(DEFAULT_CRITERIA);
+  const [disciplineScore, setDisciplineScore] = useState<number>(8);
+  const [hasCriticalFoodSafetyViolation, setHasCriticalFoodSafetyViolation] = useState<boolean>(false);
+  const [requiresManagerReview, setRequiresManagerReview] = useState<boolean>(false);
   const [notes, setNotes] = useState<string>('');
   const [improvementSuggestions, setImprovementSuggestions] = useState<string>('');
   const [editingReport, setEditingReport] = useState<EvaluationReport | null>(null);
@@ -355,11 +363,18 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
       if (report.supervisorName) setSupervisorName(report.supervisorName);
       setNotes(report.notes || '');
       setImprovementSuggestions(report.improvementSuggestions || '');
+      setDisciplineScore(
+        typeof report.disciplineScore === 'number' && Number.isFinite(report.disciplineScore)
+          ? report.disciplineScore
+          : 8
+      );
+      setHasCriticalFoodSafetyViolation(Boolean(report.hasCriticalFoodSafetyViolation));
+      setRequiresManagerReview(Boolean(report.requiresManagerReview));
       if (Array.isArray(report.scores) && report.scores.length > 0) {
         const weightPerItem = Number((100 / report.scores.length).toFixed(1));
         setCriteria(
           report.scores.map((s, idx) => ({
-            id: String(s.snapshotCriterionId || idx + 1),
+            id: String(s.originalCriterionId || s.snapshotCriterionId || idx + 1),
             label: s.title,
             weight: weightPerItem,
             score: typeof s.score === 'number' ? s.score : 8,
@@ -411,7 +426,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     )
       .then((res) => {
         if (cancelled) return;
-        if (res?.isCustomized && Array.isArray(res.criteria) && res.criteria.length > 0) {
+        if (Array.isArray(res?.criteria) && res.criteria.length > 0) {
           const weightPerItem = Number((100 / res.criteria.length).toFixed(1));
           setCriteria(
             res.criteria.map((c) => ({
@@ -444,30 +459,39 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
   const activeDuplicateInfo = duplicateInfo || localDuplicateInfo;
   const isDuplicateBlocked = Boolean(hasServerDuplicate || activeDuplicateInfo);
 
-  const totalWeight = useMemo(
-    () => criteria.reduce((acc, c) => acc + (Number(c.weight) || 0), 0),
-    [criteria]
-  );
-
-  const overallScore = useMemo(() => {
-    if (criteria.length === 0) return 0;
-    if (totalWeight > 0) {
-      const weightedSum = criteria.reduce(
-        (acc, c) => acc + (Number(c.score) || 0) * (Number(c.weight) || 0),
-        0
-      );
-      return Number((weightedSum / totalWeight).toFixed(2));
+  const computedMetrics = useMemo(() => {
+    if (criteria.length === 0) {
+      return {
+        criteriaAverage: 0,
+        overallScore: 0,
+        overallPercentage: 0,
+        ratingLabel: 'يحتاج إلى تحسين',
+        ratingColor: 'red' as const,
+      };
     }
-    const sum = criteria.reduce((acc, c) => acc + (Number(c.score) || 0), 0);
-    return Number((sum / criteria.length).toFixed(2));
-  }, [criteria, totalWeight]);
+    try {
+      return calculateEvaluationMetrics(
+        criteria.map((c) => Math.max(0, Math.min(10, Number(c.score) || 0))),
+        Math.max(0, Math.min(10, Number(disciplineScore) || 0))
+      );
+    } catch {
+      return {
+        criteriaAverage: 0,
+        overallScore: 0,
+        overallPercentage: 0,
+        ratingLabel: 'يحتاج إلى تحسين',
+        ratingColor: 'red' as const,
+      };
+    }
+  }, [criteria, disciplineScore]);
 
-  const overallPercentage = useMemo(
-    () => Number((overallScore * 10).toFixed(1)),
-    [overallScore]
+  const criteriaAverage = computedMetrics.criteriaAverage;
+  const overallScore = computedMetrics.overallScore;
+  const overallPercentage = computedMetrics.overallPercentage;
+  const ratingMeta = useMemo(
+    () => ({ label: computedMetrics.ratingLabel, color: computedMetrics.ratingColor }),
+    [computedMetrics]
   );
-
-  const ratingMeta = useMemo(() => getRatingMeta(overallScore), [overallScore]);
 
   const handleScoreChange = (id: string, nextScore: number) => {
     const clamped = Math.max(0, Math.min(10, Number(nextScore) || 0));
@@ -550,15 +574,16 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         evaluationTime: evaluationTime || getCurrentTimeStr(),
         shift,
         status: targetStatus,
-        criteriaAverage: overallScore,
-        disciplineScore:
-          criteria.find((c) => c.id === 'discipline')?.score ?? overallScore,
+        criteriaAverage,
+        disciplineScore,
         overallScore,
         overallPercentage,
         ratingLabel: ratingMeta.label,
         ratingColor: ratingMeta.color,
         notes: notes.trim(),
         improvementSuggestions: improvementSuggestions.trim(),
+        hasCriticalFoodSafetyViolation,
+        requiresManagerReview,
         createdAt: editingReport?.createdAt || nowIso,
         updatedAt: nowIso,
         attachments: editingReport?.attachments || [],
@@ -611,7 +636,7 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             createdByName: finalReport.createdByName || actorName,
             evaluationDate: finalReport.evaluationDate,
             evaluationTime: finalReport.evaluationTime,
-            score: `${overallScore.toFixed(2)} / 10 (${overallPercentage.toFixed(0)}%)`,
+            score: `${(finalReport.overallScore ?? overallScore).toFixed(2)} / 10 (${(finalReport.overallPercentage ?? overallPercentage).toFixed(0)}%)`,
             overallScore: finalReport.overallScore,
             overallPercentage: finalReport.overallPercentage,
             criteriaAverage: finalReport.criteriaAverage,
@@ -621,17 +646,21 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
             notes: notes.trim(),
             improvementSuggestions: improvementSuggestions.trim(),
             scores: mappedScores,
-            status: targetStatus,
+            status: finalReport.status,
+            approvalMethod: finalReport.approvalMethod ?? null,
+            approvedByName: finalReport.approvedByName ?? null,
+            approvedAt: finalReport.approvedAt ?? null,
+            reviewReason: finalReport.reviewReason ?? null,
           });
           const timeoutPromise = new Promise<'timeout'>((resolve) =>
             window.setTimeout(() => resolve('timeout'), 5000)
           );
           const result = await Promise.race([cloudPublish.then(() => 'synced' as const), timeoutPromise]);
           if (result === 'timeout') {
-            cloudNotice = ' (تم الحفظ محلياً وجاري المزامنة السحابية في الخلفية)';
+            cloudNotice = ' (تم الحفظ في قاعدة البيانات وجاري المزامنة السحابية في الخلفية)';
           }
         } catch {
-          cloudNotice = ' (تم الحفظ محلياً، تعذر الوصول للمزامنة السحابية حالياً)';
+          cloudNotice = ' (تم الحفظ في قاعدة البيانات بنجاح)';
         }
       }
 
@@ -639,13 +668,16 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
         setJustSubmittedKey(`${selectedDepartment.id}|${effectiveDate}`);
       }
 
-      setSuccessMsg(
-        (editingReport
-          ? `تم حفظ تعديلات التقرير (${finalReport.reportNumber}) بنجاح.`
-          : targetStatus === 'draft'
-            ? `تم حفظ المسودة (${finalReport.reportNumber}) بنجاح.`
-            : `تم إرسال التقييم (${finalReport.reportNumber}) لقسم ${selectedDepartment.name} بنجاح.`) + cloudNotice
-      );
+      const approvalOutcomeMsg =
+        targetStatus === 'draft'
+          ? `تم حفظ المسودة (${finalReport.reportNumber}) بنجاح.`
+          : finalReport.status === 'approved'
+            ? `تم إرسال التقييم (${finalReport.reportNumber}) لقسم ${selectedDepartment.name} واعتماده تلقائياً (${finalReport.approvedByName || 'اعتماد تلقائي بواسطة النظام'}).`
+            : finalReport.status === 'under_review'
+              ? `تم إرسال التقييم (${finalReport.reportNumber}) لقسم ${selectedDepartment.name} وتحويله إلى «يحتاج إلى مراجعة». السبب: ${finalReport.reviewReason || 'يستلزم مراجعة الإدارة'}.`
+              : `تم إرسال التقييم (${finalReport.reportNumber}) لقسم ${selectedDepartment.name} بنجاح.`;
+
+      setSuccessMsg(approvalOutcomeMsg + cloudNotice);
 
       if (onSaved) {
         onSaved(finalReport);
@@ -678,6 +710,9 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
     setSelectedDeptId(nextUnevaluatedDepartment.id);
     setNotes('');
     setImprovementSuggestions('');
+    setDisciplineScore(8);
+    setHasCriticalFoodSafetyViolation(false);
+    setRequiresManagerReview(false);
     setErrorMsg(null);
     setSuccessMsg(null);
     setJustSubmittedKey(null);
@@ -838,22 +873,35 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
 
       {/* Criteria Scores */}
       <div className="bg-white rounded-xl border border-[#E6DCC8] p-5 shadow-xs space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold text-[#3B1E10]">معايير التقييم (من 0 إلى 10)</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-[#3B1E10]">
+              معايير التقييم ({criteria.length} معايير من 0 إلى 10)
+            </h2>
+            <p className="text-[11px] text-[#6B4B3A] mt-0.5">
+              متوسط المعايير:{' '}
+              <strong className="font-mono-num text-[#3B1E10]">{criteriaAverage.toFixed(2)}</strong>
+              {' · '}
+              الانضباط:{' '}
+              <strong className="font-mono-num text-[#3B1E10]">{disciplineScore.toFixed(2)}</strong>
+            </p>
+          </div>
           <span className="text-xs font-semibold text-[#6B4B3A]">
             التقدير: <span className="text-[#3B1E10]">{ratingMeta.label}</span>
           </span>
         </div>
 
         <div className="divide-y divide-[#F2ECE0]">
-          {criteria.map((item) => (
+          {criteria.map((item, idx) => (
             <div
               key={item.id}
               className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
             >
               <div className="space-y-0.5">
-                <div className="text-xs font-bold text-[#2A150B]">{item.label}</div>
-                <div className="text-[11px] text-[#8E6A52]">الوزن النسبي: {item.weight}%</div>
+                <div className="text-xs font-bold text-[#2A150B]">
+                  <span className="font-mono-num text-[#9E1B2B] ml-1.5">{idx + 1}.</span>
+                  {item.label}
+                </div>
               </div>
 
               <div className="flex items-center gap-3">
@@ -878,33 +926,93 @@ export const EvaluateDepartmentView: React.FC<EvaluateDepartmentViewProps> = ({
               </div>
             </div>
           ))}
+
+          {/* Discipline & Responsibility Score */}
+          <div className="pt-4 mt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#FDF6E7]/70 -mx-2 px-3 py-3 rounded-xl border border-[#C88A1E]/35">
+            <div className="space-y-0.5">
+              <div className="text-xs font-bold text-[#3B1E10]">
+                درجة الانضباط وتحمل المسؤولية (تُحسب بنسبة 50% مع متوسط المعايير)
+              </div>
+              <div className="text-[11px] text-[#6B4B3A]">
+                الأداء العام = (متوسط المعايير + درجة الانضباط) ÷ 2
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <input
+                type="range"
+                min={0}
+                max={10}
+                step={0.5}
+                value={disciplineScore}
+                onChange={(e) =>
+                  setDisciplineScore(Math.max(0, Math.min(10, Number(e.target.value) || 0)))
+                }
+                className="w-32 sm:w-40 accent-[#9E1B2B]"
+              />
+              <input
+                type="number"
+                min={0}
+                max={10}
+                step={0.5}
+                value={disciplineScore}
+                onChange={(e) =>
+                  setDisciplineScore(Math.max(0, Math.min(10, Number(e.target.value) || 0)))
+                }
+                className="w-16 rounded-lg border border-[#C88A1E]/60 bg-white px-2 py-1.5 text-center font-mono-num text-xs font-bold text-[#9E1B2B] focus:border-[#9E1B2B] focus:outline-none"
+              />
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Notes & Recommendations */}
-      <div className="bg-white rounded-xl border border-[#E6DCC8] p-5 shadow-xs grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
-        <div>
-          <label className="block font-bold text-[#3B1E10] mb-1.5">أبرز الملاحظات الميدانية</label>
-          <textarea
-            rows={3}
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="اكتب أهم الملاحظات حول النظافة، التجهيز، أو الانضباط..."
-            className="w-full rounded-lg border border-[#D8CBB3] bg-[#FAF7F0] p-3 text-xs text-[#2A150B] focus:border-[#9E1B2B] focus:outline-none"
-          />
+      {/* Notes & Recommendations & Review Escalation Flags */}
+      <div className="bg-white rounded-xl border border-[#E6DCC8] p-5 shadow-xs space-y-4 text-xs">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div>
+            <label className="block font-bold text-[#3B1E10] mb-1.5">أبرز الملاحظات الميدانية</label>
+            <textarea
+              rows={3}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="اكتب أهم الملاحظات حول النظافة، التجهيز، أو الانضباط..."
+              className="w-full rounded-lg border border-[#D8CBB3] bg-[#FAF7F0] p-3 text-xs text-[#2A150B] focus:border-[#9E1B2B] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-[#3B1E10] mb-1.5">
+              مقترحات التحسين / الإجراءات المطلوبة
+            </label>
+            <textarea
+              rows={3}
+              value={improvementSuggestions}
+              onChange={(e) => setImprovementSuggestions(e.target.value)}
+              placeholder="اكتب الإجراء التصحيحي أو التوصية المطلوبة للمتابعة..."
+              className="w-full rounded-lg border border-[#D8CBB3] bg-[#FAF7F0] p-3 text-xs text-[#2A150B] focus:border-[#9E1B2B] focus:outline-none"
+            />
+          </div>
         </div>
 
-        <div>
-          <label className="block font-bold text-[#3B1E10] mb-1.5">
-            مقترحات التحسين / الإجراءات المطلوبة
+        <div className="pt-3 border-t border-[#F2ECE0] grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="flex items-center gap-2 rounded-lg border border-[#E6DCC8] bg-[#FAF7F0] px-3 py-2.5 cursor-pointer text-[#3B1E10] font-semibold">
+            <input
+              type="checkbox"
+              checked={hasCriticalFoodSafetyViolation}
+              onChange={(e) => setHasCriticalFoodSafetyViolation(e.target.checked)}
+              className="accent-[#9E1B2B]"
+            />
+            <span>وجود مخالفة حرجة تتعلق بسلامة الغذاء (يُحال للمراجعة)</span>
           </label>
-          <textarea
-            rows={3}
-            value={improvementSuggestions}
-            onChange={(e) => setImprovementSuggestions(e.target.value)}
-            placeholder="اكتب الإجراء التصحيحي أو التوصية المطلوبة للمتابعة..."
-            className="w-full rounded-lg border border-[#D8CBB3] bg-[#FAF7F0] p-3 text-xs text-[#2A150B] focus:border-[#9E1B2B] focus:outline-none"
-          />
+
+          <label className="flex items-center gap-2 rounded-lg border border-[#E6DCC8] bg-[#FAF7F0] px-3 py-2.5 cursor-pointer text-[#3B1E10] font-semibold">
+            <input
+              type="checkbox"
+              checked={requiresManagerReview}
+              onChange={(e) => setRequiresManagerReview(e.target.checked)}
+              className="accent-[#9E1B2B]"
+            />
+            <span>ملاحظة تستوجب تدخل مسؤول الإنتاج (يُحال للمراجعة)</span>
+          </label>
         </div>
       </div>
 

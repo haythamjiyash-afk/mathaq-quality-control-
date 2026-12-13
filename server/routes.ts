@@ -1,6 +1,12 @@
 import express from 'express';
-import { calculateEvaluationMetrics, round2 } from '../shared/calculations.js';
+import {
+  calculateEvaluationMetrics,
+  evaluateAutoApproval,
+  round2,
+  SYSTEM_AUTO_APPROVAL_LABEL,
+} from '../shared/calculations.js';
 import type {
+  ApprovalMethod,
   CorrectiveActionStatus,
   ReportStatus,
   ShiftType,
@@ -192,6 +198,19 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
   });
 });
 
+const USERNAME_ALIASES: Record<string, string> = {
+  production_manager: 'production',
+  'production.manager': 'production',
+  'haytham.jayash': 'haitham_j',
+  haytham_jayash: 'haitham_j',
+  'akram.aljaradi': 'akram',
+  akram_aljaradi: 'akram',
+  'hussam.almahya': 'husam',
+  hussam_almahya: 'husam',
+  'haytham.essa': 'haitham_e',
+  haytham_essa: 'haitham_e',
+};
+
 apiRouter.post('/auth/login', (req, res) => {
   const { username, password } = req.body as { username?: string; password?: string };
   if (!username || !password) {
@@ -199,13 +218,16 @@ apiRouter.post('/auth/login', (req, res) => {
     return;
   }
 
+  const rawTrimmed = username.trim();
+  const canonicalUsername = USERNAME_ALIASES[rawTrimmed.toLowerCase()] || rawTrimmed;
+
   const userRow = db
     .prepare(
       `SELECT u.id, u.username, u.full_name, u.role, u.password_hash, u.password_salt, u.is_active, s.id as supervisor_id
        FROM users u LEFT JOIN supervisors s ON s.user_id = u.id
-       WHERE u.username = ?`
+       WHERE u.username = ? OR lower(u.username) = lower(?)`
     )
-    .get(username.trim()) as
+    .get(canonicalUsername, rawTrimmed) as
     | {
         id: number;
         username: string;
@@ -244,6 +266,18 @@ apiRouter.post('/auth/login', (req, res) => {
   const session = createSessionForUser(userRow.id);
   setSessionCookie(res, session.rawToken);
 
+  let departmentNames: string[] = [];
+  if (userRow.role === 'supervisor' && userRow.supervisor_id) {
+    const deptRows = db
+      .prepare(
+        `SELECT d.name FROM department_supervisors ds
+         JOIN departments d ON d.id = ds.department_id
+         WHERE ds.supervisor_id = ? AND d.is_active = 1`
+      )
+      .all(userRow.supervisor_id) as Array<{ name: string }>;
+    departmentNames = deptRows.map((d) => d.name);
+  }
+
   writeAuditLog({
     userId: userRow.id,
     userName: userRow.full_name,
@@ -263,6 +297,7 @@ apiRouter.post('/auth/login', (req, res) => {
       role: userRow.role,
       supervisorId: userRow.supervisor_id ?? null,
       isActive: Boolean(userRow.is_active),
+      departmentNames,
     },
   });
 });
@@ -416,15 +451,18 @@ apiRouter.get('/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
   const statusFilter =
     scope === 'approved_only'
       ? `status = 'approved'`
-      : `status IN ('submitted', 'under_review', 'approved', 'needs_corrective_action')`;
+      : `status IN ('submitted', 'under_review', 'approved', 'needs_corrective_action', 'rejected')`;
 
   let reportsWhere = `WHERE ${statusFilter}`;
+  let scopeAllWhere = `WHERE status != 'draft'`;
   const reportParams: unknown[] = [];
   if (assignedIds !== null) {
     if (assignedIds.length === 0) {
       reportsWhere += ` AND 1 = 0`;
+      scopeAllWhere += ` AND 1 = 0`;
     } else {
       reportsWhere += ` AND department_id IN (${assignedIds.map(() => '?').join(',')})`;
+      scopeAllWhere += ` AND department_id IN (${assignedIds.map(() => '?').join(',')})`;
       reportParams.push(...assignedIds);
     }
   }
@@ -432,33 +470,82 @@ apiRouter.get('/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
   const submittedReports = db
     .prepare(
       `SELECT id, department_id, overall_score, overall_percentage, rating_label, rating_color,
-              evaluation_date, notes, status
+              evaluation_date, notes, status, approval_method
        FROM reports ${reportsWhere}
        ORDER BY evaluation_date DESC, id DESC`
     )
     .all(...reportParams) as Array<{
     id: number;
     department_id: number;
-    overall_score: number;
-    overall_percentage: number;
+    overall_score: number | null;
+    overall_percentage: number | null;
     rating_label: string;
     rating_color: string;
     evaluation_date: string;
     notes: string;
     status: ReportStatus;
+    approval_method: ApprovalMethod | null;
   }>;
 
+  const statusTotalsRow = db
+    .prepare(
+      `SELECT
+         SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) as approved_cnt,
+         SUM(CASE WHEN status = 'approved' AND approval_method = 'auto' THEN 1 ELSE 0 END) as auto_approved_cnt,
+         SUM(CASE WHEN status IN ('under_review', 'needs_corrective_action') THEN 1 ELSE 0 END) as under_review_cnt,
+         SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) as rejected_cnt
+       FROM reports ${scopeAllWhere}`
+    )
+    .get(...reportParams) as {
+    approved_cnt: number | null;
+    auto_approved_cnt: number | null;
+    under_review_cnt: number | null;
+    rejected_cnt: number | null;
+  };
+
+  const recentApprovedRaw = db
+    .prepare(
+      `SELECT id, report_number, department_id, department_name_snapshot, supervisor_name_snapshot,
+              overall_score, overall_percentage, rating_label, approval_method,
+              approved_by_name, approved_at, evaluation_date
+       FROM reports ${scopeAllWhere} AND status = 'approved'
+       ORDER BY COALESCE(approved_at, updated_at) DESC, id DESC
+       LIMIT 8`
+    )
+    .all(...reportParams) as Array<any>;
+
+  const recentApprovedReports = recentApprovedRaw.map((r) => ({
+    id: r.id,
+    reportNumber: r.report_number,
+    departmentId: r.department_id,
+    departmentName: r.department_name_snapshot,
+    supervisorName: r.supervisor_name_snapshot,
+    overallScore: r.overall_score,
+    overallPercentage: r.overall_percentage,
+    ratingLabel: r.rating_label,
+    approvalMethod: (r.approval_method || null) as ApprovalMethod | null,
+    approvedByName: r.approved_by_name || null,
+    approvedAt: r.approved_at || null,
+    evaluationDate: r.evaluation_date,
+  }));
+
   const submittedReportsCount = submittedReports.length;
-  const approvedReportsCount = submittedReports.filter((r) => r.status === 'approved').length;
+  const approvedReportsCount = Number(statusTotalsRow?.approved_cnt || 0);
+  const autoApprovedReportsCount = Number(statusTotalsRow?.auto_approved_cnt || 0);
+  const underReviewReportsCount = Number(statusTotalsRow?.under_review_cnt || 0);
+  const rejectedReportsCount = Number(statusTotalsRow?.rejected_cnt || 0);
   const dailyReportsCount = submittedReports.filter((r) => r.evaluation_date === today).length;
   const weeklyReportsCount = submittedReports.filter((r) => r.evaluation_date >= weekAgo).length;
   const monthlyReportsCount = submittedReports.filter((r) => r.evaluation_date >= monthAgo).length;
 
   let facilityAverageScore: number | null = null;
   let facilityAveragePercentage: number | null = null;
-  if (submittedReportsCount > 0) {
-    const sumScore = submittedReports.reduce((a, r) => a + (r.overall_score ?? 0), 0);
-    facilityAverageScore = round2(sumScore / submittedReportsCount);
+  const scoredSubmitted = submittedReports.filter(
+    (r) => typeof r.overall_score === 'number' && Number.isFinite(r.overall_score)
+  );
+  if (scoredSubmitted.length > 0) {
+    const sumScore = scoredSubmitted.reduce((a, r) => a + (r.overall_score ?? 0), 0);
+    facilityAverageScore = round2(sumScore / scoredSubmitted.length);
     facilityAveragePercentage = round2((facilityAverageScore / 10) * 100);
   }
 
@@ -590,6 +677,9 @@ apiRouter.get('/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
       totalActiveDepartments: activeDepts.length,
       submittedReportsCount,
       approvedReportsCount,
+      autoApprovedReportsCount,
+      underReviewReportsCount,
+      rejectedReportsCount,
       facilityAverageScore,
       facilityAveragePercentage,
       dailyReportsCount,
@@ -600,6 +690,7 @@ apiRouter.get('/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
     },
     topDepartments,
     needsImprovementDepartments,
+    recentApprovedReports,
     departmentRows,
     trendSeries,
     overdueActions,
@@ -935,9 +1026,50 @@ function mapReportRow(r: any) {
     status: r.status as ReportStatus,
     approvedByName: r.approved_by_name,
     approvedAt: r.approved_at,
+    approvalMethod: (r.approval_method || null) as ApprovalMethod | null,
+    reviewReason: r.review_reason || null,
+    submittedAt: r.submitted_at || (r.status !== 'draft' ? r.created_at : null),
+    hasCriticalFoodSafetyViolation: Boolean(r.has_critical_food_safety_violation),
+    requiresManagerReview: Boolean(r.requires_manager_review),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
+}
+
+function writeApprovalLog(params: {
+  reportId: number;
+  reportNumber: string;
+  departmentId: number;
+  departmentName: string;
+  supervisorName: string;
+  submittedAt: string | null;
+  approvedAt: string | null;
+  approvalMethod: ApprovalMethod;
+  decisionStatus: ReportStatus;
+  reviewReason: string | null;
+  actorUserId: number | null;
+  actorName: string;
+}): void {
+  db.prepare(
+    `INSERT INTO approval_logs (
+      report_id, report_number, department_id, department_name, supervisor_name,
+      submitted_at, approved_at, approval_method, decision_status, review_reason,
+      actor_user_id, actor_name
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    params.reportId,
+    params.reportNumber,
+    params.departmentId,
+    params.departmentName,
+    params.supervisorName,
+    params.submittedAt,
+    params.approvedAt,
+    params.approvalMethod,
+    params.decisionStatus,
+    params.reviewReason,
+    params.actorUserId,
+    params.actorName
+  );
 }
 
 apiRouter.get('/reports/check-duplicate', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -1099,7 +1231,7 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
     departmentId,
     evaluationDate,
     evaluationTime,
-    shift,
+    supervisorName: bodySupervisorName,
     scores,
     disciplineScore,
     notes,
@@ -1107,18 +1239,23 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
     attachments,
     action,
     submissionToken,
+    hasCriticalFoodSafetyViolation,
+    requiresManagerReview,
   } = req.body as {
     departmentId?: number;
     evaluationDate?: string;
     evaluationTime?: string;
     shift?: ShiftType;
-    scores?: Array<{ criterionId: number; score: number | null; criterionNote?: string }>;
+    supervisorName?: string;
+    scores?: Array<{ criterionId?: number; originalCriterionId?: number; score: number | null; criterionNote?: string }>;
     disciplineScore?: number | null;
     notes?: string;
     improvementSuggestions?: string;
     attachments?: Array<{ fileName: string; mimeType: string; fileDataUrl: string }>;
     action?: 'draft' | 'submit';
     submissionToken?: string;
+    hasCriticalFoodSafetyViolation?: boolean;
+    requiresManagerReview?: boolean;
   };
 
   if (submissionToken) {
@@ -1204,36 +1341,44 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
   const scoreMap = new Map<number, { score: number | null; note: string }>();
   if (Array.isArray(scores)) {
     for (const s of scores) {
+      const targetCritId = Number(s.criterionId ?? s.originalCriterionId ?? 0);
       if (s.score !== null && s.score !== undefined) {
         if (!Number.isFinite(s.score) || s.score < 0 || s.score > 10) {
           res.status(400).json({ error: 'يجب أن تكون جميع درجات المعايير بين 0 و 10' });
           return;
         }
       }
-      scoreMap.set(s.criterionId, {
-        score: s.score ?? null,
-        note: s.criterionNote?.trim() || '',
-      });
+      if (targetCritId > 0) {
+        scoreMap.set(targetCritId, {
+          score: s.score ?? null,
+          note: s.criterionNote?.trim() || '',
+        });
+      }
     }
   }
 
-  if (isSubmitting) {
-    for (const c of activeCriteria) {
-      const entry = scoreMap.get(c.id);
-      if (c.is_required && (entry?.score === null || entry?.score === undefined)) {
-        res.status(400).json({ error: `يرجى إدخال درجة المعيار الإلزامي: ${c.title}` });
-        return;
-      }
-    }
-    if (disciplineScore === null || disciplineScore === undefined || !Number.isFinite(disciplineScore) || disciplineScore < 0 || disciplineScore > 10) {
-      res.status(400).json({ error: 'يرجى إدخال درجة الانضباط وتحمل المسؤولية بين 0 و 10' });
-      return;
-    }
-  } else if (disciplineScore !== null && disciplineScore !== undefined) {
+  if (disciplineScore !== null && disciplineScore !== undefined) {
     if (!Number.isFinite(disciplineScore) || disciplineScore < 0 || disciplineScore > 10) {
       res.status(400).json({ error: 'درجة الانضباط يجب أن تكون بين 0 و 10' });
       return;
     }
+  }
+
+  const missingCriteriaTitles: string[] = [];
+  for (const c of activeCriteria) {
+    const entry = scoreMap.get(c.id);
+    if (entry?.score === null || entry?.score === undefined) {
+      missingCriteriaTitles.push(c.title);
+    }
+  }
+
+  const enteredScores = activeCriteria
+    .map((c) => scoreMap.get(c.id)?.score)
+    .filter((v): v is number => v !== null && v !== undefined && Number.isFinite(v));
+
+  if (isSubmitting && enteredScores.length === 0) {
+    res.status(400).json({ error: 'يرجى إدخال درجات معايير التقييم بين 0 و 10 قبل الإرسال' });
+    return;
   }
 
   const safeAttachments: Array<{ fileName: string; mimeType: string; fileDataUrl: string }> = [];
@@ -1261,22 +1406,69 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
   let ratingLabel: string | null = null;
   let ratingColor: string | null = null;
 
-  const numericScores = activeCriteria
-    .map((c) => scoreMap.get(c.id)?.score)
-    .filter((v): v is number => v !== null && v !== undefined);
+  const effectiveDiscipline =
+    disciplineScore !== null && disciplineScore !== undefined && Number.isFinite(disciplineScore)
+      ? disciplineScore
+      : null;
 
-  if (isSubmitting || (numericScores.length === activeCriteria.length && disciplineScore !== null && disciplineScore !== undefined)) {
-    const allScores = activeCriteria.map((c) => scoreMap.get(c.id)?.score ?? 0);
-    const calc = calculateEvaluationMetrics(allScores, disciplineScore ?? 0, settings.ratingThresholds);
+  if (enteredScores.length > 0 && effectiveDiscipline !== null) {
+    const calc = calculateEvaluationMetrics(enteredScores, effectiveDiscipline, settings.ratingThresholds);
     criteriaAverage = calc.criteriaAverage;
     overallScore = calc.overallScore;
     overallPercentage = calc.overallPercentage;
     ratingLabel = calc.ratingLabel;
     ratingColor = calc.ratingColor;
+  } else if (enteredScores.length > 0) {
+    criteriaAverage = round2(enteredScores.reduce((a, b) => a + b, 0) / enteredScores.length);
   }
 
-  const supName = user.role === 'supervisor' ? user.fullName : dept.supervisor_name || user.fullName;
+  const supName =
+    bodySupervisorName?.trim() ||
+    (user.role === 'supervisor' ? user.fullName : dept.supervisor_name || user.fullName);
   const supId = user.role === 'supervisor' ? user.supervisorId : dept.supervisor_id ?? null;
+
+  let hasMissingOrInvalidData = false;
+  let missingOrInvalidReason: string | null = null;
+  if (isSubmitting) {
+    const missingParts: string[] = [];
+    if (!supName.trim()) missingParts.push('اسم المشرف');
+    if (!evalDate || !evalTime) missingParts.push('تاريخ أو وقت التقييم');
+    if (missingCriteriaTitles.length > 0) {
+      missingParts.push(`درجات معايير ناقصة (${missingCriteriaTitles.length})`);
+    }
+    if (effectiveDiscipline === null) {
+      missingParts.push('درجة الانضباط وتحمل المسؤولية');
+    }
+    if (missingParts.length > 0) {
+      hasMissingOrInvalidData = true;
+      missingOrInvalidReason = `بيانات ناقصة أو غير مكتملة: ${missingParts.join('، ')}`;
+    }
+  }
+
+  const foodSafetyFlag = Boolean(hasCriticalFoodSafetyViolation);
+  const managerReviewFlag = Boolean(requiresManagerReview);
+
+  const autoDecision = isSubmitting
+    ? evaluateAutoApproval({
+        autoApprovalEnabled: settings.autoApprovalEnabled,
+        autoApprovalMinScore: settings.autoApprovalMinScore,
+        hasMissingOrInvalidData,
+        missingOrInvalidReason,
+        overallScore,
+        hasCriticalFoodSafetyViolation: foodSafetyFlag,
+        requiresManagerReview: managerReviewFlag,
+        notes: notes?.trim() || '',
+        improvementSuggestions: improvementSuggestions?.trim() || '',
+      })
+    : null;
+
+  const initialStatus: ReportStatus = isSubmitting ? autoDecision!.status : 'draft';
+  const nowTimestampSql = db.prepare(`SELECT datetime('now') as ts`).get() as { ts: string };
+  const submittedAtVal = isSubmitting ? nowTimestampSql.ts : null;
+  const approvedAtVal = autoDecision?.approved ? nowTimestampSql.ts : null;
+  const approvedByNameVal = autoDecision?.approved ? SYSTEM_AUTO_APPROVAL_LABEL : null;
+  const approvalMethodVal = autoDecision?.approved ? 'auto' : null;
+  const reviewReasonVal = isSubmitting ? autoDecision?.reviewReason || null : null;
 
   const tx = db.transaction(() => {
     const reportNumber = nextReportNumber();
@@ -1287,8 +1479,11 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
           department_id, department_name_snapshot, supervisor_id, supervisor_name_snapshot,
           created_by_user_id, created_by_name, updated_by_user_id, updated_by_name,
           criteria_average, discipline_score, overall_score, overall_percentage,
-          rating_label, rating_color, notes, improvement_suggestions, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          rating_label, rating_color, notes, improvement_suggestions, status,
+          approved_by_user_id, approved_by_name, approved_at,
+          approval_method, review_reason, submitted_at,
+          has_critical_food_safety_violation, requires_manager_review
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         reportNumber,
@@ -1305,14 +1500,22 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
         user.id,
         user.fullName,
         criteriaAverage,
-        disciplineScore ?? null,
+        effectiveDiscipline,
         overallScore,
         overallPercentage,
         ratingLabel,
         ratingColor,
         notes?.trim() || '',
         improvementSuggestions?.trim() || '',
-        isSubmitting ? 'submitted' : 'draft'
+        initialStatus,
+        null,
+        approvedByNameVal,
+        approvedAtVal,
+        approvalMethodVal,
+        reviewReasonVal,
+        submittedAtVal,
+        foodSafetyFlag ? 1 : 0,
+        managerReviewFlag ? 1 : 0
       );
 
     const reportId = Number(resInsert.lastInsertRowid);
@@ -1346,6 +1549,23 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
       ).run(reportId, dept.id, user.id, user.fullName, notes.trim());
     }
 
+    if (isSubmitting && autoDecision) {
+      writeApprovalLog({
+        reportId,
+        reportNumber,
+        departmentId: dept.id,
+        departmentName: dept.name,
+        supervisorName: supName,
+        submittedAt: submittedAtVal,
+        approvedAt: approvedAtVal,
+        approvalMethod: 'auto',
+        decisionStatus: autoDecision.status,
+        reviewReason: autoDecision.reviewReason,
+        actorUserId: null,
+        actorName: autoDecision.approved ? SYSTEM_AUTO_APPROVAL_LABEL : 'فحص الاعتماد التلقائي (النظام)',
+      });
+    }
+
     return reportId;
   });
 
@@ -1356,10 +1576,18 @@ apiRouter.post('/reports', requireAuth, (req: AuthenticatedRequest, res) => {
     userId: user.id,
     userName: user.fullName,
     userRole: user.role,
-    action: isSubmitting ? 'SUBMIT_REPORT' : 'SAVE_DRAFT_REPORT',
+    action: !isSubmitting
+      ? 'SAVE_DRAFT_REPORT'
+      : autoDecision?.approved
+        ? 'AUTO_APPROVE_REPORT'
+        : 'FLAG_REPORT_FOR_REVIEW',
     entityType: 'report',
     entityId: created.report_number,
-    details: `${isSubmitting ? 'إرسال تقييم' : 'حفظ مسودة'} لقسم ${dept.name}`,
+    details: !isSubmitting
+      ? `حفظ مسودة لقسم ${dept.name}`
+      : autoDecision?.approved
+        ? `إرسال واعتماد تلقائي بواسطة النظام لقسم ${dept.name} (الأداء: ${overallScore})`
+        : `إرسال وتحويل إلى المراجعة لقسم ${dept.name}: ${autoDecision?.reviewReason || ''}`,
   });
 
   res.status(201).json({ report: mapReportRow(created) });
@@ -1399,21 +1627,24 @@ apiRouter.put('/reports/:id', requireAuth, (req: AuthenticatedRequest, res) => {
   const {
     evaluationDate,
     evaluationTime,
-    shift,
     scores,
     disciplineScore,
     notes,
     improvementSuggestions,
     action,
+    hasCriticalFoodSafetyViolation,
+    requiresManagerReview,
   } = req.body as {
     evaluationDate?: string;
     evaluationTime?: string;
     shift?: ShiftType;
-    scores?: Array<{ snapshotCriterionId: number; score: number | null; criterionNote?: string }>;
+    scores?: Array<{ snapshotCriterionId?: number; criterionId?: number; score: number | null; criterionNote?: string }>;
     disciplineScore?: number | null;
     notes?: string;
     improvementSuggestions?: string;
     action?: 'draft' | 'submit';
+    hasCriticalFoodSafetyViolation?: boolean;
+    requiresManagerReview?: boolean;
   };
 
   const nextEvalDate = evaluationDate || existing.evaluation_date;
@@ -1445,26 +1676,31 @@ apiRouter.put('/reports/:id', requireAuth, (req: AuthenticatedRequest, res) => {
   const scoreMap = new Map<number, { score: number | null; note: string }>();
   if (Array.isArray(scores)) {
     for (const s of scores) {
+      const targetId = Number(s.snapshotCriterionId ?? s.criterionId ?? 0);
       if (s.score !== null && s.score !== undefined && (!Number.isFinite(s.score) || s.score < 0 || s.score > 10)) {
         res.status(400).json({ error: 'الدرجات يجب أن تكون بين 0 و 10' });
         return;
       }
-      scoreMap.set(s.snapshotCriterionId, { score: s.score ?? null, note: s.criterionNote?.trim() || '' });
+      if (targetId > 0) {
+        scoreMap.set(targetId, { score: s.score ?? null, note: s.criterionNote?.trim() || '' });
+      }
     }
   }
 
-  if (isSubmitting) {
-    for (const snap of snapshots) {
-      const entry = scoreMap.get(snap.id);
-      if (snap.is_required && (entry?.score === null || entry?.score === undefined)) {
-        res.status(400).json({ error: `يرجى إدخال درجة المعيار الإلزامي: ${snap.title}` });
-        return;
-      }
-    }
-    if (disciplineScore === null || disciplineScore === undefined || disciplineScore < 0 || disciplineScore > 10) {
-      res.status(400).json({ error: 'يرجى إدخال درجة الانضباط بين 0 و 10' });
+  if (disciplineScore !== null && disciplineScore !== undefined) {
+    if (!Number.isFinite(disciplineScore) || disciplineScore < 0 || disciplineScore > 10) {
+      res.status(400).json({ error: 'درجة الانضباط يجب أن تكون بين 0 و 10' });
       return;
     }
+  }
+
+  const enteredScores = snapshots
+    .map((snap) => scoreMap.get(snap.id)?.score)
+    .filter((v): v is number => v !== null && v !== undefined && Number.isFinite(v));
+
+  if (isSubmitting && enteredScores.length === 0) {
+    res.status(400).json({ error: 'يرجى إدخال درجات معايير التقييم بين 0 و 10 قبل الإرسال' });
+    return;
   }
 
   let criteriaAverage: number | null = null;
@@ -1473,27 +1709,85 @@ apiRouter.put('/reports/:id', requireAuth, (req: AuthenticatedRequest, res) => {
   let ratingLabel: string | null = null;
   let ratingColor: string | null = null;
 
-  const allNumeric = snapshots.every((snap) => {
-    const val = scoreMap.get(snap.id)?.score;
-    return val !== null && val !== undefined;
-  });
+  const effectiveDiscipline =
+    disciplineScore !== null && disciplineScore !== undefined && Number.isFinite(disciplineScore)
+      ? disciplineScore
+      : null;
 
-  if (isSubmitting || (allNumeric && disciplineScore !== null && disciplineScore !== undefined)) {
-    const allScores = snapshots.map((snap) => scoreMap.get(snap.id)?.score ?? 0);
-    const calc = calculateEvaluationMetrics(allScores, disciplineScore ?? 0, settings.ratingThresholds);
+  if (enteredScores.length > 0 && effectiveDiscipline !== null) {
+    const calc = calculateEvaluationMetrics(enteredScores, effectiveDiscipline, settings.ratingThresholds);
     criteriaAverage = calc.criteriaAverage;
     overallScore = calc.overallScore;
     overallPercentage = calc.overallPercentage;
     ratingLabel = calc.ratingLabel;
     ratingColor = calc.ratingColor;
+  } else if (enteredScores.length > 0) {
+    criteriaAverage = round2(enteredScores.reduce((a, b) => a + b, 0) / enteredScores.length);
   }
 
-  const nextStatus: ReportStatus =
-    existing.status === 'approved'
-      ? 'approved'
-      : isSubmitting
-        ? 'submitted'
-        : 'draft';
+  const nextNotes = notes !== undefined ? notes.trim() : existing.notes;
+  const nextSuggestions =
+    improvementSuggestions !== undefined ? improvementSuggestions.trim() : existing.improvement_suggestions;
+  const foodSafetyFlag =
+    typeof hasCriticalFoodSafetyViolation === 'boolean'
+      ? hasCriticalFoodSafetyViolation
+      : Boolean(existing.has_critical_food_safety_violation);
+  const managerReviewFlag =
+    typeof requiresManagerReview === 'boolean'
+      ? requiresManagerReview
+      : Boolean(existing.requires_manager_review);
+
+  const wasAlreadyApproved = existing.status === 'approved';
+  const nowTimestampSql = db.prepare(`SELECT datetime('now') as ts`).get() as { ts: string };
+
+  let nextStatus: ReportStatus = existing.status as ReportStatus;
+  let nextApprovedByUserId: number | null = existing.approved_by_user_id ?? null;
+  let nextApprovedByName: string | null = existing.approved_by_name ?? null;
+  let nextApprovedAt: string | null = existing.approved_at ?? null;
+  let nextApprovalMethod: ApprovalMethod | null = existing.approval_method ?? null;
+  let nextReviewReason: string | null = existing.review_reason ?? null;
+  let nextSubmittedAt: string | null = existing.submitted_at ?? null;
+  let autoDecisionForLog: ReturnType<typeof evaluateAutoApproval> | null = null;
+
+  if (!wasAlreadyApproved) {
+    if (!isSubmitting) {
+      nextStatus = 'draft';
+    } else {
+      const missingCount = snapshots.length - enteredScores.length;
+      const hasMissingOrInvalidData = missingCount > 0 || effectiveDiscipline === null;
+      const missingReason = hasMissingOrInvalidData
+        ? `بيانات ناقصة أو غير مكتملة (${missingCount > 0 ? `${missingCount} معايير بدون درجة` : ''}${missingCount > 0 && effectiveDiscipline === null ? '، ' : ''}${effectiveDiscipline === null ? 'درجة الانضباط غير مدخلة' : ''})`
+        : null;
+
+      autoDecisionForLog = evaluateAutoApproval({
+        autoApprovalEnabled: settings.autoApprovalEnabled,
+        autoApprovalMinScore: settings.autoApprovalMinScore,
+        hasMissingOrInvalidData,
+        missingOrInvalidReason: missingReason,
+        overallScore,
+        hasCriticalFoodSafetyViolation: foodSafetyFlag,
+        requiresManagerReview: managerReviewFlag,
+        notes: nextNotes,
+        improvementSuggestions: nextSuggestions,
+      });
+
+      nextStatus = autoDecisionForLog.status;
+      nextSubmittedAt = existing.submitted_at || nowTimestampSql.ts;
+      if (autoDecisionForLog.approved) {
+        nextApprovedByUserId = null;
+        nextApprovedByName = SYSTEM_AUTO_APPROVAL_LABEL;
+        nextApprovedAt = nowTimestampSql.ts;
+        nextApprovalMethod = 'auto';
+        nextReviewReason = null;
+      } else {
+        nextApprovedByUserId = null;
+        nextApprovedByName = null;
+        nextApprovedAt = null;
+        nextApprovalMethod = null;
+        nextReviewReason = autoDecisionForLog.reviewReason;
+      }
+    }
+  }
 
   const tx = db.transaction(() => {
     db.prepare(
@@ -1503,6 +1797,9 @@ apiRouter.put('/reports/:id', requireAuth, (req: AuthenticatedRequest, res) => {
         criteria_average = ?, discipline_score = ?, overall_score = ?, overall_percentage = ?,
         rating_label = ?, rating_color = ?,
         notes = ?, improvement_suggestions = ?, status = ?,
+        approved_by_user_id = ?, approved_by_name = ?, approved_at = ?,
+        approval_method = ?, review_reason = ?, submitted_at = ?,
+        has_critical_food_safety_violation = ?, requires_manager_review = ?,
         updated_at = datetime('now')
        WHERE id = ?`
     ).run(
@@ -1512,14 +1809,22 @@ apiRouter.put('/reports/:id', requireAuth, (req: AuthenticatedRequest, res) => {
       user.id,
       user.fullName,
       criteriaAverage,
-      disciplineScore ?? null,
+      effectiveDiscipline,
       overallScore,
       overallPercentage,
       ratingLabel,
       ratingColor,
-      notes !== undefined ? notes.trim() : existing.notes,
-      improvementSuggestions !== undefined ? improvementSuggestions.trim() : existing.improvement_suggestions,
+      nextNotes,
+      nextSuggestions,
       nextStatus,
+      nextApprovedByUserId,
+      nextApprovedByName,
+      nextApprovedAt,
+      nextApprovalMethod,
+      nextReviewReason,
+      nextSubmittedAt,
+      foodSafetyFlag ? 1 : 0,
+      managerReviewFlag ? 1 : 0,
       reportId
     );
 
@@ -1532,6 +1837,25 @@ apiRouter.put('/reports/:id', requireAuth, (req: AuthenticatedRequest, res) => {
         updateScore.run(entry.score, entry.note, reportId, snap.id);
       }
     }
+
+    if (!wasAlreadyApproved && isSubmitting && autoDecisionForLog) {
+      writeApprovalLog({
+        reportId,
+        reportNumber: existing.report_number,
+        departmentId: existing.department_id,
+        departmentName: existing.department_name_snapshot,
+        supervisorName: existing.supervisor_name_snapshot,
+        submittedAt: nextSubmittedAt,
+        approvedAt: nextApprovedAt,
+        approvalMethod: 'auto',
+        decisionStatus: autoDecisionForLog.status,
+        reviewReason: autoDecisionForLog.reviewReason,
+        actorUserId: null,
+        actorName: autoDecisionForLog.approved
+          ? SYSTEM_AUTO_APPROVAL_LABEL
+          : 'فحص الاعتماد التلقائي (النظام)',
+      });
+    }
   });
   tx();
 
@@ -1542,7 +1866,7 @@ apiRouter.put('/reports/:id', requireAuth, (req: AuthenticatedRequest, res) => {
     action: 'UPDATE_REPORT',
     entityType: 'report',
     entityId: existing.report_number,
-    details: `تعديل التقرير (${existing.report_number})`,
+    details: `تعديل التقرير (${existing.report_number}) — الحالة: ${nextStatus}`,
   });
 
   const updated = db.prepare(`SELECT * FROM reports WHERE id = ?`).get(reportId) as any;
@@ -1555,8 +1879,11 @@ apiRouter.patch(
   requireRole('admin', 'production_manager'),
   (req: AuthenticatedRequest, res) => {
     const reportId = Number(req.params.id);
-    const { status } = req.body as { status?: ReportStatus };
-    const allowed: ReportStatus[] = ['under_review', 'approved', 'needs_corrective_action'];
+    const { status, reviewReason } = req.body as {
+      status?: ReportStatus;
+      reviewReason?: string;
+    };
+    const allowed: ReportStatus[] = ['under_review', 'approved', 'needs_corrective_action', 'rejected'];
     if (!status || !allowed.includes(status)) {
       res.status(400).json({ error: 'حالة التقرير المطلوبة غير صالحة' });
       return;
@@ -1572,16 +1899,71 @@ apiRouter.patch(
       return;
     }
 
+    // Double-approval guard: forbid approving an already approved report
+    if (status === 'approved' && existing.status === 'approved') {
+      res.status(409).json({
+        error: 'تم اعتماد هذا التقرير مسبقًا ولا يمكن اعتماده مرتين',
+        code: 'ALREADY_APPROVED',
+      });
+      return;
+    }
+
+    if (status === 'rejected' && (!reviewReason || !reviewReason.trim())) {
+      res.status(400).json({ error: 'يرجى توضيح سبب رفض التقرير' });
+      return;
+    }
+
     const user = req.user!;
-    db.prepare(
-      `UPDATE reports SET
-        status = ?,
-        approved_by_user_id = CASE WHEN ? = 'approved' THEN ? ELSE approved_by_user_id END,
-        approved_by_name = CASE WHEN ? = 'approved' THEN ? ELSE approved_by_name END,
-        approved_at = CASE WHEN ? = 'approved' THEN datetime('now') ELSE approved_at END,
-        updated_by_user_id = ?, updated_by_name = ?, updated_at = datetime('now')
-       WHERE id = ?`
-    ).run(status, status, user.id, status, user.fullName, status, user.id, user.fullName, reportId);
+    const nowRow = db.prepare(`SELECT datetime('now') as ts`).get() as { ts: string };
+    const nextApprovedAt = status === 'approved' ? nowRow.ts : null;
+    const nextApprovedById = status === 'approved' ? user.id : null;
+    const nextApprovedByName = status === 'approved' ? user.fullName : null;
+    const nextApprovalMethod: ApprovalMethod | null = status === 'approved' ? 'manual' : null;
+    const nextReviewReason =
+      status === 'approved'
+        ? null
+        : reviewReason?.trim() || existing.review_reason || null;
+    const submittedAtVal = existing.submitted_at || existing.created_at;
+
+    const tx = db.transaction(() => {
+      db.prepare(
+        `UPDATE reports SET
+          status = ?,
+          approved_by_user_id = ?,
+          approved_by_name = ?,
+          approved_at = ?,
+          approval_method = ?,
+          review_reason = ?,
+          updated_by_user_id = ?, updated_by_name = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(
+        status,
+        nextApprovedById,
+        nextApprovedByName,
+        nextApprovedAt,
+        nextApprovalMethod,
+        nextReviewReason,
+        user.id,
+        user.fullName,
+        reportId
+      );
+
+      writeApprovalLog({
+        reportId,
+        reportNumber: existing.report_number,
+        departmentId: existing.department_id,
+        departmentName: existing.department_name_snapshot,
+        supervisorName: existing.supervisor_name_snapshot,
+        submittedAt: submittedAtVal,
+        approvedAt: nextApprovedAt,
+        approvalMethod: 'manual',
+        decisionStatus: status,
+        reviewReason: nextReviewReason,
+        actorUserId: user.id,
+        actorName: user.fullName,
+      });
+    });
+    tx();
 
     writeAuditLog({
       userId: user.id,
@@ -1590,13 +1972,72 @@ apiRouter.patch(
       action: 'CHANGE_REPORT_STATUS',
       entityType: 'report',
       entityId: existing.report_number,
-      details: `تغيير حالة التقرير ${existing.report_number} إلى ${status}`,
+      details: `تغيير حالة التقرير ${existing.report_number} إلى ${status}${nextReviewReason ? ` (${nextReviewReason})` : ''}`,
     });
 
     const updated = db.prepare(`SELECT * FROM reports WHERE id = ?`).get(reportId) as any;
     res.json({ report: mapReportRow(updated) });
   }
 );
+
+apiRouter.get('/approval-logs', requireAuth, (req: AuthenticatedRequest, res) => {
+  const user = req.user!;
+  const { method, status, departmentId, search } = req.query as Record<string, string | undefined>;
+  const assignedIds =
+    user.role === 'supervisor' ? getAssignedDepartmentIdsForSupervisor(user.supervisorId) : null;
+
+  let sql = `SELECT * FROM approval_logs WHERE 1=1`;
+  const params: unknown[] = [];
+
+  if (assignedIds !== null) {
+    if (assignedIds.length === 0) {
+      sql += ` AND 1=0`;
+    } else {
+      sql += ` AND department_id IN (${assignedIds.map(() => '?').join(',')})`;
+      params.push(...assignedIds);
+    }
+  }
+
+  if (method === 'auto' || method === 'manual') {
+    sql += ` AND approval_method = ?`;
+    params.push(method);
+  }
+  if (status) {
+    sql += ` AND decision_status = ?`;
+    params.push(status);
+  }
+  if (departmentId) {
+    sql += ` AND department_id = ?`;
+    params.push(Number(departmentId));
+  }
+  if (search && search.trim()) {
+    const q = `%${search.trim()}%`;
+    sql += ` AND (report_number LIKE ? OR department_name LIKE ? OR supervisor_name LIKE ? OR COALESCE(review_reason, '') LIKE ?)`;
+    params.push(q, q, q, q);
+  }
+
+  sql += ` ORDER BY id DESC LIMIT 300`;
+
+  const rows = db.prepare(sql).all(...params) as Array<any>;
+  res.json({
+    logs: rows.map((l) => ({
+      id: l.id,
+      reportId: l.report_id,
+      reportNumber: l.report_number,
+      departmentId: l.department_id,
+      departmentName: l.department_name,
+      supervisorName: l.supervisor_name,
+      submittedAt: l.submitted_at,
+      approvedAt: l.approved_at,
+      approvalMethod: l.approval_method,
+      decisionStatus: l.decision_status,
+      reviewReason: l.review_reason,
+      actorUserId: l.actor_user_id,
+      actorName: l.actor_name,
+      createdAt: l.created_at,
+    })),
+  });
+});
 
 // ============================================================================
 // Analytics Reports Routes (Daily, Weekly, Monthly, Supervisor Performance)
@@ -1608,7 +2049,7 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
   const assignedIds =
     user.role === 'supervisor' ? getAssignedDepartmentIdsForSupervisor(user.supervisorId) : null;
 
-  let whereBase = `WHERE status IN ('submitted', 'under_review', 'approved', 'needs_corrective_action')`;
+  let whereBase = `WHERE status IN ('submitted', 'under_review', 'approved', 'needs_corrective_action', 'rejected')`;
   const params: unknown[] = [];
   if (assignedIds !== null) {
     if (assignedIds.length === 0) {
@@ -2252,6 +2693,17 @@ apiRouter.get('/settings', requireAuth, (_req, res) => {
 apiRouter.put('/settings', requireAuth, requireRole('admin'), (req: AuthenticatedRequest, res) => {
   const incoming = req.body as Partial<SystemSettings>;
   const current = getSystemSettings();
+
+  let nextMinScore = current.autoApprovalMinScore;
+  if (incoming.autoApprovalMinScore !== undefined) {
+    const num = Number(incoming.autoApprovalMinScore);
+    if (!Number.isFinite(num) || num < 0 || num > 10) {
+      res.status(400).json({ error: 'حد الاعتماد التلقائي يجب أن يكون رقمًا بين 0 و 10' });
+      return;
+    }
+    nextMinScore = round2(num);
+  }
+
   const next: SystemSettings = {
     facilityName: incoming.facilityName?.trim() || current.facilityName,
     allowSupervisorEditReturned:
@@ -2262,6 +2714,11 @@ apiRouter.put('/settings', requireAuth, requireRole('admin'), (req: Authenticate
       typeof incoming.allowSupervisorEditApproved === 'boolean'
         ? incoming.allowSupervisorEditApproved
         : current.allowSupervisorEditApproved,
+    autoApprovalEnabled:
+      typeof incoming.autoApprovalEnabled === 'boolean'
+        ? incoming.autoApprovalEnabled
+        : current.autoApprovalEnabled,
+    autoApprovalMinScore: nextMinScore,
     ratingThresholds: Array.isArray(incoming.ratingThresholds) && incoming.ratingThresholds.length >= 2
       ? incoming.ratingThresholds
       : current.ratingThresholds,
@@ -2279,7 +2736,7 @@ apiRouter.put('/settings', requireAuth, requireRole('admin'), (req: Authenticate
     action: 'UPDATE_SETTINGS',
     entityType: 'settings',
     entityId: 'system_config',
-    details: 'تحديث إعدادات النظام وحدود التصنيف',
+    details: `تحديث إعدادات النظام (الاعتماد التلقائي: ${next.autoApprovalEnabled ? 'مفعل' : 'موقوف'}، الحد الأدنى: ${next.autoApprovalMinScore})`,
   });
 
   res.json({ settings: next });
@@ -2312,6 +2769,7 @@ apiRouter.get('/admin/backup', requireAuth, requireRole('admin'), (req: Authenti
     'department_supervisors',
     'evaluation_criteria',
     'reports',
+    'approval_logs',
     'criteria_snapshots',
     'report_scores',
     'report_attachments',
@@ -2359,6 +2817,7 @@ apiRouter.post('/admin/restore', requireAuth, requireRole('admin'), (req: Authen
     db.pragma('foreign_keys = OFF');
     const tx = db.transaction(() => {
       const clearOrder = [
+        'approval_logs',
         'report_attachments',
         'report_scores',
         'criteria_snapshots',

@@ -157,6 +157,18 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     return;
   }
 
+  let departmentNames: string[] = [];
+  if (row.role === 'supervisor' && row.supervisor_id) {
+    const deptRows = db
+      .prepare(
+        `SELECT d.name FROM department_supervisors ds
+         JOIN departments d ON d.id = ds.department_id
+         WHERE ds.supervisor_id = ? AND d.is_active = 1`
+      )
+      .all(row.supervisor_id) as Array<{ name: string }>;
+    departmentNames = deptRows.map((d) => d.name);
+  }
+
   req.user = {
     id: row.id,
     username: row.username,
@@ -164,6 +176,7 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     role: row.role,
     supervisorId: row.supervisor_id ?? null,
     isActive: Boolean(row.is_active),
+    departmentNames,
   };
   req.sessionTokenHash = tokenHash;
   next();

@@ -1,3 +1,11 @@
+import {
+  calculateEvaluationMetrics,
+  DEFAULT_AUTO_APPROVAL_MIN_SCORE,
+  DEFAULT_RATING_THRESHOLDS,
+  evaluateAutoApproval,
+  SYSTEM_AUTO_APPROVAL_LABEL,
+} from '../../shared/calculations';
+
 let inMemoryToken: string | null = null;
 
 const TOKEN_STORAGE_KEY = 'mathaq_auth_token_v1';
@@ -151,13 +159,9 @@ const DEFAULT_SETTINGS = {
   facilityName: 'مطاعم المذاق اليمني',
   allowSupervisorEditReturned: true,
   allowSupervisorEditApproved: false,
-  ratingThresholds: [
-    { id: 'excellent', label: 'ممتاز', minScore: 9, color: 'emerald' },
-    { id: 'very_good', label: 'جيد جدًا', minScore: 8, color: 'teal' },
-    { id: 'good', label: 'جيد', minScore: 7, color: 'blue' },
-    { id: 'acceptable', label: 'مقبول', minScore: 6, color: 'amber' },
-    { id: 'needs_improvement', label: 'يحتاج إلى تحسين', minScore: 0, color: 'red' },
-  ],
+  autoApprovalEnabled: true,
+  autoApprovalMinScore: DEFAULT_AUTO_APPROVAL_MIN_SCORE,
+  ratingThresholds: DEFAULT_RATING_THRESHOLDS,
 };
 
 function toLocalDateStr(date = new Date()): string {
@@ -169,10 +173,14 @@ function toLocalDateStr(date = new Date()): string {
 
 function buildDepartmentCriteria(deptId: number, deptName: string) {
   const defaults = [
-    { title: 'النظافة العامة والسلامة الغذائية', description: `الالتزام بالنظافة الشخصية ونظافة الأسطح والأدوات في قسم ${deptName}` },
+    { title: 'النظافة العامة والتعقيم', description: `نظافة الأسطح والأدوات والالتزام باشتراطات التعقيم في ${deptName}` },
+    { title: 'الالتزام بمعايير سلامة الغذاء', description: `تطبيق ضوابط سلامة الغذاء وتخزين المواد في ${deptName}` },
     { title: 'جودة التحضير والمذاق والالتزام بالوصفة', description: `تطابق الطعم والقوام والأوزان مع الوصفة القياسية لقسم ${deptName}` },
+    { title: 'الالتزام بدرجات الحرارة القياسية', description: `متابعة درجات الحرارة في الطهي والحفظ داخل ${deptName}` },
     { title: 'سرعة الإنجاز وانسيابية التشغيل', description: `كفاءة التجهيز وتغطية الطلبات خلال الذروة دون تأخير في ${deptName}` },
     { title: 'التغليف والوزن والتقديم المطابق للمعايير', description: `سلامة التغليف ونظافة العرض ودقة الكميات في ${deptName}` },
+    { title: 'ترتيب موقع العمل وتنظيم المخزون', description: `تنظيم المواد وتطبيق مبدأ الأولوية الصلاحية في ${deptName}` },
+    { title: 'كفاءة استخدام المعدات والخامات', description: `تقليل الهدر والحفاظ على جاهزية المعدات في ${deptName}` },
     { title: 'انضباط الطاقم والزي والمعدات', description: `التزام فريق العمل بالزي الرسمي ومعدات السلامة والتعليمات التشغيلية` },
   ];
   return defaults.map((c, i) => ({
@@ -468,6 +476,33 @@ function buildDashboardPayload(store: Record<string, any>) {
     .filter((a: any) => a?.status !== 'completed' && a?.targetDate && String(a.targetDate) < todayStr)
     .map((a: any) => ({ ...a, isOverdue: true }));
 
+  const autoApprovedReportsCount = submittedReports.filter(
+    (r: any) => r?.status === 'approved' && r?.approvalMethod === 'auto'
+  ).length;
+  const underReviewReportsCount = submittedReports.filter(
+    (r: any) => r?.status === 'under_review'
+  ).length;
+  const rejectedReportsCount = submittedReports.filter(
+    (r: any) => r?.status === 'rejected'
+  ).length;
+  const recentApprovedReports = [...approvedReports]
+    .sort((a: any, b: any) => String(b?.approvedAt || b?.updatedAt || '').localeCompare(String(a?.approvedAt || a?.updatedAt || '')))
+    .slice(0, 8)
+    .map((r: any) => ({
+      id: r.id,
+      reportNumber: r.reportNumber,
+      departmentId: r.departmentId,
+      departmentName: r.departmentName,
+      supervisorName: r.supervisorName,
+      overallScore: r.overallScore ?? null,
+      overallPercentage: r.overallPercentage ?? null,
+      ratingLabel: r.ratingLabel ?? null,
+      approvalMethod: r.approvalMethod ?? null,
+      approvedByName: r.approvedByName ?? null,
+      approvedAt: r.approvedAt ?? null,
+      evaluationDate: r.evaluationDate,
+    }));
+
   return {
     kpis: {
       facilityAverageScore: facilityAvg,
@@ -475,6 +510,9 @@ function buildDashboardPayload(store: Record<string, any>) {
       totalActiveDepartments: departments.length,
       submittedReportsCount: submittedReports.length,
       approvedReportsCount: approvedReports.length,
+      autoApprovedReportsCount,
+      underReviewReportsCount,
+      rejectedReportsCount,
       dailyReportsCount: dailySubmitted.length,
       weeklyReportsCount: weeklySubmitted.length,
       monthlyReportsCount: monthlySubmitted.length,
@@ -483,6 +521,7 @@ function buildDashboardPayload(store: Record<string, any>) {
     },
     topDepartments,
     needsImprovementDepartments,
+    recentApprovedReports,
     departmentRows,
     trendSeries: [],
     overdueActions,
@@ -554,8 +593,13 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
   }
 
   if (cleanPath === '/api/settings') {
-    const settings = store['/api/settings']?.settings || DEFAULT_SETTINGS;
+    const settings = { ...DEFAULT_SETTINGS, ...(store['/api/settings']?.settings || {}) };
     return { settings };
+  }
+
+  if (cleanPath === '/api/approval-logs') {
+    const logs = Array.isArray(store['/api/approval-logs']) ? store['/api/approval-logs'] : [];
+    return { logs };
   }
 
   if (cleanPath === '/api/admin/audit-logs') {
@@ -1002,22 +1046,55 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
     const repId = Number(statusMatch[1]);
     const actor = resolveSessionUser(store);
     const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
+    const target = reports.find((r: any) => Number(r?.id) === repId);
+    if (target?.status === 'approved' && parsedBody.status === 'approved') {
+      const err: any = new Error('لا يمكن اعتماد التقرير أكثر من مرة؛ التقرير معتمد بالفعل');
+      err.status = 409;
+      err.code = 'ALREADY_APPROVED';
+      throw err;
+    }
+    const nowIso = new Date().toISOString();
+    const reviewReason = parsedBody.reviewReason ? String(parsedBody.reviewReason).trim() : null;
     let updatedReport: any = null;
     store['/api/reports'] = reports.map((r: any) => {
       if (Number(r?.id) !== repId) return r;
       updatedReport = {
         ...r,
         status: parsedBody.status,
-        updatedAt: new Date().toISOString(),
+        reviewReason: parsedBody.status === 'approved' ? null : (reviewReason ?? r.reviewReason ?? null),
+        updatedAt: nowIso,
         ...(parsedBody.status === 'approved'
           ? {
+              approvalMethod: 'manual',
               approvedByName: actor?.fullName || 'مدير النظام',
-              approvedAt: new Date().toISOString(),
+              approvedAt: nowIso,
             }
           : {}),
       };
       return updatedReport;
     });
+    if (updatedReport) {
+      const approvalLogs = Array.isArray(store['/api/approval-logs']) ? store['/api/approval-logs'] : [];
+      store['/api/approval-logs'] = [
+        {
+          id: Date.now(),
+          reportId: updatedReport.id,
+          reportNumber: updatedReport.reportNumber,
+          departmentId: updatedReport.departmentId,
+          departmentName: updatedReport.departmentName || '',
+          supervisorName: updatedReport.supervisorName || '',
+          submittedAt: updatedReport.submittedAt || updatedReport.createdAt || nowIso,
+          approvedAt: parsedBody.status === 'approved' ? nowIso : null,
+          approvalMethod: 'manual',
+          decisionStatus: parsedBody.status,
+          reviewReason,
+          actorUserId: actor?.id ?? null,
+          actorName: actor?.fullName || 'مدير النظام',
+          createdAt: nowIso,
+        },
+        ...approvalLogs,
+      ].slice(0, 300);
+    }
     appendAuditLog(store, 'UPDATE_REPORT_STATUS', 'report', repId, `تغيير حالة التقرير #${repId} إلى ${parsedBody.status}`);
     writeLocalStore(store);
     return { ok: true, report: updatedReport } as unknown as T;
@@ -1028,6 +1105,11 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
     const repId = Number(updateReportMatch[1]);
     const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
     const target = reports.find((r: any) => Number(r?.id) === repId);
+    if (target?.status === 'approved') {
+      const err: any = new Error('لا يمكن إعادة اعتماد أو تعديل تقرير معتمد مسبقاً بهذه الطريقة');
+      err.status = 409;
+      throw err;
+    }
     const deptId = Number(parsedBody.departmentId ?? target?.departmentId ?? 0);
     const evalDate = String(parsedBody.evaluationDate ?? target?.evaluationDate ?? '');
     const isSubmitting = parsedBody.action !== 'draft' && parsedBody.status !== 'draft';
@@ -1046,6 +1128,36 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
         throw err;
       }
     }
+    const settings = { ...DEFAULT_SETTINGS, ...(store['/api/settings']?.settings || {}) };
+    const nowIso = new Date().toISOString();
+    const actor = resolveSessionUser(store);
+    const rawScores = Array.isArray(parsedBody.scores) ? parsedBody.scores : [];
+    const numericScores = rawScores.map((s: any) => Number(s?.score)).filter((n: number) => Number.isFinite(n));
+    const discScore = Number(parsedBody.disciplineScore);
+    let calcFields: Record<string, any> = {};
+    if (isSubmitting && numericScores.length > 0 && Number.isFinite(discScore)) {
+      const metrics = calculateEvaluationMetrics(numericScores, discScore, settings.ratingThresholds);
+      const decision = evaluateAutoApproval({
+        autoApprovalEnabled: settings.autoApprovalEnabled !== false,
+        autoApprovalMinScore: Number(settings.autoApprovalMinScore ?? DEFAULT_AUTO_APPROVAL_MIN_SCORE),
+        hasMissingOrInvalidData: rawScores.length === 0,
+        overallScore: metrics.overallScore,
+        hasCriticalFoodSafetyViolation: Boolean(parsedBody.hasCriticalFoodSafetyViolation),
+        requiresManagerReview: Boolean(parsedBody.requiresManagerReview),
+        notes: parsedBody.notes || '',
+        improvementSuggestions: parsedBody.improvementSuggestions || '',
+      });
+      calcFields = {
+        ...metrics,
+        status: decision.status,
+        approvalMethod: decision.approvalMethod,
+        approvedByName: decision.approvedByName,
+        approvedAt: decision.approved ? nowIso : null,
+        reviewReason: decision.reviewReason,
+        submittedAt: nowIso,
+      };
+    }
+
     let updatedReport: any = null;
     if (target) {
       store['/api/reports'] = reports.map((r: any) => {
@@ -1053,20 +1165,44 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
         updatedReport = {
           ...r,
           ...parsedBody,
+          ...calcFields,
           id: r.id,
           reportNumber: r.reportNumber,
           createdAt: r.createdAt,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         };
         return updatedReport;
       });
     } else {
       updatedReport = {
         ...parsedBody,
+        ...calcFields,
         id: repId,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
       };
       store['/api/reports'] = [updatedReport, ...reports];
+    }
+    if (isSubmitting && updatedReport) {
+      const approvalLogs = Array.isArray(store['/api/approval-logs']) ? store['/api/approval-logs'] : [];
+      store['/api/approval-logs'] = [
+        {
+          id: Date.now(),
+          reportId: updatedReport.id,
+          reportNumber: updatedReport.reportNumber,
+          departmentId: updatedReport.departmentId,
+          departmentName: updatedReport.departmentName || '',
+          supervisorName: updatedReport.supervisorName || '',
+          submittedAt: updatedReport.submittedAt || nowIso,
+          approvedAt: updatedReport.approvedAt || null,
+          approvalMethod: updatedReport.approvalMethod || 'auto',
+          decisionStatus: updatedReport.status,
+          reviewReason: updatedReport.reviewReason || null,
+          actorUserId: actor?.id ?? null,
+          actorName: updatedReport.approvedByName || SYSTEM_AUTO_APPROVAL_LABEL,
+          createdAt: nowIso,
+        },
+        ...approvalLogs,
+      ].slice(0, 300);
     }
     appendAuditLog(store, 'UPDATE_REPORT', 'report', updatedReport?.reportNumber || repId, `تعديل التقرير ${updatedReport?.reportNumber || repId}`);
     writeLocalStore(store);
@@ -1090,13 +1226,66 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
         throw err;
       }
     }
+    const settings = { ...DEFAULT_SETTINGS, ...(store['/api/settings']?.settings || {}) };
+    const nowIso = new Date().toISOString();
+    const actor = resolveSessionUser(store);
+    const rawScores = Array.isArray(parsedBody.scores) ? parsedBody.scores : [];
+    const numericScores = rawScores.map((s: any) => Number(s?.score)).filter((n: number) => Number.isFinite(n));
+    const discScore = Number(parsedBody.disciplineScore);
+    let calcFields: Record<string, any> = {};
+    if (isSubmitting && numericScores.length > 0 && Number.isFinite(discScore)) {
+      const metrics = calculateEvaluationMetrics(numericScores, discScore, settings.ratingThresholds);
+      const decision = evaluateAutoApproval({
+        autoApprovalEnabled: settings.autoApprovalEnabled !== false,
+        autoApprovalMinScore: Number(settings.autoApprovalMinScore ?? DEFAULT_AUTO_APPROVAL_MIN_SCORE),
+        hasMissingOrInvalidData: rawScores.length === 0,
+        overallScore: metrics.overallScore,
+        hasCriticalFoodSafetyViolation: Boolean(parsedBody.hasCriticalFoodSafetyViolation),
+        requiresManagerReview: Boolean(parsedBody.requiresManagerReview),
+        notes: parsedBody.notes || '',
+        improvementSuggestions: parsedBody.improvementSuggestions || '',
+      });
+      calcFields = {
+        ...metrics,
+        status: decision.status,
+        approvalMethod: decision.approvalMethod,
+        approvedByName: decision.approvedByName,
+        approvedAt: decision.approved ? nowIso : null,
+        reviewReason: decision.reviewReason,
+        submittedAt: nowIso,
+      };
+    }
+
     const newItem = {
       id: parsedBody.id || Date.now(),
       ...parsedBody,
-      createdAt: parsedBody.createdAt || new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      ...calcFields,
+      createdAt: parsedBody.createdAt || nowIso,
+      updatedAt: nowIso,
     };
     store['/api/reports'] = [...reports, newItem];
+    if (isSubmitting) {
+      const approvalLogs = Array.isArray(store['/api/approval-logs']) ? store['/api/approval-logs'] : [];
+      store['/api/approval-logs'] = [
+        {
+          id: Date.now(),
+          reportId: newItem.id,
+          reportNumber: newItem.reportNumber,
+          departmentId: newItem.departmentId,
+          departmentName: newItem.departmentName || '',
+          supervisorName: newItem.supervisorName || '',
+          submittedAt: newItem.submittedAt || nowIso,
+          approvedAt: newItem.approvedAt || null,
+          approvalMethod: newItem.approvalMethod || 'auto',
+          decisionStatus: newItem.status,
+          reviewReason: newItem.reviewReason || null,
+          actorUserId: actor?.id ?? null,
+          actorName: newItem.approvedByName || SYSTEM_AUTO_APPROVAL_LABEL,
+          createdAt: nowIso,
+        },
+        ...approvalLogs,
+      ].slice(0, 300);
+    }
     appendAuditLog(store, isSubmitting ? 'SUBMIT_REPORT' : 'SAVE_DRAFT_REPORT', 'report', newItem.reportNumber || newItem.id, `${isSubmitting ? 'إرسال تقييم' : 'حفظ مسودة'} لقسم ${newItem.departmentName || ''}`);
     writeLocalStore(store);
     return { ok: true, report: newItem, item: newItem } as unknown as T;
@@ -1169,10 +1358,6 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
 
-  if (path.startsWith('/api/')) {
-    return handleStaticFallback<T>(path, options);
-  }
-
   if (typeof navigator !== 'undefined' && !navigator.onLine && method !== 'GET') {
     throw new Error('أنت غير متصل بالإنترنت حاليًا. لا يمكن إرسال التعديلات حتى تعود الشبكة.');
   }
@@ -1183,7 +1368,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   if (!headers.has('Content-Type') && options.body && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
   }
-  if (activeToken) {
+  if (activeToken && !activeToken.startsWith('static-session-')) {
     headers.set('Authorization', `Bearer ${activeToken}`);
   }
 
@@ -1197,15 +1382,23 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
     const contentType = response.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
       data = await response.json();
+    } else if (contentType.includes('text/html')) {
+      return handleStaticFallback<T>(path, options);
     }
 
     if (!response.ok) {
-      throw new Error(data?.error || `حدث خطأ غير متوقع (رمز ${response.status})`);
+      const err: any = new Error(data?.error || `حدث خطأ غير متوقع (رمز ${response.status})`);
+      err.status = response.status;
+      if (data?.code) err.code = data.code;
+      throw err;
     }
 
     return data as T;
   } catch (err: any) {
-    if (err?.message && !err.message.includes('Failed to fetch')) {
+    if (err && typeof err.status === 'number') {
+      throw err;
+    }
+    if (err?.message && !err.message.includes('Failed to fetch') && !err.message.includes('NetworkError')) {
       throw err;
     }
     return handleStaticFallback<T>(path, options);

@@ -84,9 +84,27 @@ export const PrintReportModal: React.FC<{
             </div>
             <div>
               <span className="text-[#6B4B3A] block">المعتمد بواسطة</span>
-              <span className="font-semibold text-[#2A150B]">{report.approvedByName || '—'}</span>
+              <span className="font-semibold text-[#2A150B]">
+                {report.approvedByName || '—'}
+                {report.approvalMethod === 'auto'
+                  ? ' (تلقائي)'
+                  : report.approvalMethod === 'manual'
+                    ? ' (يدوي)'
+                    : ''}
+              </span>
+              {report.approvedAt && (
+                <span className="block font-mono-num text-[10px] text-[#6B4B3A] mt-0.5">
+                  {String(report.approvedAt).replace('T', ' ').slice(0, 16)}
+                </span>
+              )}
             </div>
           </div>
+
+          {report.reviewReason && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+              <strong>سبب المراجعة / الرفض:</strong> {report.reviewReason}
+            </div>
+          )}
 
           {/* Calculated Summary */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

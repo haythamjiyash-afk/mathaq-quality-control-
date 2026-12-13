@@ -57,13 +57,33 @@ interface LoginViewProps {
   onAuthenticated: (user: AuthUser) => void;
 }
 
+const CANONICAL_ACCOUNT_ALIAS: Record<string, string> = {
+  admin: 'admin',
+  production: 'production_manager',
+  'production.manager': 'production_manager',
+  haitham_j: 'haytham.jayash',
+  'haitham.j': 'haytham.jayash',
+  'haytham.jayash': 'haytham.jayash',
+  akram: 'akram.aljaradi',
+  'akram.aljaradi': 'akram.aljaradi',
+  haitham_e: 'haytham.essa',
+  'haitham.e': 'haytham.essa',
+  'haytham.essa': 'haytham.essa',
+  husam: 'hussam.almahya',
+  'hussam.almahya': 'hussam.almahya',
+};
+
+function normalizeAccountKey(u: string): string {
+  const dotted = u.trim().toLowerCase().replace(/_/g, '.');
+  return CANONICAL_ACCOUNT_ALIAS[u.trim().toLowerCase()] || CANONICAL_ACCOUNT_ALIAS[dotted] || dotted;
+}
+
 export const LoginView: React.FC<LoginViewProps> = ({
   bootstrapped,
   accounts,
   onAuthenticated,
 }) => {
-  const isStaticBootstrapped =
-    bootstrapped || localStorage.getItem(STORAGE_KEYS.bootstrapped) === 'true';
+  const isStaticBootstrapped = bootstrapped;
 
   const isAdminAccess = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -71,19 +91,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
   }, []);
 
   const mergedAccounts: AccountOption[] = useMemo(() => {
-    const normalizeKey = (u: string) => u.trim().toLowerCase().replace(/_/g, '.');
     const map = new Map<string, AccountOption>();
     for (const acc of BUILTIN_ACCOUNTS) {
-      map.set(normalizeKey(acc.username), acc);
+      map.set(normalizeAccountKey(acc.username), acc);
     }
     for (const acc of accounts) {
-      const key = normalizeKey(acc.username);
+      const key = normalizeAccountKey(acc.username);
       const existing = map.get(key);
       map.set(key, {
         ...existing,
         ...acc,
-        username: existing?.username || acc.username,
-        role: existing?.role || acc.role,
+        username: acc.username || existing?.username || '',
+        role: acc.role || existing?.role || 'supervisor',
         defaultPin: existing?.defaultPin,
       });
     }
@@ -129,6 +148,34 @@ export const LoginView: React.FC<LoginViewProps> = ({
     try {
       const adminPass = adminPassword.trim();
       const sharedTeamPass = teamPassword.trim();
+
+      try {
+        const res = await fetch('/api/auth/bootstrap', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'AlmathaqOpsApp' },
+          credentials: 'include',
+          body: JSON.stringify({
+            adminPassword: adminPass,
+            teamPassword: sharedTeamPass || undefined,
+          }),
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.status !== 404 && res.status !== 405 && !ct.includes('text/html')) {
+          const data = ct.includes('application/json') ? await res.json() : null;
+          if (!res.ok) {
+            setError(data?.error || 'تعذر تفعيل إنتاج المذاق');
+            return;
+          }
+          if (data?.token && data?.user) {
+            setAuthToken(data.token);
+            onAuthenticated(data.user);
+            return;
+          }
+        }
+      } catch {
+        // Fallback to static bootstrap if backend unreachable
+      }
+
       const creds: Record<string, string> = { admin: adminPass };
 
       for (const acc of mergedAccounts) {
@@ -178,10 +225,34 @@ export const LoginView: React.FC<LoginViewProps> = ({
     try {
       const cleanUser = username.trim();
       const cleanPass = password.trim();
-      const normalizeKey = (u: string) => u.trim().toLowerCase().replace(/_/g, '.');
+
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'AlmathaqOpsApp' },
+          credentials: 'include',
+          body: JSON.stringify({ username: cleanUser, password: cleanPass }),
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.status !== 404 && res.status !== 405 && !ct.includes('text/html')) {
+          const data = ct.includes('application/json') ? await res.json() : null;
+          if (!res.ok) {
+            setError(data?.error || 'اسم المستخدم أو كلمة المرور غير صحيحة');
+            return;
+          }
+          if (data?.token && data?.user) {
+            setAuthToken(data.token);
+            onAuthenticated(data.user);
+            return;
+          }
+        }
+      } catch {
+        // Fallback to local static login only when network/backend is unavailable
+      }
+
+      const normalizeKey = (u: string) => normalizeAccountKey(u);
       const creds = getStoredCredentials();
 
-      // Check stored admin users table if present (for deactivation or custom user metadata)
       let storedUserRecord: any = null;
       try {
         const rawStore = localStorage.getItem('mathaq_local_api_store_v1');
@@ -209,7 +280,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
       );
       const accountKey = storedUserRecord?.username || matchedAccount?.username || cleanUser;
 
-      // الرمز المعتمد: المخزن محلياً إن وُجد، وإلا الرمز الافتراضي للحساب
       const expectedPassword =
         creds[accountKey] ||
         creds[cleanUser] ||

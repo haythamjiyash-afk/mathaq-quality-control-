@@ -75,3 +75,132 @@ export function calculateEvaluationMetrics(
     ratingColor: color,
   };
 }
+
+export const SYSTEM_AUTO_APPROVAL_LABEL = 'اعتماد تلقائي بواسطة النظام';
+export const DEFAULT_AUTO_APPROVAL_MIN_SCORE = 7.5;
+
+const CRITICAL_FOOD_SAFETY_KEYWORDS = [
+  'تسمم',
+  'تلوث',
+  'فساد',
+  'فاسد',
+  'فاسدة',
+  'انتهاء صلاحية',
+  'منتهي الصلاحية',
+  'منتهية الصلاحية',
+  'حشرات',
+  'قوارض',
+  'صراصير',
+  'مخالفة حرجة',
+  'سلامة الغذاء',
+  'خطر صحي',
+  'عطن',
+  'تعفن',
+];
+
+const MANAGER_INTERVENTION_KEYWORDS = [
+  'تدخل مسؤول الإنتاج',
+  'تدخل مسؤول الانتاج',
+  'يستوجب تدخل',
+  'تستوجب تدخل',
+  'رفع لمسؤول الإنتاج',
+  'رفع للمسؤول',
+  'تدخل الإدارة',
+  'تدخل الادارة',
+  'تصعيد',
+  'إيقاف الخط',
+  'ايقاف الخط',
+  'عطل جسيم',
+];
+
+export interface AutoApprovalEvaluationInput {
+  autoApprovalEnabled: boolean;
+  autoApprovalMinScore: number;
+  hasMissingOrInvalidData: boolean;
+  missingOrInvalidReason?: string | null;
+  overallScore: number | null;
+  hasCriticalFoodSafetyViolation?: boolean;
+  requiresManagerReview?: boolean;
+  notes?: string;
+  improvementSuggestions?: string;
+}
+
+export interface AutoApprovalDecision {
+  approved: boolean;
+  status: 'approved' | 'under_review';
+  approvalMethod: 'auto' | null;
+  approvedByName: string | null;
+  reviewReason: string | null;
+}
+
+export function evaluateAutoApproval(input: AutoApprovalEvaluationInput): AutoApprovalDecision {
+  const reasons: string[] = [];
+
+  if (input.hasMissingOrInvalidData) {
+    reasons.push(input.missingOrInvalidReason || 'وجود بيانات ناقصة أو غير صحيحة في التقرير');
+  }
+
+  const combinedText = `${input.notes || ''} ${input.improvementSuggestions || ''}`
+    .trim()
+    .toLowerCase();
+
+  const hasFoodSafetyKeyword = CRITICAL_FOOD_SAFETY_KEYWORDS.some((kw) =>
+    combinedText.includes(kw.toLowerCase())
+  );
+  if (input.hasCriticalFoodSafetyViolation || hasFoodSafetyKeyword) {
+    reasons.push('وجود مخالفة حرجة تتعلق بسلامة الغذاء');
+  }
+
+  const hasManagerKeyword = MANAGER_INTERVENTION_KEYWORDS.some((kw) =>
+    combinedText.includes(kw.toLowerCase())
+  );
+  if (input.requiresManagerReview || hasManagerKeyword) {
+    reasons.push('وجود ملاحظة تستوجب تدخل مسؤول الإنتاج');
+  }
+
+  const minThreshold = Number.isFinite(input.autoApprovalMinScore)
+    ? Math.max(0, Math.min(10, Number(input.autoApprovalMinScore)))
+    : DEFAULT_AUTO_APPROVAL_MIN_SCORE;
+
+  if (
+    input.overallScore === null ||
+    !Number.isFinite(input.overallScore) ||
+    input.overallScore < minThreshold
+  ) {
+    const scoreTxt =
+      input.overallScore !== null && Number.isFinite(input.overallScore)
+        ? input.overallScore.toFixed(2)
+        : 'غير محدد';
+    reasons.push(
+      `انخفاض الأداء العام (${scoreTxt}) عن حد الاعتماد المحدد في إعدادات النظام (${minThreshold.toFixed(2)})`
+    );
+  }
+
+  if (reasons.length > 0) {
+    return {
+      approved: false,
+      status: 'under_review',
+      approvalMethod: null,
+      approvedByName: null,
+      reviewReason: reasons.join('؛ '),
+    };
+  }
+
+  if (!input.autoApprovalEnabled) {
+    return {
+      approved: false,
+      status: 'under_review',
+      approvalMethod: null,
+      approvedByName: null,
+      reviewReason: 'الاعتماد التلقائي موقوف حالياً في إعدادات النظام؛ التقرير بانتظار المراجعة والاعتماد اليدوي',
+    };
+  }
+
+  return {
+    approved: true,
+    status: 'approved',
+    approvalMethod: 'auto',
+    approvedByName: SYSTEM_AUTO_APPROVAL_LABEL,
+    reviewReason: null,
+  };
+}

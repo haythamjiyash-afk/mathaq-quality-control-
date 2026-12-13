@@ -7,7 +7,10 @@ export type ReportStatus =
   | 'submitted'
   | 'under_review'
   | 'approved'
-  | 'needs_corrective_action';
+  | 'needs_corrective_action'
+  | 'rejected';
+
+export type ApprovalMethod = 'auto' | 'manual';
 
 export type CorrectiveActionStatus =
   | 'new'
@@ -27,6 +30,8 @@ export interface SystemSettings {
   facilityName: string;
   allowSupervisorEditReturned: boolean;
   allowSupervisorEditApproved: boolean;
+  autoApprovalEnabled: boolean;
+  autoApprovalMinScore: number;
   ratingThresholds: RatingThreshold[];
 }
 
@@ -37,6 +42,7 @@ export interface AuthUser {
   role: UserRole;
   supervisorId: number | null;
   isActive: boolean;
+  departmentNames?: string[];
 }
 
 export interface Department {
@@ -104,10 +110,32 @@ export interface EvaluationReport {
   status: ReportStatus;
   approvedByName?: string | null;
   approvedAt?: string | null;
+  approvalMethod?: ApprovalMethod | null;
+  reviewReason?: string | null;
+  submittedAt?: string | null;
+  hasCriticalFoodSafetyViolation?: boolean;
+  requiresManagerReview?: boolean;
   createdAt: string;
   updatedAt: string;
   scores?: ReportScoreItem[];
   attachments?: ReportAttachment[];
+}
+
+export interface ApprovalLogEntry {
+  id: number;
+  reportId: number;
+  reportNumber: string;
+  departmentId: number;
+  departmentName: string;
+  supervisorName: string;
+  submittedAt: string | null;
+  approvedAt: string | null;
+  approvalMethod: ApprovalMethod;
+  decisionStatus: ReportStatus;
+  reviewReason: string | null;
+  actorUserId: number | null;
+  actorName: string;
+  createdAt: string;
 }
 
 export interface CorrectiveAction {
@@ -161,6 +189,9 @@ export interface DashboardData {
     totalActiveDepartments: number;
     submittedReportsCount: number;
     approvedReportsCount: number;
+    autoApprovedReportsCount?: number;
+    underReviewReportsCount?: number;
+    rejectedReportsCount?: number;
     facilityAverageScore: number | null;
     facilityAveragePercentage: number | null;
     dailyReportsCount: number;
@@ -182,6 +213,20 @@ export interface DashboardData {
     averageScore: number;
     averagePercentage: number;
     evaluationsCount: number;
+  }>;
+  recentApprovedReports?: Array<{
+    id: number;
+    reportNumber: string;
+    departmentId: number;
+    departmentName: string;
+    supervisorName: string;
+    overallScore: number | null;
+    overallPercentage: number | null;
+    ratingLabel: string | null;
+    approvalMethod: ApprovalMethod | null;
+    approvedByName: string | null;
+    approvedAt: string | null;
+    evaluationDate: string;
   }>;
   departmentRows: Array<{
     departmentId: number;
