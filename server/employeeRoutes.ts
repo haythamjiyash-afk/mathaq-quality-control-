@@ -33,11 +33,43 @@ function todayDateStr(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-function getAssignedDepartmentIdsForSupervisor(supervisorId: number | null): number[] {
-  if (!supervisorId) return [];
+function resolveSupervisorIdForUser(
+  supervisorId: number | null,
+  userId?: number,
+  fullName?: string
+): number | null {
+  if (supervisorId) return supervisorId;
+  if (userId) {
+    const byUser = db
+      .prepare(`SELECT id FROM supervisors WHERE user_id = ? LIMIT 1`)
+      .get(userId) as { id: number } | undefined;
+    if (byUser?.id) return byUser.id;
+  }
+  if (fullName?.trim()) {
+    const byName = db
+      .prepare(`SELECT id FROM supervisors WHERE trim(display_name) = trim(?) LIMIT 1`)
+      .get(fullName) as { id: number } | undefined;
+    if (byName?.id) return byName.id;
+  }
+  return null;
+}
+
+function getAssignedDepartmentIdsForSupervisor(
+  supervisorId: number | null,
+  userId?: number,
+  fullName?: string
+): number[] {
+  const resolvedId = resolveSupervisorIdForUser(supervisorId, userId, fullName);
+  if (!resolvedId) return [];
   const rows = db
-    .prepare(`SELECT department_id FROM department_supervisors WHERE supervisor_id = ?`)
-    .all(supervisorId) as Array<{ department_id: number }>;
+    .prepare(
+      `SELECT ds.department_id
+       FROM department_supervisors ds
+       JOIN departments d ON d.id = ds.department_id
+       WHERE ds.supervisor_id = ? AND d.is_active = 1
+       ORDER BY ds.department_id ASC`
+    )
+    .all(resolvedId) as Array<{ department_id: number }>;
   return rows.map((r) => r.department_id);
 }
 
@@ -193,7 +225,7 @@ employeeRouter.get('/employees', requireAuth, (req: AuthenticatedRequest, res) =
   const params: unknown[] = [];
 
   if (user.role === 'supervisor') {
-    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId);
+    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
     if (assigned.length === 0) {
       res.json({ employees: [] });
       return;
@@ -251,7 +283,7 @@ employeeRouter.get('/employees/:id/history', requireAuth, (req: AuthenticatedReq
   }
 
   if (user.role === 'supervisor') {
-    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId);
+    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
     if (!assigned.includes(emp.department_id)) {
       res.status(403).json({ error: 'غير مصرح لك بالاطلاع على سجل موظف خارج أقسامك' });
       return;
@@ -679,7 +711,9 @@ employeeRouter.get('/employee-evaluations/daily-board', requireAuth, (req: Authe
   const workDate = isValidIsoDate(date) ? date.trim() : todayDateStr();
 
   const assignedIds =
-    user.role === 'supervisor' ? getAssignedDepartmentIdsForSupervisor(user.supervisorId) : null;
+    user.role === 'supervisor'
+      ? getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName)
+      : null;
 
   let deptSql = `
     SELECT d.id, d.name, d.code, d.is_active,
@@ -914,7 +948,7 @@ employeeRouter.post(
     }
 
     if (user.role === 'supervisor') {
-      const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId);
+      const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
       if (!assigned.includes(emp.department_id)) {
         res.status(403).json({ error: 'غير مصرح لك بتقييم موظف في قسم غير مسند إليك' });
         return;
@@ -1158,7 +1192,7 @@ employeeRouter.put(
     }
 
     if (user.role === 'supervisor') {
-      const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId);
+      const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
       if (!assigned.includes(existing.department_id)) {
         res.status(403).json({ error: 'غير مصرح لك بتعديل تقييم لموظف خارج أقسامك' });
         return;
@@ -1336,7 +1370,7 @@ employeeRouter.get('/employee-evaluations/:id/revisions', requireAuth, (req: Aut
   }
 
   if (user.role === 'supervisor') {
-    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId);
+    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
     if (!assigned.includes(ev.department_id)) {
       res.status(403).json({ error: 'غير مصرح لك بعرض سجل تعديلات موظف خارج أقسامك' });
       return;
@@ -1388,7 +1422,9 @@ employeeRouter.get('/employee-reports', requireAuth, (req: AuthenticatedRequest,
   const { currentStart: mCurStart, previousStart: mPrevStart, previousEnd: mPrevEnd } = periods.monthly;
 
   const assignedIds =
-    user.role === 'supervisor' ? getAssignedDepartmentIdsForSupervisor(user.supervisorId) : null;
+    user.role === 'supervisor'
+      ? getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName)
+      : null;
 
   let empSql = `
     SELECT e.*, d.name as department_name,

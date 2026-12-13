@@ -165,9 +165,13 @@ export const EmployeeManagementView: React.FC<EmployeeManagementViewProps> = ({ 
   const handleCreateEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!newDeptId) {
+      setError('يرجى اختيار القسم التشغيلي للموظف');
+      return;
+    }
     setSaving(true);
     try {
-      await apiRequest('/api/employees', {
+      const res = await apiRequest<{ employee?: Employee }>('/api/employees', {
         method: 'POST',
         body: JSON.stringify({
           employeeCode: newCode.trim(),
@@ -180,12 +184,20 @@ export const EmployeeManagementView: React.FC<EmployeeManagementViewProps> = ({ 
           notes: newNotes.trim(),
         }),
       });
+      if (!res?.employee || !res.employee.id) {
+        throw new Error('لم يرد تأكيد حفظ الموظف في قاعدة البيانات. يرجى المحاولة مرة أخرى.');
+      }
+      const createdEmp = res.employee;
+      setEmployees((prev) => [createdEmp, ...prev.filter((item) => item.id !== createdEmp.id)]);
+      setFilterDeptId('all');
+      setFilterStatus('all');
+      setSearchQuery('');
       setNewCode('');
       setNewName('');
       setNewNotes('');
       setShowAddForm(false);
       await loadData();
-      notify('تمت إضافة الموظف الجديد بنجاح');
+      notify(`تمت إضافة الموظف (${createdEmp.fullName}) وحفظه في قاعدة البيانات بنجاح`);
     } catch (err: any) {
       setError(err?.message || 'تعذر إضافة الموظف');
     } finally {

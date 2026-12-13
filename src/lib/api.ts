@@ -1,9 +1,13 @@
 import {
+  calculateEmployeeEvaluationMetrics,
   calculateEvaluationMetrics,
+  classifyEmployeePercentage,
+  computeEmployeePercentageComparison,
   computePeriodComparison,
   DEFAULT_AUTO_APPROVAL_MIN_SCORE,
   DEFAULT_EMPLOYEE_RATING_THRESHOLDS,
   DEFAULT_RATING_THRESHOLDS,
+  EMPLOYEE_EVALUATION_CRITERIA,
   evaluateAutoApproval,
   getComparisonPeriods,
   round2,
@@ -275,8 +279,29 @@ function appendAuditLog(
   store['/api/admin/audit-logs'] = [entry, ...logs].slice(0, 200);
 }
 
+const STATIC_USERNAME_ALIASES: Record<string, string> = {
+  production: 'production_manager',
+  'production.manager': 'production_manager',
+  production_manager: 'production_manager',
+  hr: 'hr',
+  hr_manager: 'hr',
+  'hr.manager': 'hr',
+  haitham_j: 'haytham.jayash',
+  'haitham.j': 'haytham.jayash',
+  'haytham.jayash': 'haytham.jayash',
+  akram: 'akram.aljaradi',
+  'akram.aljaradi': 'akram.aljaradi',
+  husam: 'hussam.almahya',
+  'hussam.almahya': 'hussam.almahya',
+  haitham_e: 'haytham.essa',
+  'haitham.e': 'haytham.essa',
+  'haytham.essa': 'haytham.essa',
+};
+
 function normalizeUsernameAlias(u: string): string {
-  return u.trim().toLowerCase().replace(/_/g, '.');
+  const clean = u.trim().toLowerCase();
+  const dotted = clean.replace(/_/g, '.');
+  return STATIC_USERNAME_ALIASES[clean] || STATIC_USERNAME_ALIASES[dotted] || dotted;
 }
 
 function getUsersList(store: Record<string, any>): any[] {
@@ -289,6 +314,92 @@ function getDepartmentsList(store: Record<string, any>): any[] {
 
 function getSupervisorsList(store: Record<string, any>): any[] {
   return Array.isArray(store['/api/supervisors']) ? store['/api/supervisors'] : [...DEFAULT_SUPERVISORS];
+}
+
+function getEmployeesList(store: Record<string, any>): any[] {
+  return Array.isArray(store['/api/employees']) ? store['/api/employees'] : [];
+}
+
+function getEmployeeTransfersList(store: Record<string, any>): any[] {
+  return Array.isArray(store['/api/employee_transfers']) ? store['/api/employee_transfers'] : [];
+}
+
+function getEmployeeAttendanceList(store: Record<string, any>): any[] {
+  return Array.isArray(store['/api/employee_attendance']) ? store['/api/employee_attendance'] : [];
+}
+
+function getEmployeeEvaluationsList(store: Record<string, any>): any[] {
+  return Array.isArray(store['/api/employee_evaluations']) ? store['/api/employee_evaluations'] : [];
+}
+
+function getEmployeeRevisionsList(store: Record<string, any>): any[] {
+  return Array.isArray(store['/api/employee_evaluation_revisions'])
+    ? store['/api/employee_evaluation_revisions']
+    : [];
+}
+
+function getEmployeeIncentivesList(store: Record<string, any>): any[] {
+  return Array.isArray(store['/api/employee_incentives']) ? store['/api/employee_incentives'] : [];
+}
+
+function resolveStaticSupervisorForActor(store: Record<string, any>, actor: any): any | null {
+  if (!actor || actor.role !== 'supervisor') return null;
+  const supervisors = getSupervisorsList(store);
+  const actorAlias = actor.username ? normalizeUsernameAlias(actor.username) : '';
+  return (
+    supervisors.find((s) => actor.supervisorId && Number(s.id) === Number(actor.supervisorId)) ||
+    supervisors.find((s) => actor.id && Number(s.userId) === Number(actor.id)) ||
+    supervisors.find((s) => actorAlias && normalizeUsernameAlias(s.username || '') === actorAlias) ||
+    supervisors.find((s) => actor.fullName && s.displayName === actor.fullName) ||
+    null
+  );
+}
+
+function resolveStaticAssignedDeptIds(store: Record<string, any>, actor: any): number[] | null {
+  if (!actor) return [];
+  if (actor.role === 'admin' || actor.role === 'production_manager' || actor.role === 'hr') {
+    return null;
+  }
+  const sup = resolveStaticSupervisorForActor(store, actor);
+  if (!sup) return [];
+  if (Array.isArray(sup.departmentIds) && sup.departmentIds.length > 0) {
+    return sup.departmentIds.map(Number);
+  }
+  if (Array.isArray(sup.assignedDepartmentIds) && sup.assignedDepartmentIds.length > 0) {
+    return sup.assignedDepartmentIds.map(Number);
+  }
+  return getDepartmentsList(store)
+    .filter((d) => Number(d.supervisorId) === Number(sup.id))
+    .map((d) => Number(d.id));
+}
+
+function mapStaticEmployee(store: Record<string, any>, emp: any) {
+  const departments = getDepartmentsList(store);
+  const supervisors = getSupervisorsList(store);
+  const dept = departments.find((d) => Number(d.id) === Number(emp.departmentId));
+  const resolvedSupId = emp.supervisorId ?? dept?.supervisorId ?? null;
+  const sup = supervisors.find((s) => Number(s.id) === Number(resolvedSupId));
+  return {
+    ...emp,
+    departmentId: Number(emp.departmentId),
+    departmentName: dept?.name || emp.departmentName || '',
+    supervisorId: resolvedSupId ? Number(resolvedSupId) : null,
+    supervisorName: sup?.displayName || dept?.supervisorName || emp.supervisorName || 'غير معيّن',
+    fixedShift: emp.fixedShift || 'الوردية الصباحية',
+    status: emp.status || 'active',
+    notes: emp.notes || '',
+  };
+}
+
+function getStaticMonthRange(monthKey: string) {
+  const [yStr, mStr] = monthKey.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return {
+    startDate: `${yStr}-${mStr}-01`,
+    endDate: `${yStr}-${mStr}-${String(lastDay).padStart(2, '0')}`,
+  };
 }
 
 function getCriteriaMap(store: Record<string, any>): Record<string, any[]> {
@@ -625,6 +736,12 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
       supervisors: getSupervisorsList(store),
       reports: Array.isArray(store['/api/reports']) ? store['/api/reports'] : [],
       correctiveActions: Array.isArray(store['/api/corrective-actions']) ? store['/api/corrective-actions'] : [],
+      employees: getEmployeesList(store),
+      employee_transfers: getEmployeeTransfersList(store),
+      employee_attendance: getEmployeeAttendanceList(store),
+      employee_evaluations: getEmployeeEvaluationsList(store),
+      employee_evaluation_revisions: getEmployeeRevisionsList(store),
+      employee_incentives: getEmployeeIncentivesList(store),
       auditLogs: Array.isArray(store['/api/admin/audit-logs']) ? store['/api/admin/audit-logs'] : [],
     };
   }
@@ -777,6 +894,379 @@ function getFallbackForGet(cleanPath: string, fullPath: string, store: Record<st
     };
   }
 
+  // Employee Directory & History
+  if (cleanPath === '/api/employees') {
+    const actor = resolveSessionUser(store);
+    const assigned = resolveStaticAssignedDeptIds(store, actor);
+    const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
+    const q = new URLSearchParams(queryPart);
+    const deptFilter = q.get('departmentId');
+    const statusFilter = q.get('status');
+    const search = (q.get('search') || '').trim().toLowerCase();
+
+    const list = getEmployeesList(store)
+      .map((emp) => mapStaticEmployee(store, emp))
+      .filter((emp) => {
+        if (assigned !== null && !assigned.includes(emp.departmentId)) return false;
+        if (deptFilter && deptFilter !== 'all' && emp.departmentId !== Number(deptFilter)) return false;
+        if (statusFilter && statusFilter !== 'all' && emp.status !== statusFilter) return false;
+        if (search) {
+          const hay = `${emp.fullName} ${emp.employeeCode} ${emp.departmentName}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      });
+    return { employees: list };
+  }
+
+  const empHistMatch = cleanPath.match(/^\/api\/employees\/(\d+)\/history$/);
+  if (empHistMatch) {
+    const employeeId = Number(empHistMatch[1]);
+    const emp = getEmployeesList(store).find((e) => Number(e.id) === employeeId);
+    if (!emp) {
+      const err: any = new Error('الموظف غير موجود');
+      err.status = 404;
+      throw err;
+    }
+    return {
+      employee: mapStaticEmployee(store, emp),
+      transfers: getEmployeeTransfersList(store).filter((t) => Number(t.employeeId) === employeeId),
+      evaluations: getEmployeeEvaluationsList(store).filter((e) => Number(e.employeeId) === employeeId),
+      attendance: getEmployeeAttendanceList(store).filter((a) => Number(a.employeeId) === employeeId),
+    };
+  }
+
+  // Daily Employee Evaluation Board
+  if (cleanPath === '/api/employee-evaluations/daily-board') {
+    const actor = resolveSessionUser(store);
+    const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
+    const q = new URLSearchParams(queryPart);
+    const workDate = q.get('date') || toLocalDateStr(new Date());
+    const requestedDeptId = q.get('departmentId') ? Number(q.get('departmentId')) : null;
+
+    const assigned = resolveStaticAssignedDeptIds(store, actor);
+    const allDepts = getDepartmentsList(store).filter((d) => (d.isActive ?? d.active ?? true) !== false);
+    const visibleDepts =
+      assigned === null
+        ? allDepts
+        : allDepts.filter((d) => assigned.includes(Number(d.id)));
+
+    const selectedDept =
+      (requestedDeptId ? visibleDepts.find((d) => Number(d.id) === requestedDeptId) : null) ||
+      visibleDepts[0] ||
+      null;
+
+    if (!selectedDept) {
+      return {
+        workDate,
+        supervisorName: actor?.fullName || 'المشرف',
+        criteria: EMPLOYEE_EVALUATION_CRITERIA,
+        departments: [],
+        selectedDepartmentId: null,
+        departmentContext: null,
+        rows: [],
+        summary: {
+          totalEmployees: 0,
+          presentCount: 0,
+          absentOrLeaveCount: 0,
+          evaluatedCount: 0,
+          pendingCount: 0,
+        },
+      };
+    }
+
+    const reports = Array.isArray(store['/api/reports']) ? store['/api/reports'] : [];
+    const deptReport = reports.find(
+      (r: any) =>
+        r &&
+        r.status !== 'draft' &&
+        Number(r.departmentId) === Number(selectedDept.id) &&
+        String(r.evaluationDate || '') === workDate
+    );
+
+    const allAtt = getEmployeeAttendanceList(store);
+    const allEvals = getEmployeeEvaluationsList(store);
+    const employees = getEmployeesList(store)
+      .map((e) => mapStaticEmployee(store, e))
+      .filter((e) => {
+        if (e.departmentId === Number(selectedDept.id) && e.status === 'active') return true;
+        const hasAtt = allAtt.some(
+          (a) => Number(a.employeeId) === e.id && Number(a.departmentId) === Number(selectedDept.id) && a.workDate === workDate
+        );
+        const hasEv = allEvals.some(
+          (ev) => Number(ev.employeeId) === e.id && Number(ev.departmentId) === Number(selectedDept.id) && ev.workDate === workDate
+        );
+        return hasAtt || hasEv;
+      });
+
+    const rows = employees.map((emp) => ({
+      employee: emp,
+      attendance: allAtt.find((a) => Number(a.employeeId) === emp.id && a.workDate === workDate) || null,
+      evaluation: allEvals.find((ev) => Number(ev.employeeId) === emp.id && ev.workDate === workDate) || null,
+    }));
+
+    return {
+      workDate,
+      supervisorName: actor?.fullName || 'المشرف',
+      criteria: EMPLOYEE_EVALUATION_CRITERIA,
+      departments: visibleDepts.map((d) => ({
+        id: Number(d.id),
+        name: d.name,
+        code: d.code || `DEPT-${d.id}`,
+        supervisorId: d.supervisorId ?? null,
+        supervisorName: d.supervisorName || 'غير معيّن',
+      })),
+      selectedDepartmentId: Number(selectedDept.id),
+      departmentContext: {
+        departmentId: Number(selectedDept.id),
+        departmentName: selectedDept.name,
+        supervisorName: selectedDept.supervisorName || 'غير معيّن',
+        hasDepartmentReport: Boolean(deptReport),
+        departmentReportNumber: deptReport?.reportNumber || null,
+        departmentReportStatus: deptReport?.status || null,
+      },
+      rows,
+      summary: {
+        totalEmployees: rows.length,
+        presentCount: rows.filter((r) => r.attendance?.attendanceStatus === 'present').length,
+        absentOrLeaveCount: rows.filter((r) => r.attendance && r.attendance.attendanceStatus !== 'present').length,
+        evaluatedCount: rows.filter((r) => r.evaluation !== null).length,
+        pendingCount: rows.filter((r) => r.attendance === null).length,
+      },
+    };
+  }
+
+  const empEvalRevMatch = cleanPath.match(/^\/api\/employee-evaluations\/(\d+)\/revisions$/);
+  if (empEvalRevMatch) {
+    const evalId = Number(empEvalRevMatch[1]);
+    return {
+      revisions: getEmployeeRevisionsList(store).filter((r) => Number(r.evaluationId) === evalId),
+    };
+  }
+
+  if (cleanPath === '/api/employee-reports') {
+    const actor = resolveSessionUser(store);
+    const assigned = resolveStaticAssignedDeptIds(store, actor);
+    const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
+    const q = new URLSearchParams(queryPart);
+    const periods = getComparisonPeriods(q.get('date') || toLocalDateStr(new Date()));
+    const targetDate = periods.targetDate;
+    const deptFilter = q.get('departmentId');
+    const empFilter = q.get('employeeId');
+    const settings = { ...DEFAULT_SETTINGS, ...(store['/api/settings']?.settings || {}) };
+    const thresholds = settings.employeeRatingThresholds || DEFAULT_EMPLOYEE_RATING_THRESHOLDS;
+
+    const employees = getEmployeesList(store)
+      .map((e) => mapStaticEmployee(store, e))
+      .filter((e) => {
+        if (assigned !== null && !assigned.includes(e.departmentId)) return false;
+        if (deptFilter && deptFilter !== 'all' && e.departmentId !== Number(deptFilter)) return false;
+        if (empFilter && empFilter !== 'all' && e.id !== Number(empFilter)) return false;
+        return true;
+      });
+
+    const attList = getEmployeeAttendanceList(store);
+    const evalList = getEmployeeEvaluationsList(store);
+
+    const dailyRows = employees
+      .map((emp) => {
+        const att = attList.find((a) => Number(a.employeeId) === emp.id && a.workDate === targetDate) || null;
+        const ev = evalList.find((e) => Number(e.employeeId) === emp.id && e.workDate === targetDate) || null;
+        if (!att && !ev && emp.status !== 'active') return null;
+        return { employee: emp, attendance: att, evaluation: ev };
+      })
+      .filter(Boolean);
+
+    const dailyEvaluated = dailyRows.filter((r: any) => r.evaluation !== null);
+    const dailyAveragePercentage =
+      dailyEvaluated.length > 0
+        ? round2(
+            dailyEvaluated.reduce((s: number, r: any) => s + Number(r.evaluation.percentage), 0) /
+              dailyEvaluated.length
+          )
+        : null;
+
+    const { currentStart: wCurStart, previousStart: wPrevStart, previousEnd: wPrevEnd } = periods.weekly;
+    const weeklyRows = employees
+      .map((emp) => {
+        const curAtt = attList.filter((a) => Number(a.employeeId) === emp.id && a.workDate >= wCurStart && a.workDate <= targetDate);
+        const curEvals = evalList.filter((e) => Number(e.employeeId) === emp.id && e.workDate >= wCurStart && e.workDate <= targetDate);
+        const prevEvals = evalList.filter((e) => Number(e.employeeId) === emp.id && e.workDate >= wPrevStart && e.workDate <= wPrevEnd);
+        if (curAtt.length === 0 && curEvals.length === 0 && prevEvals.length === 0 && emp.status !== 'active') return null;
+        const presentDays = curAtt.filter((a) => a.attendanceStatus === 'present').length;
+        const leaveDays = curAtt.filter((a) => a.attendanceStatus === 'on_leave').length;
+        const absentDays = curAtt.filter((a) => ['absent', 'excused_absence', 'unexcused_absence'].includes(a.attendanceStatus)).length;
+        const cmp = computeEmployeePercentageComparison(
+          curEvals.map((e) => Number(e.percentage)),
+          prevEvals.map((e) => Number(e.percentage))
+        );
+        const avgPoints = curEvals.length > 0 ? round2(curEvals.reduce((s, e) => s + Number(e.totalPoints), 0) / curEvals.length) : null;
+        const rating = cmp.currentAverage !== null ? classifyEmployeePercentage(cmp.currentAverage, thresholds) : null;
+        return {
+          employee: emp,
+          evaluatedDaysCount: curEvals.length,
+          previousEvaluatedDaysCount: prevEvals.length,
+          presentDaysCount: presentDays,
+          absentDaysCount: absentDays,
+          leaveDaysCount: leaveDays,
+          totalCorrect: curEvals.reduce((s, e) => s + Number(e.correctCount), 0),
+          totalIncorrect: curEvals.reduce((s, e) => s + Number(e.incorrectCount), 0),
+          averagePoints: avgPoints,
+          averagePercentage: cmp.currentAverage,
+          previousAveragePercentage: cmp.previousAverage,
+          deltaPercentage: cmp.deltaPercentage,
+          trendStatus: cmp.trendStatus,
+          trendLabel: cmp.trendLabel,
+          ratingLabel: rating?.label || null,
+          ratingColor: rating?.color || null,
+          fairnessContext:
+            curEvals.length > 0
+              ? `احتُسب المتوسط على ${curEvals.length} يوم تقييم فعلي${absentDays + leaveDays > 0 ? ` (استُبعد ${absentDays + leaveDays} غياب/إجازة)` : ''}`
+              : 'لا توجد تقييمات في هذا الأسبوع',
+        };
+      })
+      .filter(Boolean);
+
+    const { currentStart: mCurStart, previousStart: mPrevStart, previousEnd: mPrevEnd } = periods.monthly;
+    const monthlyRows = employees
+      .map((emp) => {
+        const curAtt = attList.filter((a) => Number(a.employeeId) === emp.id && a.workDate >= mCurStart && a.workDate <= targetDate);
+        const curEvals = evalList.filter((e) => Number(e.employeeId) === emp.id && e.workDate >= mCurStart && e.workDate <= targetDate);
+        const prevEvals = evalList.filter((e) => Number(e.employeeId) === emp.id && e.workDate >= mPrevStart && e.workDate <= mPrevEnd);
+        if (curAtt.length === 0 && curEvals.length === 0 && prevEvals.length === 0 && emp.status !== 'active') return null;
+        const presentDays = curAtt.filter((a) => a.attendanceStatus === 'present').length;
+        const leaveDays = curAtt.filter((a) => a.attendanceStatus === 'on_leave').length;
+        const absentDays = curAtt.filter((a) => ['absent', 'excused_absence', 'unexcused_absence'].includes(a.attendanceStatus)).length;
+        const attendanceRegularityPct = curAtt.length > 0 ? round2((presentDays / curAtt.length) * 100) : null;
+        const cmp = computeEmployeePercentageComparison(
+          curEvals.map((e) => Number(e.percentage)),
+          prevEvals.map((e) => Number(e.percentage))
+        );
+        const avgPoints = curEvals.length > 0 ? round2(curEvals.reduce((s, e) => s + Number(e.totalPoints), 0) / curEvals.length) : null;
+        const rating = cmp.currentAverage !== null ? classifyEmployeePercentage(cmp.currentAverage, thresholds) : null;
+        const critStats = EMPLOYEE_EVALUATION_CRITERIA.map((c) => {
+          let total = 0;
+          let passed = 0;
+          for (const ev of curEvals) {
+            const found = Array.isArray(ev.scores) ? ev.scores.find((s: any) => Number(s.criterionId) === c.id) : null;
+            if (found) {
+              total += 1;
+              if (found.passed) passed += 1;
+            }
+          }
+          return {
+            criterionId: c.id,
+            title: c.title,
+            total,
+            passed,
+            passRate: total > 0 ? round2((passed / total) * 100) : null,
+          };
+        }).filter((cs) => cs.total > 0);
+        return {
+          employee: emp,
+          evaluatedDaysCount: curEvals.length,
+          previousEvaluatedDaysCount: prevEvals.length,
+          presentDaysCount: presentDays,
+          absentDaysCount: absentDays,
+          leaveDaysCount: leaveDays,
+          attendanceRegularityPct,
+          averagePoints: avgPoints,
+          averagePercentage: cmp.currentAverage,
+          previousAveragePercentage: cmp.previousAverage,
+          deltaPercentage: cmp.deltaPercentage,
+          trendStatus: cmp.trendStatus,
+          trendLabel: cmp.trendLabel,
+          ratingLabel: rating?.label || null,
+          ratingColor: rating?.color || null,
+          strengths: critStats.filter((cs) => (cs.passRate ?? 0) >= 85),
+          improvementAreas: critStats.filter((cs) => (cs.passRate ?? 0) < 85),
+          criteriaBreakdown: critStats,
+        };
+      })
+      .filter(Boolean);
+
+    return {
+      targetDate,
+      periods,
+      summary: {
+        totalEmployees: dailyRows.length,
+        dailyEvaluatedCount: dailyEvaluated.length,
+        dailyPresentCount: dailyRows.filter((r: any) => r.attendance?.attendanceStatus === 'present').length,
+        dailyAbsentOrLeaveCount: dailyRows.filter((r: any) => r.attendance && r.attendance.attendanceStatus !== 'present').length,
+        dailyAveragePercentage,
+      },
+      dailyRows,
+      weeklyRows,
+      monthlyRows,
+    };
+  }
+
+  if (cleanPath === '/api/employee-incentives') {
+    const queryPart = fullPath.includes('?') ? fullPath.split('?')[1] : '';
+    const q = new URLSearchParams(queryPart);
+    const monthKey = q.get('month') || toLocalDateStr(new Date()).slice(0, 7);
+    const deptFilter = q.get('departmentId');
+    const { startDate, endDate } = getStaticMonthRange(monthKey);
+    const settings = { ...DEFAULT_SETTINGS, ...(store['/api/settings']?.settings || {}) };
+    const thresholds = settings.employeeRatingThresholds || DEFAULT_EMPLOYEE_RATING_THRESHOLDS;
+    const evals = getEmployeeEvaluationsList(store).filter((e) => e.workDate >= startDate && e.workDate <= endDate);
+    const atts = getEmployeeAttendanceList(store).filter((a) => a.workDate >= startDate && a.workDate <= endDate);
+    const incentives = getEmployeeIncentivesList(store).filter((i) => i.monthKey === monthKey);
+
+    const records = getEmployeesList(store)
+      .map((e) => mapStaticEmployee(store, e))
+      .filter((e) => !deptFilter || deptFilter === 'all' || e.departmentId === Number(deptFilter))
+      .map((emp) => {
+        const empEvals = evals.filter((e) => Number(e.employeeId) === emp.id);
+        const empAtts = atts.filter((a) => Number(a.employeeId) === emp.id);
+        const inc = incentives.find((i) => Number(i.employeeId) === emp.id);
+        if (emp.status !== 'active' && empEvals.length === 0 && !inc) return null;
+        const avgPct = empEvals.length > 0 ? round2(empEvals.reduce((s, e) => s + Number(e.percentage), 0) / empEvals.length) : null;
+        const avgPts = empEvals.length > 0 ? round2(empEvals.reduce((s, e) => s + Number(e.totalPoints), 0) / empEvals.length) : null;
+        const rating = avgPct !== null ? classifyEmployeePercentage(avgPct, thresholds) : null;
+        return {
+          id: inc?.id ?? null,
+          monthKey,
+          employeeId: emp.id,
+          employeeCode: emp.employeeCode,
+          employeeName: emp.fullName,
+          departmentId: emp.departmentId,
+          departmentName: emp.departmentName,
+          supervisorName: emp.supervisorName,
+          fixedShift: emp.fixedShift,
+          employeeStatus: emp.status,
+          evaluatedDaysCount: empEvals.length,
+          presentDaysCount: empAtts.filter((a) => a.attendanceStatus === 'present').length,
+          absentDaysCount: empAtts.filter((a) => ['absent', 'excused_absence', 'unexcused_absence'].includes(a.attendanceStatus)).length,
+          leaveDaysCount: empAtts.filter((a) => a.attendanceStatus === 'on_leave').length,
+          monthlyAveragePercentage: avgPct,
+          monthlyAveragePoints: avgPts,
+          ratingLabel: rating?.label || null,
+          supervisorNotesSummary: empEvals
+            .map((e) => e.generalNotes || e.improvementSuggestion)
+            .filter(Boolean)
+            .slice(0, 3)
+            .join(' | '),
+          workflowStatus: inc?.workflowStatus || 'pending_nomination',
+          productionRecommendation: inc?.productionRecommendation || '',
+          suggestedAmount: inc?.suggestedAmount ?? null,
+          nominatedByName: inc?.nominatedByName || null,
+          nominatedAt: inc?.nominatedAt || null,
+          hrDecision: inc?.hrDecision || null,
+          hrNotes: inc?.hrNotes || '',
+          hrReviewedByName: inc?.hrReviewedByName || null,
+          hrReviewedAt: inc?.hrReviewedAt || null,
+          finalDecisionNotes: inc?.finalDecisionNotes || '',
+          finalDecisionByName: inc?.finalDecisionByName || null,
+          finalDecisionAt: inc?.finalDecisionAt || null,
+          updatedAt: inc?.updatedAt || null,
+        };
+      })
+      .filter(Boolean);
+
+    return { monthKey, startDate, endDate, records };
+  }
+
   if (cleanPath in store) return store[cleanPath];
   return { ok: true, items: [], data: [] };
 }
@@ -843,6 +1333,12 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
     if (Array.isArray(parsedBody.supervisors)) store['/api/supervisors'] = parsedBody.supervisors;
     if (Array.isArray(parsedBody.reports)) store['/api/reports'] = parsedBody.reports;
     if (Array.isArray(parsedBody.correctiveActions)) store['/api/corrective-actions'] = parsedBody.correctiveActions;
+    if (Array.isArray(parsedBody.employees)) store['/api/employees'] = parsedBody.employees;
+    if (Array.isArray(parsedBody.employee_transfers)) store['/api/employee_transfers'] = parsedBody.employee_transfers;
+    if (Array.isArray(parsedBody.employee_attendance)) store['/api/employee_attendance'] = parsedBody.employee_attendance;
+    if (Array.isArray(parsedBody.employee_evaluations)) store['/api/employee_evaluations'] = parsedBody.employee_evaluations;
+    if (Array.isArray(parsedBody.employee_evaluation_revisions)) store['/api/employee_evaluation_revisions'] = parsedBody.employee_evaluation_revisions;
+    if (Array.isArray(parsedBody.employee_incentives)) store['/api/employee_incentives'] = parsedBody.employee_incentives;
     appendAuditLog(store, 'RESTORE_BACKUP', 'system', 'restore', 'استعادة البيانات من نسخة احتياطية');
     writeLocalStore(store);
     return { ok: true } as unknown as T;
@@ -1416,6 +1912,439 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
     appendAuditLog(store, 'UPDATE_CORRECTIVE_ACTION', 'corrective_action', actionId, `تحديث الإجراء التصحيحي #${actionId}`);
     writeLocalStore(store);
     return { ok: true, action: updatedAction } as unknown as T;
+  }
+
+  // Employees CRUD, Transfer & Status
+  if (cleanPath === '/api/employees' && method === 'POST' && parsedBody && typeof parsedBody === 'object') {
+    const employees = getEmployeesList(store);
+    const code = String(parsedBody.employeeCode || '').trim();
+    const fullName = String(parsedBody.fullName || '').trim();
+    const deptId = Number(parsedBody.departmentId);
+    const startDate = String(parsedBody.startDate || '').trim();
+    if (!code || !fullName || !deptId || !startDate) {
+      const err: any = new Error('يرجى إدخال الرقم الوظيفي واسم الموظف والقسم وتاريخ بداية العمل');
+      err.status = 400;
+      throw err;
+    }
+    if (employees.some((e) => String(e.employeeCode || '').trim().toLowerCase() === code.toLowerCase())) {
+      const err: any = new Error('الرقم الوظيفي مسجل مسبقًا لموظف آخر');
+      err.status = 409;
+      throw err;
+    }
+    const nextId = employees.reduce((m, e) => Math.max(m, Number(e.id) || 0), 0) + 1;
+    const nowIso = new Date().toISOString();
+    const newEmp = mapStaticEmployee(store, {
+      id: nextId,
+      employeeCode: code,
+      fullName,
+      departmentId: deptId,
+      supervisorId: parsedBody.supervisorId ? Number(parsedBody.supervisorId) : null,
+      fixedShift: String(parsedBody.fixedShift || 'الوردية الصباحية').trim(),
+      status: parsedBody.status || 'active',
+      startDate,
+      notes: String(parsedBody.notes || '').trim(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    store['/api/employees'] = [...employees, newEmp];
+    appendAuditLog(store, 'CREATE_EMPLOYEE', 'employee', nextId, `إضافة الموظف ${fullName} (${code})`);
+    writeLocalStore(store);
+    return { employee: newEmp } as unknown as T;
+  }
+
+  const updateEmpMatch = cleanPath.match(/^\/api\/employees\/(\d+)$/);
+  if (updateEmpMatch && method === 'PUT' && parsedBody && typeof parsedBody === 'object') {
+    const employeeId = Number(updateEmpMatch[1]);
+    const actor = resolveSessionUser(store);
+    const employees = getEmployeesList(store);
+    const existing = employees.find((e) => Number(e.id) === employeeId);
+    if (!existing) {
+      const err: any = new Error('الموظف غير موجود');
+      err.status = 404;
+      throw err;
+    }
+    const nextDeptId = parsedBody.departmentId ? Number(parsedBody.departmentId) : existing.departmentId;
+    const nowIso = new Date().toISOString();
+    if (Number(existing.departmentId) !== Number(nextDeptId)) {
+      const transfers = getEmployeeTransfersList(store);
+      const nextTrId = transfers.reduce((m, t) => Math.max(m, Number(t.id) || 0), 0) + 1;
+      const fromDept = getDepartmentsList(store).find((d) => Number(d.id) === Number(existing.departmentId));
+      const toDept = getDepartmentsList(store).find((d) => Number(d.id) === Number(nextDeptId));
+      store['/api/employee_transfers'] = [
+        {
+          id: nextTrId,
+          employeeId,
+          fromDepartmentId: existing.departmentId,
+          fromDepartmentName: fromDept?.name || existing.departmentName || '',
+          toDepartmentId: nextDeptId,
+          toDepartmentName: toDept?.name || '',
+          fromSupervisorName: existing.supervisorName || 'غير معيّن',
+          toSupervisorName: toDept?.supervisorName || 'غير معيّن',
+          transferDate: toLocalDateStr(new Date()),
+          reason: 'تحديث قسم الموظف من شاشة بيانات الموظفين',
+          transferredByName: actor?.fullName || 'مدير النظام',
+          createdAt: nowIso,
+        },
+        ...transfers,
+      ];
+    }
+    let updatedEmp: any = null;
+    store['/api/employees'] = employees.map((e) => {
+      if (Number(e.id) !== employeeId) return e;
+      updatedEmp = mapStaticEmployee(store, {
+        ...e,
+        employeeCode: parsedBody.employeeCode?.trim() || e.employeeCode,
+        fullName: parsedBody.fullName?.trim() || e.fullName,
+        departmentId: nextDeptId,
+        supervisorId: parsedBody.supervisorId !== undefined ? parsedBody.supervisorId : e.supervisorId,
+        fixedShift: parsedBody.fixedShift?.trim() || e.fixedShift,
+        status: parsedBody.status || e.status,
+        startDate: parsedBody.startDate || e.startDate,
+        notes: parsedBody.notes !== undefined ? String(parsedBody.notes).trim() : e.notes,
+        updatedAt: nowIso,
+      });
+      return updatedEmp;
+    });
+    appendAuditLog(store, 'UPDATE_EMPLOYEE', 'employee', employeeId, `تعديل بيانات الموظف ${updatedEmp.fullName}`);
+    writeLocalStore(store);
+    return { employee: updatedEmp } as unknown as T;
+  }
+
+  const transferEmpMatch = cleanPath.match(/^\/api\/employees\/(\d+)\/transfer$/);
+  if (transferEmpMatch && method === 'POST' && parsedBody && typeof parsedBody === 'object') {
+    const employeeId = Number(transferEmpMatch[1]);
+    const actor = resolveSessionUser(store);
+    const employees = getEmployeesList(store);
+    const existing = employees.find((e) => Number(e.id) === employeeId);
+    if (!existing) {
+      const err: any = new Error('الموظف غير موجود');
+      err.status = 404;
+      throw err;
+    }
+    const toDeptId = Number(parsedBody.toDepartmentId);
+    const toDept = getDepartmentsList(store).find((d) => Number(d.id) === toDeptId);
+    const nowIso = new Date().toISOString();
+    const transfers = getEmployeeTransfersList(store);
+    const nextTrId = transfers.reduce((m, t) => Math.max(m, Number(t.id) || 0), 0) + 1;
+    store['/api/employee_transfers'] = [
+      {
+        id: nextTrId,
+        employeeId,
+        fromDepartmentId: existing.departmentId,
+        fromDepartmentName: existing.departmentName || '',
+        toDepartmentId: toDeptId,
+        toDepartmentName: toDept?.name || '',
+        fromSupervisorName: existing.supervisorName || 'غير معيّن',
+        toSupervisorName: toDept?.supervisorName || 'غير معيّن',
+        transferDate: parsedBody.transferDate || toLocalDateStr(new Date()),
+        reason: String(parsedBody.reason || 'نقل تشغيلي بين الأقسام').trim(),
+        transferredByName: actor?.fullName || 'مدير النظام',
+        createdAt: nowIso,
+      },
+      ...transfers,
+    ];
+    let updatedEmp: any = null;
+    store['/api/employees'] = employees.map((e) => {
+      if (Number(e.id) !== employeeId) return e;
+      updatedEmp = mapStaticEmployee(store, {
+        ...e,
+        departmentId: toDeptId,
+        supervisorId: parsedBody.toSupervisorId || toDept?.supervisorId || null,
+        status: parsedBody.markStatusAsTransferred ? 'transferred' : 'active',
+        updatedAt: nowIso,
+      });
+      return updatedEmp;
+    });
+    appendAuditLog(store, 'TRANSFER_EMPLOYEE', 'employee', employeeId, `نقل الموظف ${existing.fullName} إلى ${toDept?.name || toDeptId}`);
+    writeLocalStore(store);
+    return { employee: updatedEmp } as unknown as T;
+  }
+
+  const statusEmpMatch = cleanPath.match(/^\/api\/employees\/(\d+)\/status$/);
+  if (statusEmpMatch && method === 'PATCH' && parsedBody && typeof parsedBody === 'object') {
+    const employeeId = Number(statusEmpMatch[1]);
+    const employees = getEmployeesList(store);
+    store['/api/employees'] = employees.map((e) =>
+      Number(e.id) === employeeId
+        ? { ...e, status: parsedBody.status, updatedAt: new Date().toISOString() }
+        : e
+    );
+    appendAuditLog(store, 'CHANGE_EMPLOYEE_STATUS', 'employee', employeeId, `تغيير حالة الموظف إلى ${parsedBody.status}`);
+    writeLocalStore(store);
+    return { ok: true, status: parsedBody.status } as unknown as T;
+  }
+
+  // Daily Employee Evaluations
+  if (cleanPath === '/api/employee-evaluations' && method === 'POST' && parsedBody && typeof parsedBody === 'object') {
+    const actor = resolveSessionUser(store);
+    const employeeId = Number(parsedBody.employeeId);
+    const workDate = String(parsedBody.workDate || '').trim();
+    const attendanceStatus = String(parsedBody.attendanceStatus || '');
+    const empRaw = getEmployeesList(store).find((e) => Number(e.id) === employeeId);
+    if (!empRaw) {
+      const err: any = new Error('الموظف غير موجود');
+      err.status = 404;
+      throw err;
+    }
+    const emp = mapStaticEmployee(store, empRaw);
+    const attList = getEmployeeAttendanceList(store);
+    const evalList = getEmployeeEvaluationsList(store);
+    if (
+      attList.some((a) => Number(a.employeeId) === employeeId && a.workDate === workDate) ||
+      evalList.some((ev) => Number(ev.employeeId) === employeeId && ev.workDate === workDate)
+    ) {
+      const err: any = new Error('تم تسجيل حضور أو تقييم هذا الموظف مسبقًا في نفس تاريخ العمل؛ لا يسمح بالتكرار');
+      err.status = 409;
+      throw err;
+    }
+    const nowIso = new Date().toISOString();
+    const nextAttId = attList.reduce((m, a) => Math.max(m, Number(a.id) || 0), 0) + 1;
+    const savedAtt = {
+      id: nextAttId,
+      employeeId,
+      employeeCode: emp.employeeCode,
+      employeeName: emp.fullName,
+      departmentId: emp.departmentId,
+      departmentName: emp.departmentName,
+      supervisorId: emp.supervisorId,
+      supervisorName: emp.supervisorName,
+      workDate,
+      attendanceStatus,
+      absenceReason: String(parsedBody.absenceReason || '').trim(),
+      recordedByUserId: actor?.id ?? 1,
+      recordedByName: actor?.fullName || 'المشرف',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (attendanceStatus !== 'present') {
+      store['/api/employee_attendance'] = [...attList, savedAtt];
+      writeLocalStore(store);
+      return { mode: 'attendance_only', attendance: savedAtt, evaluation: null } as unknown as T;
+    }
+
+    const rawScores = Array.isArray(parsedBody.scores) ? parsedBody.scores : [];
+    const orderedScores = EMPLOYEE_EVALUATION_CRITERIA.map((c) => {
+      const entry = rawScores.find((s: any) => Number(s.criterionId) === c.id);
+      const passed = Boolean(entry?.passed);
+      const reason = String(entry?.reason || '').trim();
+      if (!passed && !reason) {
+        const err: any = new Error(`يرجى كتابة سبب اختيار «خطأ» في معيار: ${c.title}`);
+        err.status = 400;
+        throw err;
+      }
+      return { criterionId: c.id, criterionTitle: c.title, sortOrder: c.sortOrder, passed, reason };
+    });
+
+    const settings = { ...DEFAULT_SETTINGS, ...(store['/api/settings']?.settings || {}) };
+    const metrics = calculateEmployeeEvaluationMetrics(
+      orderedScores.map((s) => s.passed),
+      settings.employeeRatingThresholds || DEFAULT_EMPLOYEE_RATING_THRESHOLDS
+    );
+    const nextEvalId = evalList.reduce((m, e) => Math.max(m, Number(e.id) || 0), 0) + 1;
+    const savedEval = {
+      id: nextEvalId,
+      evaluationNumber: `EMP-${new Date().getFullYear()}-${String(nextEvalId).padStart(4, '0')}`,
+      employeeId,
+      employeeCode: emp.employeeCode,
+      employeeName: emp.fullName,
+      fixedShift: emp.fixedShift,
+      departmentId: emp.departmentId,
+      departmentName: emp.departmentName,
+      supervisorId: emp.supervisorId,
+      supervisorName: emp.supervisorName,
+      workDate,
+      attendanceId: nextAttId,
+      attendanceStatus: 'present',
+      ...metrics,
+      generalNotes: String(parsedBody.generalNotes || '').trim(),
+      improvementSuggestion: String(parsedBody.improvementSuggestion || '').trim(),
+      evaluatedByUserId: actor?.id ?? 1,
+      evaluatedByName: actor?.fullName || 'المشرف',
+      updatedByUserId: actor?.id ?? 1,
+      updatedByName: actor?.fullName || 'المشرف',
+      revisionCount: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      scores: orderedScores,
+    };
+    store['/api/employee_attendance'] = [...attList, savedAtt];
+    store['/api/employee_evaluations'] = [...evalList, savedEval];
+    writeLocalStore(store);
+    return { mode: 'evaluated', attendance: savedAtt, evaluation: savedEval } as unknown as T;
+  }
+
+  const updateEmpEvalMatch = cleanPath.match(/^\/api\/employee-evaluations\/(\d+)$/);
+  if (updateEmpEvalMatch && method === 'PUT' && parsedBody && typeof parsedBody === 'object') {
+    const evalId = Number(updateEmpEvalMatch[1]);
+    const actor = resolveSessionUser(store);
+    const evalList = getEmployeeEvaluationsList(store);
+    const existing = evalList.find((e) => Number(e.id) === evalId);
+    if (!existing) {
+      const err: any = new Error('التقييم غير موجود');
+      err.status = 404;
+      throw err;
+    }
+    const editReason = String(parsedBody.editReason || '').trim();
+    if (!editReason) {
+      const err: any = new Error('يرجى كتابة سبب تصحيح التقييم لتوثيقه في سجل المراجعات');
+      err.status = 400;
+      throw err;
+    }
+    const rawScores = Array.isArray(parsedBody.scores) ? parsedBody.scores : [];
+    const orderedScores = EMPLOYEE_EVALUATION_CRITERIA.map((c) => {
+      const entry = rawScores.find((s: any) => Number(s.criterionId) === c.id);
+      return {
+        criterionId: c.id,
+        criterionTitle: c.title,
+        sortOrder: c.sortOrder,
+        passed: Boolean(entry?.passed),
+        reason: String(entry?.reason || '').trim(),
+      };
+    });
+    const settings = { ...DEFAULT_SETTINGS, ...(store['/api/settings']?.settings || {}) };
+    const metrics = calculateEmployeeEvaluationMetrics(
+      orderedScores.map((s) => s.passed),
+      settings.employeeRatingThresholds || DEFAULT_EMPLOYEE_RATING_THRESHOLDS
+    );
+    const nowIso = new Date().toISOString();
+    const revisions = getEmployeeRevisionsList(store);
+    const nextRevId = revisions.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1;
+    store['/api/employee_evaluation_revisions'] = [
+      {
+        id: nextRevId,
+        evaluationId: evalId,
+        editedByUserId: actor?.id ?? 1,
+        editedByName: actor?.fullName || 'المستخدم',
+        editedByRole: actor?.role || 'admin',
+        editReason,
+        oldTotalPoints: existing.totalPoints,
+        newTotalPoints: metrics.totalPoints,
+        oldPercentage: existing.percentage,
+        newPercentage: metrics.percentage,
+        oldRatingLabel: existing.ratingLabel,
+        newRatingLabel: metrics.ratingLabel,
+        oldPayloadJson: JSON.stringify(existing),
+        newPayloadJson: JSON.stringify({ ...existing, ...metrics, scores: orderedScores }),
+        createdAt: nowIso,
+      },
+      ...revisions,
+    ];
+    let updatedEval: any = null;
+    store['/api/employee_evaluations'] = evalList.map((e) => {
+      if (Number(e.id) !== evalId) return e;
+      updatedEval = {
+        ...e,
+        ...metrics,
+        scores: orderedScores,
+        generalNotes: parsedBody.generalNotes !== undefined ? String(parsedBody.generalNotes).trim() : e.generalNotes,
+        improvementSuggestion:
+          parsedBody.improvementSuggestion !== undefined
+            ? String(parsedBody.improvementSuggestion).trim()
+            : e.improvementSuggestion,
+        updatedByUserId: actor?.id ?? 1,
+        updatedByName: actor?.fullName || 'المستخدم',
+        revisionCount: Number(e.revisionCount || 0) + 1,
+        updatedAt: nowIso,
+      };
+      return updatedEval;
+    });
+    writeLocalStore(store);
+    return { evaluation: updatedEval } as unknown as T;
+  }
+
+  // Incentives workflow
+  const nomIncMatch = cleanPath.match(/^\/api\/employee-incentives\/(\d+)\/nominate$/);
+  if (nomIncMatch && method === 'POST' && parsedBody && typeof parsedBody === 'object') {
+    const employeeId = Number(nomIncMatch[1]);
+    const actor = resolveSessionUser(store);
+    const monthKey = String(parsedBody.monthKey || '').trim();
+    const list = getEmployeeIncentivesList(store);
+    const existing = list.find((i) => Number(i.employeeId) === employeeId && i.monthKey === monthKey);
+    const nowIso = new Date().toISOString();
+    let incId: number;
+    if (existing) {
+      incId = existing.id;
+      store['/api/employee_incentives'] = list.map((i) =>
+        i.id === incId
+          ? {
+              ...i,
+              workflowStatus: 'nominated_by_production',
+              productionRecommendation: String(parsedBody.productionRecommendation || '').trim(),
+              suggestedAmount: parsedBody.suggestedAmount ?? null,
+              nominatedByName: actor?.fullName || 'مسؤول الإنتاج',
+              nominatedAt: nowIso,
+              hrDecision: 'pending',
+              updatedAt: nowIso,
+            }
+          : i
+      );
+    } else {
+      incId = list.reduce((m, i) => Math.max(m, Number(i.id) || 0), 0) + 1;
+      store['/api/employee_incentives'] = [
+        ...list,
+        {
+          id: incId,
+          monthKey,
+          employeeId,
+          workflowStatus: 'nominated_by_production',
+          productionRecommendation: String(parsedBody.productionRecommendation || '').trim(),
+          suggestedAmount: parsedBody.suggestedAmount ?? null,
+          nominatedByName: actor?.fullName || 'مسؤول الإنتاج',
+          nominatedAt: nowIso,
+          hrDecision: 'pending',
+          updatedAt: nowIso,
+        },
+      ];
+    }
+    writeLocalStore(store);
+    return { ok: true, id: incId, workflowStatus: 'nominated_by_production' } as unknown as T;
+  }
+
+  const hrRevMatch = cleanPath.match(/^\/api\/employee-incentives\/(\d+)\/hr-review$/);
+  if (hrRevMatch && method === 'POST' && parsedBody && typeof parsedBody === 'object') {
+    const incId = Number(hrRevMatch[1]);
+    const actor = resolveSessionUser(store);
+    const nextStatus = parsedBody.decision === 'verified' ? 'hr_approved' : 'hr_returned';
+    const nowIso = new Date().toISOString();
+    store['/api/employee_incentives'] = getEmployeeIncentivesList(store).map((i) =>
+      Number(i.id) === incId
+        ? {
+            ...i,
+            workflowStatus: nextStatus,
+            hrDecision: parsedBody.decision,
+            hrNotes: String(parsedBody.hrNotes || '').trim(),
+            hrReviewedByName: actor?.fullName || 'الموارد البشرية',
+            hrReviewedAt: nowIso,
+            updatedAt: nowIso,
+          }
+        : i
+    );
+    writeLocalStore(store);
+    return { ok: true, workflowStatus: nextStatus } as unknown as T;
+  }
+
+  const finalIncMatch = cleanPath.match(/^\/api\/employee-incentives\/(\d+)\/final-decision$/);
+  if (finalIncMatch && method === 'POST' && parsedBody && typeof parsedBody === 'object') {
+    const incId = Number(finalIncMatch[1]);
+    const actor = resolveSessionUser(store);
+    const nextStatus = parsedBody.decision === 'approved' ? 'final_approved' : 'final_rejected';
+    const nowIso = new Date().toISOString();
+    store['/api/employee_incentives'] = getEmployeeIncentivesList(store).map((i) =>
+      Number(i.id) === incId
+        ? {
+            ...i,
+            workflowStatus: nextStatus,
+            suggestedAmount: parsedBody.suggestedAmount ?? i.suggestedAmount,
+            finalDecisionNotes: String(parsedBody.finalDecisionNotes || '').trim(),
+            finalDecisionByName: actor?.fullName || 'مدير النظام',
+            finalDecisionAt: nowIso,
+            updatedAt: nowIso,
+          }
+        : i
+    );
+    writeLocalStore(store);
+    return { ok: true, workflowStatus: nextStatus } as unknown as T;
   }
 
   store[cleanPath] = parsedBody ?? { ok: true };
