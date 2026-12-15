@@ -490,4 +490,74 @@ export function computeEmployeePercentageComparison(
   };
 }
 
+export interface CalculatedProductionItemMetrics {
+  targetQuantity: number;
+  actualQuantity: number;
+  remainingQuantity: number;
+  varianceQuantity: number;
+}
+
+export function calculateProductionItemMetrics(
+  targetQuantity: number,
+  actualQuantity: number
+): CalculatedProductionItemMetrics {
+  if (!Number.isFinite(targetQuantity) || targetQuantity < 0) {
+    throw new Error('الكمية المستهدفة يجب أن تكون رقمًا أكبر من أو يساوي صفر');
+  }
+  if (!Number.isFinite(actualQuantity) || actualQuantity < 0) {
+    throw new Error('الكمية المنتجة فعليًا يجب أن تكون رقمًا أكبر من أو يساوي صفر');
+  }
+
+  const target = round2(targetQuantity);
+  const actual = round2(actualQuantity);
+  const remainingQuantity = round2(Math.max(0, target - actual));
+  const varianceQuantity = round2(actual - target);
+
+  return {
+    targetQuantity: target,
+    actualQuantity: actual,
+    remainingQuantity,
+    varianceQuantity,
+  };
+}
+
+export interface CalculatedProductionPlanTotals {
+  totalTarget: number;
+  totalActual: number;
+  totalRemaining: number;
+  totalVariance: number;
+  completionPercentage: number;
+}
+
+export function calculateProductionPlanTotals(
+  items: Array<{ targetQuantity: number; actualQuantity: number }>
+): CalculatedProductionPlanTotals {
+  let totalTarget = 0;
+  let totalActual = 0;
+  let totalRemaining = 0;
+
+  for (const item of items) {
+    const metrics = calculateProductionItemMetrics(item.targetQuantity, item.actualQuantity);
+    totalTarget += metrics.targetQuantity;
+    totalActual += metrics.actualQuantity;
+    totalRemaining += metrics.remainingQuantity;
+  }
+
+  totalTarget = round2(totalTarget);
+  totalActual = round2(totalActual);
+  totalRemaining = round2(totalRemaining);
+  const totalVariance = round2(totalActual - totalTarget);
+  const completionPercentage =
+    totalTarget > 0 ? round2((totalActual / totalTarget) * 100) : 0;
+
+  return {
+    totalTarget,
+    totalActual,
+    totalRemaining,
+    totalVariance,
+    completionPercentage,
+  };
+}
+
+
 

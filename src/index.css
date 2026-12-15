@@ -95,5 +95,15 @@
 
   .print-break-inside-avoid {
     break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-table thead {
+    display: table-header-group;
+  }
+
+  .print-table tbody tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

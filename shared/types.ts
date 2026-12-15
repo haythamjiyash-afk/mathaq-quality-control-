@@ -432,3 +432,340 @@ export interface EmployeeIncentiveRecord {
   updatedAt: string | null;
 }
 
+export type ProductionPlanStatus =
+  | 'not_started'
+  | 'in_progress'
+  | 'completed'
+  | 'needs_review';
+
+export interface Product {
+  id: number;
+  departmentId: number;
+  departmentName: string;
+  name: string;
+  code: string;
+  unit: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProductionPlanItem {
+  id?: number;
+  planId?: number;
+  productId: number;
+  productName: string;
+  unit: string;
+  targetQuantity: number;
+  actualQuantity: number;
+  remainingQuantity: number;
+  varianceQuantity: number;
+  varianceReason: string;
+  notes: string;
+  sortOrder: number;
+  updatedByUserId?: number | null;
+  updatedByName?: string;
+  updatedAt?: string;
+}
+
+export interface ProductionPlanRevision {
+  id: number;
+  planId: number;
+  actionType: 'CREATE_PLAN' | 'UPDATE_PLAN' | 'RECORD_EXECUTION';
+  editedByUserId: number;
+  editedByName: string;
+  editedByRole: string;
+  editReason: string;
+  summary: string;
+  createdAt: string;
+}
+
+export interface ProductionPlan {
+  id: number;
+  planNumber: string;
+  planDate: string;
+  departmentId: number;
+  departmentName: string;
+  shift: 'single';
+  status: ProductionPlanStatus;
+  notes: string;
+  totalTarget: number;
+  totalActual: number;
+  totalRemaining: number;
+  totalVariance: number;
+  completionPercentage: number;
+  itemsCount?: number;
+  createdByUserId: number;
+  createdByName: string;
+  updatedByUserId: number;
+  updatedByName: string;
+  revisionCount: number;
+  createdAt: string;
+  updatedAt: string;
+  items?: ProductionPlanItem[];
+  revisions?: ProductionPlanRevision[];
+}
+
+export interface DepartmentProductionSummary {
+  departmentId: number;
+  departmentName: string;
+  planId: number | null;
+  planNumber: string | null;
+  status: ProductionPlanStatus | null;
+  itemsCount: number;
+  totalTarget: number;
+  totalActual: number;
+  totalRemaining: number;
+  totalVariance: number;
+  completionPercentage: number;
+  updatedByName: string | null;
+  updatedAt: string | null;
+}
+
+export interface ProductionHallSummary {
+  date: string;
+  totalDepartments: number;
+  plannedDepartmentsCount: number;
+  notStartedPlansCount: number;
+  inProgressPlansCount: number;
+  completedPlansCount: number;
+  needsReviewPlansCount: number;
+  totalTarget: number;
+  totalActual: number;
+  totalRemaining: number;
+  totalVariance: number;
+  completionPercentage: number;
+  departments: DepartmentProductionSummary[];
+}
+
+export type TemperatureCheckpointCategory =
+  | 'chiller'
+  | 'freezer'
+  | 'hot_holding'
+  | 'cooking'
+  | 'prep_area'
+  | 'other';
+
+export type TemperatureRangeStatus = 'within_range' | 'out_of_range' | 'unconfigured';
+
+export interface TemperatureCheckpoint {
+  id: number;
+  departmentId: number;
+  departmentName: string;
+  name: string;
+  category: TemperatureCheckpointCategory;
+  minLimit: number | null;
+  maxLimit: number | null;
+  unit: string;
+  expectedChecksPerDay: number;
+  isActive: boolean;
+  boundsConfigured: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TemperatureLog {
+  id: number;
+  checkpointId: number;
+  checkpointName: string;
+  checkpointCategory: TemperatureCheckpointCategory;
+  departmentId: number;
+  departmentName: string;
+  recordedValue: number;
+  unit: string;
+  minLimitSnapshot: number | null;
+  maxLimitSnapshot: number | null;
+  isOutOfRange: boolean;
+  rangeStatus: TemperatureRangeStatus;
+  inspectionDate: string;
+  inspectionTime: string;
+  responsiblePerson: string;
+  recordedByUserId: number;
+  recordedByName: string;
+  notes: string;
+  linkedViolationId: number | null;
+  createdAt: string;
+}
+
+export type HygieneCategory =
+  | 'surfaces_equipment'
+  | 'floors_utensils'
+  | 'staff_ppe'
+  | 'equipment_prep_area';
+
+export type HygieneItemResult = 'pass' | 'attention' | 'fail';
+
+export type HygieneOverallResult = 'compliant' | 'needs_followup' | 'non_compliant';
+
+export interface HygieneChecklistTemplate {
+  id: number;
+  departmentId: number | null;
+  departmentName: string;
+  category: HygieneCategory;
+  title: string;
+  sortOrder: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HygieneInspectionItem {
+  id?: number;
+  inspectionId?: number;
+  templateItemId: number | null;
+  category: HygieneCategory;
+  itemTitle: string;
+  result: HygieneItemResult;
+  note: string;
+}
+
+export interface HygieneInspection {
+  id: number;
+  inspectionCode: string;
+  departmentId: number;
+  departmentName: string;
+  inspectionDate: string;
+  inspectionTime: string;
+  inspectorUserId: number;
+  inspectorName: string;
+  overallResult: HygieneOverallResult;
+  notes: string;
+  itemsCount?: number;
+  failedCount?: number;
+  attentionCount?: number;
+  items?: HygieneInspectionItem[];
+  linkedViolationId?: number | null;
+  createdAt: string;
+}
+
+export type QualityCriterionResult = 'pass' | 'attention' | 'fail';
+
+export type QualityOverallResult = 'pass' | 'needs_action' | 'fail';
+
+export interface ProductQualityCheck {
+  id: number;
+  checkCode: string;
+  departmentId: number;
+  departmentName: string;
+  productId: number;
+  productName: string;
+  productUnit: string;
+  productionPlanId: number | null;
+  planNumber: string | null;
+  checkDate: string;
+  checkTime: string;
+  recipeAdherence: QualityCriterionResult;
+  tasteConsistency: QualityCriterionResult;
+  donenessPresentation: QualityCriterionResult;
+  specCompliance: QualityCriterionResult;
+  overallResult: QualityOverallResult;
+  requiredAction: string;
+  notes: string;
+  checkedByUserId: number;
+  checkedByName: string;
+  linkedViolationId: number | null;
+  createdAt: string;
+}
+
+export type ViolationSeverity = 'low' | 'medium' | 'high' | 'critical';
+
+export type ViolationStatus = 'open' | 'in_progress' | 'pending_reinspection' | 'closed';
+
+export type ViolationSourceType =
+  | 'temperature_log'
+  | 'hygiene_inspection'
+  | 'product_quality_check'
+  | 'report'
+  | 'manual';
+
+export type ReinspectionResult = 'passed' | 'failed' | 'partial';
+
+export interface FoodSafetyViolation {
+  id: number;
+  violationCode: string;
+  departmentId: number;
+  departmentName: string;
+  sourceType: ViolationSourceType;
+  sourceId: number | null;
+  reportId: number | null;
+  reportNumber: string | null;
+  correctiveActionId: number | null;
+  correctiveActionCode: string | null;
+  correctiveActionStatus: CorrectiveActionStatus | null;
+  correctiveActionTargetDate: string | null;
+  correctiveActionResponsible: string | null;
+  correctiveActionRequired: string | null;
+  correctiveActionFollowupNotes: string | null;
+  violationDate: string;
+  title: string;
+  description: string;
+  severity: ViolationSeverity;
+  status: ViolationStatus;
+  followupNotes: string;
+  reinspectionDate: string | null;
+  reinspectionResult: ReinspectionResult | null;
+  reinspectionNotes: string;
+  verifiedByUserId: number | null;
+  verifiedByName: string;
+  closedAt: string | null;
+  createdByUserId: number;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FoodSafetyPolicyConfig {
+  defaultUnit: string;
+  requireHygieneCheckDaily: boolean;
+  dailyCutoffTime: string;
+}
+
+export interface FoodSafetyDepartmentSummaryRow {
+  departmentId: number;
+  departmentName: string;
+  expectedDailyTempChecks: number;
+  completedTodayTempChecks: number;
+  overdueTempChecks: number;
+  tempLogsCount: number;
+  outOfRangeTempCount: number;
+  unconfiguredTempCount: number;
+  hygieneInspectionsCount: number;
+  hygieneCompliantCount: number;
+  productQualityChecksCount: number;
+  productQualityPassCount: number;
+  openViolationsCount: number;
+  pendingReinspectionCount: number;
+  closedViolationsCount: number;
+  needsFollowup: boolean;
+  compliancePercentage: number | null;
+}
+
+export interface FoodSafetyDashboardSummary {
+  date: string;
+  range: 'daily' | 'weekly';
+  fromDate: string;
+  toDate: string;
+  kpis: {
+    expectedDailyTempChecks: number;
+    completedTodayTempChecks: number;
+    overdueTempChecksCount: number;
+    totalTempLogsInRange: number;
+    outOfRangeTempLogsCount: number;
+    unconfiguredTempLogsCount: number;
+    totalHygieneInspectionsInRange: number;
+    nonCompliantHygieneCount: number;
+    totalProductQualityChecksInRange: number;
+    failedProductQualityCount: number;
+    openViolationsCount: number;
+    pendingReinspectionCount: number;
+    closedViolationsInRangeCount: number;
+    criticalOpenViolationsCount: number;
+    compliancePercentage: number | null;
+  };
+  departmentRows: FoodSafetyDepartmentSummaryRow[];
+  recentOutOfRangeTemps: TemperatureLog[];
+  openViolations: FoodSafetyViolation[];
+}
+
+
+

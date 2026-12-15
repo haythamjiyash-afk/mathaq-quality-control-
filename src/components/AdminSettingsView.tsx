@@ -14,14 +14,28 @@ import type {
   AuthUser,
   Department,
   EvaluationCriterion,
+  FoodSafetyPolicyConfig,
+  HygieneCategory,
+  HygieneChecklistTemplate,
+  Product,
   SupervisorSummary,
   SystemSettings,
+  TemperatureCheckpoint,
+  TemperatureCheckpointCategory,
   UserRole,
 } from '../../shared/types';
 import { apiRequest } from '../lib/api';
+import { HYGIENE_CATEGORY_AR, TEMP_CATEGORY_AR } from '../lib/exportUtils';
 import { EmployeeManagementView } from './EmployeeManagementView';
 
-type AdminTab = 'departments' | 'employees' | 'users' | 'settings' | 'backup';
+export type AdminTab =
+  | 'departments'
+  | 'products'
+  | 'food_safety'
+  | 'employees'
+  | 'users'
+  | 'settings'
+  | 'backup';
 
 const DEFAULT_ADMIN_USER: AuthUser = {
   id: 1,
@@ -32,13 +46,58 @@ const DEFAULT_ADMIN_USER: AuthUser = {
   isActive: true,
 };
 
-export const AdminSettingsView: React.FC<{ user?: AuthUser }> = ({ user }) => {
-  const [tab, setTab] = useState<AdminTab>('departments');
+export const AdminSettingsView: React.FC<{ user?: AuthUser; initialTab?: AdminTab }> = ({
+  user,
+  initialTab = 'departments',
+}) => {
+  const [tab, setTab] = useState<AdminTab>(initialTab);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [supervisors, setSupervisors] = useState<SupervisorSummary[]>([]);
   const [users, setUsers] = useState<any[]>([]);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+
+  // Products Management State
+  const [products, setProducts] = useState<Product[]>([]);
+  const [productDeptFilter, setProductDeptFilter] = useState<string>('');
+  const [newProdDeptId, setNewProdDeptId] = useState<string>('');
+  const [newProdName, setNewProdName] = useState('');
+  const [newProdUnit, setNewProdUnit] = useState('');
+  const [newProdCode, setNewProdCode] = useState('');
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+
+  // Food Safety Settings State (Admin-only configurable policy, checkpoints, hygiene templates)
+  const [fsPolicy, setFsPolicy] = useState<FoodSafetyPolicyConfig>({
+    defaultUnit: '°C',
+    requireHygieneCheckDaily: true,
+    dailyCutoffTime: '',
+  });
+  const [checkpoints, setCheckpoints] = useState<TemperatureCheckpoint[]>([]);
+  const [cpDeptFilter, setCpDeptFilter] = useState<string>('');
+  const [newCpDeptId, setNewCpDeptId] = useState<string>('');
+  const [newCpName, setNewCpName] = useState('');
+  const [newCpCategory, setNewCpCategory] = useState<TemperatureCheckpointCategory>('chiller');
+  const [newCpMinLimit, setNewCpMinLimit] = useState('');
+  const [newCpMaxLimit, setNewCpMaxLimit] = useState('');
+  const [newCpUnit, setNewCpUnit] = useState('°C');
+  const [newCpExpectedPerDay, setNewCpExpectedPerDay] = useState('1');
+  const [editingCheckpoint, setEditingCheckpoint] = useState<{
+    id: number;
+    name: string;
+    category: TemperatureCheckpointCategory;
+    minLimit: string;
+    maxLimit: string;
+    unit: string;
+    expectedChecksPerDay: string;
+    isActive: boolean;
+  } | null>(null);
+
+  const [hygieneTemplates, setHygieneTemplates] = useState<HygieneChecklistTemplate[]>([]);
+  const [newTplDeptId, setNewTplDeptId] = useState<string>('');
+  const [newTplCategory, setNewTplCategory] = useState<HygieneCategory>('surfaces_equipment');
+  const [newTplTitle, setNewTplTitle] = useState('');
+  const [newTplOrder, setNewTplOrder] = useState('1');
+  const [editingTemplate, setEditingTemplate] = useState<HygieneChecklistTemplate | null>(null);
 
   // Criteria Management State
   const [selectedDeptId, setSelectedDeptId] = useState<number | null>(null);
@@ -69,13 +128,22 @@ export const AdminSettingsView: React.FC<{ user?: AuthUser }> = ({ user }) => {
 
   const loadAll = async () => {
     try {
-      const [deptRes, supRes, usrRes, setRes, logRes] = await Promise.all([
-        apiRequest<{ departments?: Department[] }>('/api/departments?includeInactive=true'),
-        apiRequest<{ supervisors?: SupervisorSummary[] }>('/api/supervisors'),
-        apiRequest<{ users?: any[]; accounts?: any[] }>('/api/admin/users'),
-        apiRequest<{ settings?: SystemSettings | null }>('/api/settings'),
-        apiRequest<{ logs?: AuditLogEntry[] }>('/api/admin/audit-logs'),
-      ]);
+      const [deptRes, supRes, usrRes, setRes, logRes, prodRes, fsPolRes, fsCpRes, fsTplRes] =
+        await Promise.all([
+          apiRequest<{ departments?: Department[] }>('/api/departments?includeInactive=true'),
+          apiRequest<{ supervisors?: SupervisorSummary[] }>('/api/supervisors'),
+          apiRequest<{ users?: any[]; accounts?: any[] }>('/api/admin/users'),
+          apiRequest<{ settings?: SystemSettings | null }>('/api/settings'),
+          apiRequest<{ logs?: AuditLogEntry[] }>('/api/admin/audit-logs'),
+          apiRequest<{ products?: Product[] }>('/api/products?includeInactive=true'),
+          apiRequest<{ policy?: FoodSafetyPolicyConfig }>('/api/food-safety/policy'),
+          apiRequest<{ checkpoints?: TemperatureCheckpoint[] }>(
+            '/api/food-safety/checkpoints?includeInactive=true'
+          ),
+          apiRequest<{ templates?: HygieneChecklistTemplate[] }>(
+            '/api/food-safety/hygiene-templates?includeInactive=true'
+          ),
+        ]);
 
       const safeDepts = Array.isArray(deptRes?.departments) ? deptRes.departments : [];
       const safeSups = Array.isArray(supRes?.supervisors) ? supRes.supervisors : [];
@@ -85,15 +153,29 @@ export const AdminSettingsView: React.FC<{ user?: AuthUser }> = ({ user }) => {
         ? usrRes.accounts
         : [];
       const safeLogs = Array.isArray(logRes?.logs) ? logRes.logs : [];
+      const safeProds = Array.isArray(prodRes?.products) ? prodRes.products : [];
 
       setDepartments(safeDepts);
       setSupervisors(safeSups);
       setUsers(rawUsers);
       setSettings(setRes?.settings ?? null);
       setAuditLogs(safeLogs);
+      setProducts(safeProds);
+      if (fsPolRes?.policy) {
+        setFsPolicy(fsPolRes.policy);
+        setNewCpUnit(fsPolRes.policy.defaultUnit || '°C');
+      }
+      setCheckpoints(Array.isArray(fsCpRes?.checkpoints) ? fsCpRes.checkpoints : []);
+      setHygieneTemplates(Array.isArray(fsTplRes?.templates) ? fsTplRes.templates : []);
 
       if (!selectedDeptId && safeDepts.length > 0) {
         setSelectedDeptId(safeDepts[0].id);
+      }
+      if (!newProdDeptId && safeDepts.length > 0) {
+        setNewProdDeptId(String(safeDepts[0].id));
+      }
+      if (!newCpDeptId && safeDepts.length > 0) {
+        setNewCpDeptId(String(safeDepts[0].id));
       }
     } catch (err: any) {
       setError(err?.message || 'تعذر تحميل بيانات الإدارة');
@@ -117,13 +199,195 @@ export const AdminSettingsView: React.FC<{ user?: AuthUser }> = ({ user }) => {
   }, []);
 
   useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
     if (selectedDeptId) loadCriteria(selectedDeptId);
   }, [selectedDeptId]);
+
+  const handleCreateProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newProdDeptId || !newProdName.trim()) return;
+    try {
+      await apiRequest('/api/products', {
+        method: 'POST',
+        body: JSON.stringify({
+          departmentId: Number(newProdDeptId),
+          name: newProdName.trim(),
+          unit: newProdUnit.trim(),
+          code: newProdCode.trim(),
+        }),
+      });
+      setNewProdName('');
+      setNewProdUnit('');
+      setNewProdCode('');
+      await loadAll();
+      notifySuccess('تم إضافة المنتج بنجاح');
+    } catch (err: any) {
+      setError(err?.message || 'تعذر إضافة المنتج');
+    }
+  };
+
+  const handleSaveProductEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProduct) return;
+    try {
+      await apiRequest(`/api/products/${editingProduct.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          departmentId: editingProduct.departmentId,
+          name: editingProduct.name.trim(),
+          unit: editingProduct.unit.trim(),
+          code: editingProduct.code.trim(),
+          isActive: editingProduct.isActive,
+        }),
+      });
+      setEditingProduct(null);
+      await loadAll();
+      notifySuccess('تم تحديث بيانات المنتج');
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تحديث بيانات المنتج');
+    }
+  };
+
+  const handleToggleProductActive = async (prod: Product) => {
+    try {
+      await apiRequest(`/api/products/${prod.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ isActive: !prod.isActive }),
+      });
+      await loadAll();
+      notifySuccess(`تم ${prod.isActive ? 'إيقاف' : 'تفعيل'} المنتج ${prod.name}`);
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تحديث حالة المنتج');
+    }
+  };
 
   const notifySuccess = (msg: string) => {
     setError(null);
     setMessage(msg);
     setTimeout(() => setMessage(null), 4000);
+  };
+
+  const handleSaveFoodSafetyPolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await apiRequest<{ policy: FoodSafetyPolicyConfig }>('/api/food-safety/policy', {
+        method: 'PUT',
+        body: JSON.stringify(fsPolicy),
+      });
+      if (res?.policy) setFsPolicy(res.policy);
+      notifySuccess('تم حفظ سياسة سلامة الغذاء والجودة');
+    } catch (err: any) {
+      setError(err?.message || 'تعذر حفظ سياسة سلامة الغذاء');
+    }
+  };
+
+  const handleCreateCheckpoint = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCpDeptId || !newCpName.trim()) return;
+    try {
+      await apiRequest('/api/food-safety/checkpoints', {
+        method: 'POST',
+        body: JSON.stringify({
+          departmentId: Number(newCpDeptId),
+          name: newCpName.trim(),
+          category: newCpCategory,
+          minLimit: newCpMinLimit.trim() === '' ? null : Number(newCpMinLimit),
+          maxLimit: newCpMaxLimit.trim() === '' ? null : Number(newCpMaxLimit),
+          unit: newCpUnit.trim() || fsPolicy.defaultUnit || '°C',
+          expectedChecksPerDay: Number(newCpExpectedPerDay) || 1,
+        }),
+      });
+      setNewCpName('');
+      setNewCpMinLimit('');
+      setNewCpMaxLimit('');
+      await loadAll();
+      notifySuccess('تمت إضافة نقطة قياس الحرارة بنجاح');
+    } catch (err: any) {
+      setError(err?.message || 'تعذر إضافة نقطة قياس الحرارة');
+    }
+  };
+
+  const handleSaveCheckpointEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCheckpoint) return;
+    try {
+      await apiRequest(`/api/food-safety/checkpoints/${editingCheckpoint.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: editingCheckpoint.name.trim(),
+          category: editingCheckpoint.category,
+          minLimit: editingCheckpoint.minLimit.trim() === '' ? null : Number(editingCheckpoint.minLimit),
+          maxLimit: editingCheckpoint.maxLimit.trim() === '' ? null : Number(editingCheckpoint.maxLimit),
+          unit: editingCheckpoint.unit.trim() || '°C',
+          expectedChecksPerDay: Number(editingCheckpoint.expectedChecksPerDay) || 0,
+          isActive: editingCheckpoint.isActive,
+        }),
+      });
+      setEditingCheckpoint(null);
+      await loadAll();
+      notifySuccess('تم تحديث نقطة قياس الحرارة وحدودها');
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تحديث نقطة قياس الحرارة');
+    }
+  };
+
+  const handleToggleCheckpointActive = async (cp: TemperatureCheckpoint) => {
+    try {
+      await apiRequest(`/api/food-safety/checkpoints/${cp.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ isActive: !cp.isActive }),
+      });
+      await loadAll();
+      notifySuccess(`تم ${cp.isActive ? 'إيقاف' : 'تفعيل'} نقطة القياس ${cp.name}`);
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تحديث حالة نقطة القياس');
+    }
+  };
+
+  const handleCreateHygieneTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTplTitle.trim()) return;
+    try {
+      await apiRequest('/api/food-safety/hygiene-templates', {
+        method: 'POST',
+        body: JSON.stringify({
+          departmentId: newTplDeptId ? Number(newTplDeptId) : null,
+          category: newTplCategory,
+          title: newTplTitle.trim(),
+          sortOrder: Number(newTplOrder) || 1,
+        }),
+      });
+      setNewTplTitle('');
+      await loadAll();
+      notifySuccess('تم إضافة بند فحص النظافة');
+    } catch (err: any) {
+      setError(err?.message || 'تعذر إضافة بند فحص النظافة');
+    }
+  };
+
+  const handleSaveTemplateEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTemplate) return;
+    try {
+      await apiRequest(`/api/food-safety/hygiene-templates/${editingTemplate.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          departmentId: editingTemplate.departmentId,
+          category: editingTemplate.category,
+          title: editingTemplate.title.trim(),
+          sortOrder: editingTemplate.sortOrder,
+          isActive: editingTemplate.isActive,
+        }),
+      });
+      setEditingTemplate(null);
+      await loadAll();
+      notifySuccess('تم تحديث بند فحص النظافة');
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تحديث بند فحص النظافة');
+    }
   };
 
   const handleCreateDept = async (e: React.FormEvent) => {
@@ -365,6 +629,8 @@ export const AdminSettingsView: React.FC<{ user?: AuthUser }> = ({ user }) => {
         {(
           [
             { id: 'departments', label: 'الأقسام والمعايير' },
+            { id: 'products', label: 'المنتجات' },
+            { id: 'food_safety', label: 'سلامة الغذاء والجودة' },
             { id: 'employees', label: 'إدارة الموظفين' },
             { id: 'users', label: 'المستخدمون والمشرفون' },
             { id: 'settings', label: 'إعدادات التقييم والتصنيف' },
@@ -394,6 +660,790 @@ export const AdminSettingsView: React.FC<{ user?: AuthUser }> = ({ user }) => {
       {error && (
         <div className="rounded-xl border border-[#9E1B2B]/30 bg-[#FDEEEF] px-4 py-3 text-xs font-semibold text-[#9E1B2B]">
           {error}
+        </div>
+      )}
+
+      {tab === 'food_safety' && (
+        <div className="space-y-6">
+          {/* 1. Policy Config */}
+          <form
+            onSubmit={handleSaveFoodSafetyPolicy}
+            className="bg-white rounded-xl border border-[#E6DCC8] p-5 space-y-4 shadow-xs"
+          >
+            <div>
+              <h2 className="text-sm font-bold text-[#3B1E10]">سياسة سلامة الغذاء والجودة العامة</h2>
+              <p className="text-[11px] text-[#6B4B3A] mt-0.5">
+                لا تُفرض أي حدود حرارية رقمية افتراضياً في النظام؛ تُضبط جميع الحدود لكل نقطة قياس أدناه وفق سياسة المنشأة.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#4A200D] mb-1">
+                  وحدة القياس الافتراضية
+                </label>
+                <input
+                  type="text"
+                  value={fsPolicy.defaultUnit}
+                  onChange={(e) => setFsPolicy({ ...fsPolicy, defaultUnit: e.target.value })}
+                  className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#4A200D] mb-1">
+                  وقت القطع اليومي للمتابعة (اختياري)
+                </label>
+                <input
+                  type="time"
+                  value={fsPolicy.dailyCutoffTime}
+                  onChange={(e) => setFsPolicy({ ...fsPolicy, dailyCutoffTime: e.target.value })}
+                  className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs font-mono-num"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-xs font-semibold text-[#4A200D] py-2">
+                <input
+                  type="checkbox"
+                  checked={fsPolicy.requireHygieneCheckDaily}
+                  onChange={(e) =>
+                    setFsPolicy({ ...fsPolicy, requireHygieneCheckDaily: e.target.checked })
+                  }
+                />
+                <span>طلب فحص نظافة يومي للأقسام</span>
+              </label>
+            </div>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#9E1B2B] px-5 py-2 text-xs font-semibold text-white hover:bg-[#7F1422]"
+            >
+              <Save className="w-4 h-4 text-[#E5A93B]" />
+              <span>حفظ السياسة</span>
+            </button>
+          </form>
+
+          {/* 2. Temperature Checkpoints */}
+          <form
+            onSubmit={handleCreateCheckpoint}
+            className="bg-white rounded-xl border border-[#E6DCC8] p-5 space-y-4 shadow-xs"
+          >
+            <div>
+              <h2 className="text-sm font-bold text-[#3B1E10]">إضافة نقطة قياس حرارة (ثلاجة / حفظ / تسخين)</h2>
+              <p className="text-[11px] text-[#6B4B3A] mt-0.5">
+                اترك الحد الأدنى والحد الأقصى فارغين إذا لم تُعتمد الحدود بعد (ستظهر بحالة «غير مضبوط بعد»).
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              <select
+                required
+                value={newCpDeptId}
+                onChange={(e) => setNewCpDeptId(e.target.value)}
+                className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs"
+              >
+                <option value="">-- اختر القسم --</option>
+                {safeDepartments
+                  .filter((d) => d.isActive)
+                  .map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+              </select>
+              <input
+                type="text"
+                required
+                value={newCpName}
+                onChange={(e) => setNewCpName(e.target.value)}
+                placeholder="اسم النقطة / الجهاز..."
+                className="rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs"
+              />
+              <select
+                value={newCpCategory}
+                onChange={(e) => setNewCpCategory(e.target.value as TemperatureCheckpointCategory)}
+                className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs"
+              >
+                {Object.entries(TEMP_CATEGORY_AR).map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="number"
+                step="0.1"
+                value={newCpMinLimit}
+                onChange={(e) => setNewCpMinLimit(e.target.value)}
+                placeholder="الحد الأدنى (اختياري)"
+                className="rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs font-mono-num"
+              />
+              <input
+                type="number"
+                step="0.1"
+                value={newCpMaxLimit}
+                onChange={(e) => setNewCpMaxLimit(e.target.value)}
+                placeholder="الحد الأقصى (اختياري)"
+                className="rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs font-mono-num"
+              />
+              <input
+                type="number"
+                min={0}
+                max={24}
+                value={newCpExpectedPerDay}
+                onChange={(e) => setNewCpExpectedPerDay(e.target.value)}
+                placeholder="الفحوصات اليومية المتوقعة"
+                className="rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs font-mono-num"
+              />
+            </div>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#9E1B2B] px-5 py-2 text-xs font-semibold text-white hover:bg-[#7F1422]"
+            >
+              <Plus className="w-4 h-4 text-[#E5A93B]" />
+              <span>إضافة نقطة القياس</span>
+            </button>
+          </form>
+
+          <div className="bg-white rounded-xl border border-[#E6DCC8] overflow-hidden shadow-xs">
+            <div className="px-4 py-3 border-b border-[#E6DCC8] flex flex-wrap items-center justify-between gap-3 bg-[#FAF7F0]">
+              <h3 className="text-sm font-bold text-[#3B1E10]">
+                نقاط قياس الحرارة المعرّفة ({checkpoints.filter((c) => !cpDeptFilter || String(c.departmentId) === cpDeptFilter).length})
+              </h3>
+              <select
+                value={cpDeptFilter}
+                onChange={(e) => setCpDeptFilter(e.target.value)}
+                className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-1.5 text-xs"
+              >
+                <option value="">جميع الأقسام</option>
+                {safeDepartments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-[#FAF7F0] text-[#4A200D] border-b border-[#E6DCC8]">
+                  <tr>
+                    <th className="py-3 px-4 font-semibold">نقطة القياس</th>
+                    <th className="py-3 px-4 font-semibold">القسم</th>
+                    <th className="py-3 px-4 font-semibold">التصنيف</th>
+                    <th className="py-3 px-4 font-semibold">الحدود المعتمدة</th>
+                    <th className="py-3 px-4 font-semibold">الفحوصات/يوم</th>
+                    <th className="py-3 px-4 font-semibold">الحالة</th>
+                    <th className="py-3 px-4 font-semibold text-center">إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F2ECE0]">
+                  {checkpoints.filter((c) => !cpDeptFilter || String(c.departmentId) === cpDeptFilter).length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-xs text-[#6B4B3A]">
+                        لا توجد نقاط قياس حرارة مسجلة بعد. أضف نقاط القياس من النموذج أعلاه.
+                      </td>
+                    </tr>
+                  ) : (
+                    checkpoints
+                      .filter((c) => !cpDeptFilter || String(c.departmentId) === cpDeptFilter)
+                      .map((cp) => (
+                        <tr key={cp.id} className="hover:bg-[#FAF7F0]/60">
+                          <td className="py-3 px-4 font-bold text-[#3B1E10]">{cp.name}</td>
+                          <td className="py-3 px-4 text-[#4A200D]">{cp.departmentName}</td>
+                          <td className="py-3 px-4 text-[#6B4B3A]">
+                            {TEMP_CATEGORY_AR[cp.category] || cp.category}
+                          </td>
+                          <td className="py-3 px-4 font-mono-num">
+                            {!cp.boundsConfigured ? (
+                              <span className="inline-block rounded-md bg-amber-50 border border-amber-300 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                                غير مضبوط بعد
+                              </span>
+                            ) : (
+                              <span className="font-semibold text-[#3B1E10]">
+                                {cp.minLimit !== null ? `من ${cp.minLimit}` : '—'}{' '}
+                                {cp.maxLimit !== null ? `إلى ${cp.maxLimit}` : ''} {cp.unit}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 font-mono-num">{cp.expectedChecksPerDay}</td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`text-xs font-semibold ${
+                                cp.isActive ? 'text-emerald-700' : 'text-[#9E1B2B]'
+                              }`}
+                            >
+                              {cp.isActive ? 'نشط' : 'موقوف'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-center space-x-2 space-x-reverse">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingCheckpoint({
+                                  id: cp.id,
+                                  name: cp.name,
+                                  category: cp.category,
+                                  minLimit: cp.minLimit !== null ? String(cp.minLimit) : '',
+                                  maxLimit: cp.maxLimit !== null ? String(cp.maxLimit) : '',
+                                  unit: cp.unit,
+                                  expectedChecksPerDay: String(cp.expectedChecksPerDay),
+                                  isActive: cp.isActive,
+                                })
+                              }
+                              className="rounded-md border border-[#D8CBB3] px-2.5 py-1 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0]"
+                            >
+                              تعديل
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCheckpointActive(cp)}
+                              className="rounded-md border border-[#D8CBB3] px-2.5 py-1 text-xs font-semibold text-[#6B4B3A] hover:bg-[#FAF7F0]"
+                            >
+                              {cp.isActive ? 'إيقاف' : 'تفعيل'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {editingCheckpoint && (
+            <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+              <form
+                onSubmit={handleSaveCheckpointEdit}
+                className="bg-white rounded-2xl border border-[#E6DCC8] max-w-lg w-full p-5 space-y-4 shadow-xl"
+              >
+                <h3 className="text-sm font-bold text-[#3B1E10]">تعديل نقطة قياس الحرارة</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="block font-semibold text-[#4A200D] mb-1">الاسم</label>
+                    <input
+                      type="text"
+                      required
+                      value={editingCheckpoint.name}
+                      onChange={(e) =>
+                        setEditingCheckpoint({ ...editingCheckpoint, name: e.target.value })
+                      }
+                      className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#4A200D] mb-1">التصنيف</label>
+                    <select
+                      value={editingCheckpoint.category}
+                      onChange={(e) =>
+                        setEditingCheckpoint({
+                          ...editingCheckpoint,
+                          category: e.target.value as TemperatureCheckpointCategory,
+                        })
+                      }
+                      className="w-full rounded-lg border border-[#D8CBB3] bg-white px-3 py-2"
+                    >
+                      {Object.entries(TEMP_CATEGORY_AR).map(([k, label]) => (
+                        <option key={k} value={k}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#4A200D] mb-1">
+                      الحد الأدنى (اتركه فارغاً لعدم التحديد)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={editingCheckpoint.minLimit}
+                      onChange={(e) =>
+                        setEditingCheckpoint({ ...editingCheckpoint, minLimit: e.target.value })
+                      }
+                      className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2 font-mono-num"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#4A200D] mb-1">
+                      الحد الأقصى (اتركه فارغاً لعدم التحديد)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={editingCheckpoint.maxLimit}
+                      onChange={(e) =>
+                        setEditingCheckpoint({ ...editingCheckpoint, maxLimit: e.target.value })
+                      }
+                      className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2 font-mono-num"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#4A200D] mb-1">الوحدة</label>
+                    <input
+                      type="text"
+                      value={editingCheckpoint.unit}
+                      onChange={(e) =>
+                        setEditingCheckpoint({ ...editingCheckpoint, unit: e.target.value })
+                      }
+                      className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2 font-mono-num"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#4A200D] mb-1">الفحوصات اليومية المتوقعة</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={24}
+                      value={editingCheckpoint.expectedChecksPerDay}
+                      onChange={(e) =>
+                        setEditingCheckpoint({
+                          ...editingCheckpoint,
+                          expectedChecksPerDay: e.target.value,
+                        })
+                      }
+                      className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2 font-mono-num"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingCheckpoint(null)}
+                    className="rounded-lg border border-[#D8CBB3] px-4 py-2 text-xs font-semibold text-[#4A200D]"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-[#9E1B2B] px-5 py-2 text-xs font-semibold text-white hover:bg-[#7F1422]"
+                  >
+                    حفظ التعديلات
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* 3. Hygiene Templates */}
+          <form
+            onSubmit={handleCreateHygieneTemplate}
+            className="bg-white rounded-xl border border-[#E6DCC8] p-5 space-y-4 shadow-xs"
+          >
+            <div>
+              <h2 className="text-sm font-bold text-[#3B1E10]">إدارة بنود قوائم فحص النظافة</h2>
+              <p className="text-[11px] text-[#6B4B3A] mt-0.5">
+                أضف بنود الفحص ضمن المحاور الأربعة (عامة لجميع الأقسام أو مخصصة لقسم معين).
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <select
+                value={newTplDeptId}
+                onChange={(e) => setNewTplDeptId(e.target.value)}
+                className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs"
+              >
+                <option value="">عام لجميع الأقسام</option>
+                {safeDepartments
+                  .filter((d) => d.isActive)
+                  .map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+              </select>
+              <select
+                value={newTplCategory}
+                onChange={(e) => setNewTplCategory(e.target.value as HygieneCategory)}
+                className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs"
+              >
+                {Object.entries(HYGIENE_CATEGORY_AR).map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                required
+                value={newTplTitle}
+                onChange={(e) => setNewTplTitle(e.target.value)}
+                placeholder="عنوان بند الفحص..."
+                className="rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs"
+              />
+              <input
+                type="number"
+                min={1}
+                value={newTplOrder}
+                onChange={(e) => setNewTplOrder(e.target.value)}
+                placeholder="الترتيب"
+                className="rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs font-mono-num"
+              />
+            </div>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#9E1B2B] px-5 py-2 text-xs font-semibold text-white hover:bg-[#7F1422]"
+            >
+              <Plus className="w-4 h-4 text-[#E5A93B]" />
+              <span>إضافة بند فحص نظافة</span>
+            </button>
+          </form>
+
+          <div className="bg-white rounded-xl border border-[#E6DCC8] overflow-hidden shadow-xs">
+            <div className="px-4 py-3 border-b border-[#E6DCC8] bg-[#FAF7F0]">
+              <h3 className="text-sm font-bold text-[#3B1E10]">
+                بنود قوائم فحص النظافة المعتمدة ({hygieneTemplates.length})
+              </h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-[#FAF7F0] text-[#4A200D] border-b border-[#E6DCC8]">
+                  <tr>
+                    <th className="py-3 px-4 font-semibold">المحور</th>
+                    <th className="py-3 px-4 font-semibold">عنوان البند</th>
+                    <th className="py-3 px-4 font-semibold">النطاق</th>
+                    <th className="py-3 px-4 font-semibold">الترتيب</th>
+                    <th className="py-3 px-4 font-semibold">الحالة</th>
+                    <th className="py-3 px-4 font-semibold text-center">إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F2ECE0]">
+                  {hygieneTemplates.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-xs text-[#6B4B3A]">
+                        لا توجد بنود نظافة مسجلة بعد. أضف البنود من النموذج أعلاه.
+                      </td>
+                    </tr>
+                  ) : (
+                    hygieneTemplates.map((tpl) => (
+                      <tr key={tpl.id} className="hover:bg-[#FAF7F0]/60">
+                        <td className="py-3 px-4 font-semibold text-[#4A200D]">
+                          {HYGIENE_CATEGORY_AR[tpl.category] || tpl.category}
+                        </td>
+                        <td className="py-3 px-4 font-bold text-[#3B1E10]">{tpl.title}</td>
+                        <td className="py-3 px-4 text-[#6B4B3A]">{tpl.departmentName}</td>
+                        <td className="py-3 px-4 font-mono-num">{tpl.sortOrder}</td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`text-xs font-semibold ${
+                              tpl.isActive ? 'text-emerald-700' : 'text-[#9E1B2B]'
+                            }`}
+                          >
+                            {tpl.isActive ? 'نشط' : 'موقوف'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-center space-x-2 space-x-reverse">
+                          <button
+                            type="button"
+                            onClick={() => setEditingTemplate({ ...tpl })}
+                            className="rounded-md border border-[#D8CBB3] px-2.5 py-1 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0]"
+                          >
+                            تعديل
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiRequest(`/api/food-safety/hygiene-templates/${tpl.id}`, {
+                                method: 'PUT',
+                                body: JSON.stringify({ isActive: !tpl.isActive }),
+                              });
+                              await loadAll();
+                            }}
+                            className="rounded-md border border-[#D8CBB3] px-2.5 py-1 text-xs font-semibold text-[#6B4B3A] hover:bg-[#FAF7F0]"
+                          >
+                            {tpl.isActive ? 'إيقاف' : 'تفعيل'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {editingTemplate && (
+            <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+              <form
+                onSubmit={handleSaveTemplateEdit}
+                className="bg-white rounded-2xl border border-[#E6DCC8] max-w-md w-full p-5 space-y-4 shadow-xl text-xs"
+              >
+                <h3 className="text-sm font-bold text-[#3B1E10]">تعديل بند فحص النظافة</h3>
+                <select
+                  value={editingTemplate.category}
+                  onChange={(e) =>
+                    setEditingTemplate({
+                      ...editingTemplate,
+                      category: e.target.value as HygieneCategory,
+                    })
+                  }
+                  className="w-full rounded-lg border border-[#D8CBB3] bg-white px-3 py-2"
+                >
+                  {Object.entries(HYGIENE_CATEGORY_AR).map(([k, label]) => (
+                    <option key={k} value={k}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  required
+                  value={editingTemplate.title}
+                  onChange={(e) =>
+                    setEditingTemplate({ ...editingTemplate, title: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  value={editingTemplate.sortOrder}
+                  onChange={(e) =>
+                    setEditingTemplate({
+                      ...editingTemplate,
+                      sortOrder: Number(e.target.value) || 1,
+                    })
+                  }
+                  className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2 font-mono-num"
+                />
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingTemplate(null)}
+                    className="rounded-lg border border-[#D8CBB3] px-4 py-2 font-semibold text-[#4A200D]"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-[#9E1B2B] px-5 py-2 font-semibold text-white"
+                  >
+                    حفظ
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'products' && (
+        <div className="space-y-5">
+          <form
+            onSubmit={handleCreateProduct}
+            className="bg-white rounded-xl border border-[#E6DCC8] p-5 space-y-4 shadow-xs"
+          >
+            <div>
+              <h2 className="text-sm font-bold text-[#3B1E10]">إضافة منتج جديد لقسم تشغيلي</h2>
+              <p className="text-[11px] text-[#6B4B3A] mt-0.5">
+                تظهر المنتجات النشطة في وحدة تخطيط الإنتاج اليومي لاختيارها ضمن خطة كل قسم.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <select
+                required
+                value={newProdDeptId}
+                onChange={(e) => setNewProdDeptId(e.target.value)}
+                className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
+              >
+                <option value="">-- اختر القسم --</option>
+                {safeDepartments
+                  .filter((d) => d.isActive)
+                  .map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+              </select>
+              <input
+                type="text"
+                required
+                value={newProdName}
+                onChange={(e) => setNewProdName(e.target.value)}
+                placeholder="اسم المنتج..."
+                className="rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={newProdUnit}
+                onChange={(e) => setNewProdUnit(e.target.value)}
+                placeholder="وحدة القياس (حبة / كيلو / صحن...)"
+                className="rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={newProdCode}
+                onChange={(e) => setNewProdCode(e.target.value)}
+                placeholder="رمز المنتج (اختياري)"
+                className="rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs font-mono-num focus:border-[#9E1B2B] focus:outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#9E1B2B] px-5 py-2 text-xs font-semibold text-white hover:bg-[#7F1422]"
+            >
+              <Plus className="w-4 h-4 text-[#E5A93B]" />
+              <span>إضافة المنتج</span>
+            </button>
+          </form>
+
+          <div className="bg-white rounded-xl border border-[#E6DCC8] overflow-hidden shadow-xs">
+            <div className="px-4 py-3 border-b border-[#E6DCC8] flex flex-wrap items-center justify-between gap-3 bg-[#FAF7F0]">
+              <h3 className="text-sm font-bold text-[#3B1E10]">
+                قائمة المنتجات المعتمدة ({products.filter((p) => !productDeptFilter || String(p.departmentId) === productDeptFilter).length})
+              </h3>
+              <select
+                value={productDeptFilter}
+                onChange={(e) => setProductDeptFilter(e.target.value)}
+                className="rounded-lg border border-[#D8CBB3] bg-white px-3 py-1.5 text-xs focus:border-[#9E1B2B] focus:outline-none"
+              >
+                <option value="">جميع الأقسام</option>
+                {safeDepartments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-[#FAF7F0] text-[#4A200D] border-b border-[#E6DCC8]">
+                  <tr>
+                    <th className="py-3 px-4 font-semibold">اسم المنتج</th>
+                    <th className="py-3 px-4 font-semibold">القسم</th>
+                    <th className="py-3 px-4 font-semibold">وحدة القياس</th>
+                    <th className="py-3 px-4 font-semibold">الرمز</th>
+                    <th className="py-3 px-4 font-semibold">الحالة</th>
+                    <th className="py-3 px-4 font-semibold text-center">إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F2ECE0]">
+                  {products.filter((p) => !productDeptFilter || String(p.departmentId) === productDeptFilter).length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-xs text-[#6B4B3A]">
+                        لا توجد منتجات مسجلة بعد. أضف منتجات كل قسم من النموذج أعلاه لاستخدامها في خطط الإنتاج اليومية.
+                      </td>
+                    </tr>
+                  ) : (
+                    products
+                      .filter((p) => !productDeptFilter || String(p.departmentId) === productDeptFilter)
+                      .map((prod) => (
+                        <tr key={prod.id} className="hover:bg-[#FAF7F0]/60">
+                          <td className="py-3 px-4 font-bold text-[#3B1E10]">{prod.name}</td>
+                          <td className="py-3 px-4 text-[#4A200D]">{prod.departmentName}</td>
+                          <td className="py-3 px-4 text-[#6B4B3A]">{prod.unit || '—'}</td>
+                          <td className="py-3 px-4 font-mono-num text-[#6B4B3A]">{prod.code || '—'}</td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`text-xs font-semibold ${
+                                prod.isActive ? 'text-emerald-700' : 'text-[#9E1B2B]'
+                              }`}
+                            >
+                              {prod.isActive ? 'نشط' : 'موقوف'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-center space-x-2 space-x-reverse">
+                            <button
+                              type="button"
+                              onClick={() => setEditingProduct({ ...prod })}
+                              className="rounded-md border border-[#D8CBB3] px-2.5 py-1 text-xs font-semibold text-[#4A200D] hover:bg-[#FAF7F0]"
+                            >
+                              تعديل
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleProductActive(prod)}
+                              className="rounded-md border border-[#D8CBB3] px-2.5 py-1 text-xs font-semibold text-[#6B4B3A] hover:bg-[#FAF7F0]"
+                            >
+                              {prod.isActive ? 'إيقاف' : 'تفعيل'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {editingProduct && (
+            <div className="fixed inset-0 z-50 bg-[#2A150B]/65 backdrop-blur-sm flex items-center justify-center p-4">
+              <form
+                onSubmit={handleSaveProductEdit}
+                className="w-full max-w-lg bg-white rounded-2xl border border-[#E6DCC8] p-6 space-y-4 shadow-xl"
+              >
+                <h3 className="text-base font-bold font-display text-[#3B1E10]">
+                  تعديل المنتج: {editingProduct.name}
+                </h3>
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#4A200D] mb-1">القسم</label>
+                    <select
+                      value={editingProduct.departmentId}
+                      onChange={(e) =>
+                        setEditingProduct({ ...editingProduct, departmentId: Number(e.target.value) })
+                      }
+                      className="w-full rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs"
+                    >
+                      {safeDepartments.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#4A200D] mb-1">اسم المنتج</label>
+                    <input
+                      type="text"
+                      required
+                      value={editingProduct.name}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
+                      className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#4A200D] mb-1">وحدة القياس</label>
+                      <input
+                        type="text"
+                        value={editingProduct.unit}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, unit: e.target.value })}
+                        className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#4A200D] mb-1">الرمز</label>
+                      <input
+                        type="text"
+                        value={editingProduct.code}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, code: e.target.value })}
+                        className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs font-mono-num"
+                      />
+                    </div>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#4A200D]">
+                    <input
+                      type="checkbox"
+                      checked={editingProduct.isActive}
+                      onChange={(e) =>
+                        setEditingProduct({ ...editingProduct, isActive: e.target.checked })
+                      }
+                    />
+                    <span>المنتج نشط ومتاح في خطط الإنتاج</span>
+                  </label>
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingProduct(null)}
+                    className="rounded-lg border border-[#D8CBB3] px-4 py-2 text-xs font-semibold text-[#4A200D]"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-[#9E1B2B] px-5 py-2 text-xs font-semibold text-white hover:bg-[#7F1422]"
+                  >
+                    حفظ التعديلات
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
         </div>
       )}
 

@@ -23,6 +23,8 @@ import {
   isSystemBootstrapped,
   requireAuth,
   requireRole,
+  revokeAllSessions,
+  revokeSessionsForUser,
   setSessionCookie,
   verifyPassword,
 } from './auth.js';
@@ -34,6 +36,8 @@ import {
   writeAuditLog,
 } from './db.js';
 import { employeeRouter } from './employeeRoutes.js';
+import { foodSafetyRouter } from './foodSafetyRoutes.js';
+import { productionPlanningRouter } from './productionPlanningRoutes.js';
 
 export const apiRouter = express.Router();
 
@@ -181,31 +185,63 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
   const adminCreds = hashPassword(adminPassword.trim());
   const teamCreds = hashPassword(effectiveTeamPassword);
 
-  const tx = db.transaction(() => {
-    db.prepare(
-      `UPDATE users SET password_hash = ?, password_salt = ?, updated_at = datetime('now') WHERE role = 'admin'`
-    ).run(adminCreds.hash, adminCreds.salt);
-
-    db.prepare(
-      `UPDATE users SET password_hash = ?, password_salt = ?, updated_at = datetime('now') WHERE role != 'admin'`
-    ).run(teamCreds.hash, teamCreds.salt);
-  });
-  tx();
-
-  const adminUser = db
-    .prepare(
-      `SELECT u.id, u.username, u.full_name, u.role, u.is_active, s.id as supervisor_id
-       FROM users u LEFT JOIN supervisors s ON s.user_id = u.id
-       WHERE u.role = 'admin' LIMIT 1`
-    )
-    .get() as {
+  let adminUser: {
     id: number;
     username: string;
     full_name: string;
     role: UserRole;
     is_active: number;
     supervisor_id: number | null;
-  };
+  } | undefined;
+
+  try {
+    const tx = db.transaction(() => {
+      if (isSystemBootstrapped()) {
+        throw new Error('ALREADY_BOOTSTRAPPED');
+      }
+
+      const activeAdmin = db
+        .prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1 LIMIT 1`)
+        .get() as { id: number } | undefined;
+      if (!activeAdmin) {
+        throw new Error('NO_ACTIVE_ADMIN');
+      }
+
+      db.prepare(
+        `UPDATE users SET password_hash = ?, password_salt = ?, updated_at = datetime('now') WHERE role = 'admin'`
+      ).run(adminCreds.hash, adminCreds.salt);
+
+      db.prepare(
+        `UPDATE users SET password_hash = ?, password_salt = ?, updated_at = datetime('now') WHERE role != 'admin'`
+      ).run(teamCreds.hash, teamCreds.salt);
+
+      db.prepare(
+        `INSERT INTO system_settings (key, value_json, updated_at) VALUES ('bootstrap_locked', 'true', datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = datetime('now')`
+      ).run();
+    });
+    tx();
+
+    adminUser = db
+      .prepare(
+        `SELECT u.id, u.username, u.full_name, u.role, u.is_active, s.id as supervisor_id
+         FROM users u LEFT JOIN supervisors s ON s.user_id = u.id
+         WHERE u.role = 'admin' AND u.is_active = 1 LIMIT 1`
+      )
+      .get() as typeof adminUser;
+  } catch (err: any) {
+    if (err?.message === 'ALREADY_BOOTSTRAPPED') {
+      res.status(409).json({ error: 'تم تفعيل النظام مسبقًا. يرجى تسجيل الدخول.' });
+      return;
+    }
+    res.status(409).json({ error: 'تعذر إتمام التفعيل الأولي لعدم توفر حساب مدير نظام نشط.' });
+    return;
+  }
+
+  if (!adminUser) {
+    res.status(409).json({ error: 'تعذر إتمام التفعيل الأولي لعدم توفر حساب مدير نظام نشط.' });
+    return;
+  }
 
   const session = createSessionForUser(adminUser.id);
   setSessionCookie(res, session.rawToken);
@@ -2831,6 +2867,9 @@ apiRouter.put('/admin/users/:id', requireAuth, requireRole('admin'), (req: Authe
         }
       }
     }
+    if (!nextActive || (password && password.length >= 6) || nextRole !== existing.role) {
+      revokeSessionsForUser(userId);
+    }
   });
   tx();
 
@@ -2938,6 +2977,10 @@ apiRouter.get('/admin/backup', requireAuth, requireRole('admin'), (req: Authenti
     'departments',
     'department_supervisors',
     'evaluation_criteria',
+    'products',
+    'production_plans',
+    'production_plan_items',
+    'production_plan_revisions',
     'reports',
     'approval_logs',
     'criteria_snapshots',
@@ -2945,6 +2988,13 @@ apiRouter.get('/admin/backup', requireAuth, requireRole('admin'), (req: Authenti
     'report_attachments',
     'report_notes',
     'corrective_actions',
+    'temperature_checkpoints',
+    'temperature_logs',
+    'hygiene_checklist_templates',
+    'hygiene_inspections',
+    'hygiene_inspection_items',
+    'product_quality_checks',
+    'food_safety_violations',
     'employees',
     'employee_transfers',
     'employee_attendance',
@@ -2958,7 +3008,15 @@ apiRouter.get('/admin/backup', requireAuth, requireRole('admin'), (req: Authenti
 
   const payload: Record<string, unknown[]> = {};
   for (const t of tables) {
-    payload[t] = db.prepare(`SELECT * FROM ${t}`).all();
+    if (t === 'users') {
+      payload[t] = db
+        .prepare(
+          `SELECT id, username, full_name, role, is_active, created_at, updated_at FROM users`
+        )
+        .all();
+    } else {
+      payload[t] = db.prepare(`SELECT * FROM ${t}`).all();
+    }
   }
 
   writeAuditLog({
@@ -2968,7 +3026,7 @@ apiRouter.get('/admin/backup', requireAuth, requireRole('admin'), (req: Authenti
     action: 'EXPORT_BACKUP',
     entityType: 'system',
     entityId: 'backup',
-    details: 'تصدير نسخة احتياطية كاملة للنظام',
+    details: 'تصدير نسخة احتياطية للنظام (بدون تجزئات كلمات المرور)',
   });
 
   res.json({
@@ -2980,42 +3038,256 @@ apiRouter.get('/admin/backup', requireAuth, requireRole('admin'), (req: Authenti
 });
 
 apiRouter.post('/admin/restore', requireAuth, requireRole('admin'), (req: AuthenticatedRequest, res) => {
+  if (!req.user || req.user.role !== 'admin') {
+    res.status(403).json({ error: 'ليس لديك صلاحية لتنفيذ هذا الإجراء' });
+    return;
+  }
+
   const { backupVersion, data } = req.body as {
     backupVersion?: number;
     data?: Record<string, any[]>;
   };
 
-  if (backupVersion !== 1 || !data || !Array.isArray(data.users) || !Array.isArray(data.departments)) {
-    res.status(400).json({ error: 'ملف النسخة الاحتياطية غير صالح أو تالف' });
+  if (
+    backupVersion !== 1 ||
+    !data ||
+    typeof data !== 'object' ||
+    Array.isArray(data) ||
+    !Array.isArray(data.users) ||
+    data.users.length === 0 ||
+    !Array.isArray(data.departments)
+  ) {
+    res.status(400).json({ error: 'ملف النسخة الاحتياطية غير صالح أو يفتقر لبيانات المستخدمين والأقسام' });
     return;
   }
+
+  const foodSafetyTables = [
+    'food_safety_violations',
+    'product_quality_checks',
+    'hygiene_inspection_items',
+    'hygiene_inspections',
+    'hygiene_checklist_templates',
+    'temperature_logs',
+    'temperature_checkpoints',
+  ] as const;
+
+  const planningTables = [
+    'production_plan_revisions',
+    'production_plan_items',
+    'production_plans',
+    'products',
+  ] as const;
+
+  const coreClearOrder = [
+    'employee_incentives',
+    'employee_evaluation_revisions',
+    'employee_evaluation_scores',
+    'employee_evaluations',
+    'employee_attendance',
+    'employee_transfers',
+    'employees',
+    'approval_logs',
+    'report_attachments',
+    'report_scores',
+    'criteria_snapshots',
+    'report_notes',
+    'corrective_actions',
+    'reports',
+    'evaluation_criteria',
+    'department_supervisors',
+    'departments',
+    'supervisors',
+    'audit_logs',
+    'system_settings',
+    'users',
+  ];
+
+  const allAllowedTables = [...foodSafetyTables, ...planningTables, ...coreClearOrder];
+
+  for (const tbl of allAllowedTables) {
+    const tblData = data[tbl];
+    if (tblData !== undefined && !Array.isArray(tblData)) {
+      res.status(400).json({ error: `بنية جدول (${tbl}) في النسخة الاحتياطية غير صالحة` });
+      return;
+    }
+    if (Array.isArray(tblData)) {
+      for (const row of tblData) {
+        if (!row || typeof row !== 'object' || Array.isArray(row)) {
+          res.status(400).json({ error: `يحتوي جدول (${tbl}) على سجل غير صالح` });
+          return;
+        }
+      }
+    }
+  }
+
+  // Legacy backup compatibility: if the backup omits food safety tables,
+  // preserve current food safety & quality records rather than clearing them.
+  const foodSafetyClearOrder: string[] = [];
+  if (data.food_safety_violations !== undefined) {
+    foodSafetyClearOrder.push('food_safety_violations');
+  }
+  if (data.product_quality_checks !== undefined) {
+    foodSafetyClearOrder.push('product_quality_checks');
+  }
+  if (data.hygiene_inspections !== undefined || data.hygiene_inspection_items !== undefined) {
+    foodSafetyClearOrder.push('hygiene_inspection_items');
+  }
+  if (data.hygiene_inspections !== undefined) {
+    foodSafetyClearOrder.push('hygiene_inspections');
+  }
+  if (data.hygiene_checklist_templates !== undefined) {
+    foodSafetyClearOrder.push('hygiene_checklist_templates');
+  }
+  if (data.temperature_checkpoints !== undefined || data.temperature_logs !== undefined) {
+    foodSafetyClearOrder.push('temperature_logs');
+  }
+  if (data.temperature_checkpoints !== undefined) {
+    foodSafetyClearOrder.push('temperature_checkpoints');
+  }
+
+  // Legacy backup compatibility: if the backup omits all production planning tables,
+  // preserve current products/plans/items/revisions rather than clearing them.
+  let planningClearOrder: string[] = [];
+  if (data.products !== undefined) {
+    planningClearOrder = [
+      'production_plan_revisions',
+      'production_plan_items',
+      'production_plans',
+      'products',
+    ];
+  } else if (data.production_plans !== undefined) {
+    planningClearOrder = [
+      'production_plan_revisions',
+      'production_plan_items',
+      'production_plans',
+    ];
+  } else {
+    if (data.production_plan_revisions !== undefined) {
+      planningClearOrder.push('production_plan_revisions');
+    }
+    if (data.production_plan_items !== undefined) {
+      planningClearOrder.push('production_plan_items');
+    }
+  }
+
+  const preserveExistingFoodSafetyData = foodSafetyClearOrder.length === 0;
+  const preserveExistingPlanningData = planningClearOrder.length === 0;
+  const clearOrder = [...foodSafetyClearOrder, ...planningClearOrder, ...coreClearOrder];
+
+  const allowedRoles = new Set<UserRole>(['admin', 'production_manager', 'supervisor', 'hr']);
+  const existingCredsByUsername = new Map<string, { password_hash: string; password_salt: string }>();
+  const existingUsers = db
+    .prepare(`SELECT username, password_hash, password_salt FROM users`)
+    .all() as Array<{ username: string; password_hash: string; password_salt: string }>;
+  for (const u of existingUsers) {
+    existingCredsByUsername.set(u.username, {
+      password_hash: u.password_hash || '',
+      password_salt: u.password_salt || '',
+    });
+  }
+
+  const resolvedUserCredsByUsername = new Map<string, { hash: string; salt: string }>();
+  const seenUsernames = new Set<string>();
+  let activeAdminCount = 0;
+
+  for (const rawUser of data.users) {
+    const username = typeof rawUser.username === 'string' ? rawUser.username.trim() : '';
+    const fullName = typeof rawUser.full_name === 'string' ? rawUser.full_name.trim() : '';
+    const role = typeof rawUser.role === 'string' ? (rawUser.role as UserRole) : ('' as UserRole);
+    const isActive = rawUser.is_active === undefined ? true : Boolean(Number(rawUser.is_active));
+
+    if (!username || !fullName || !allowedRoles.has(role)) {
+      res.status(400).json({ error: 'تحتوي النسخة الاحتياطية على بيانات مستخدم غير مكتملة أو بدور غير صالح' });
+      return;
+    }
+    if (seenUsernames.has(username.toLowerCase())) {
+      res.status(400).json({ error: `تحتوي النسخة الاحتياطية على اسم مستخدم مكرر: ${username}` });
+      return;
+    }
+    seenUsernames.add(username.toLowerCase());
+
+    const hasInlineHash = typeof rawUser.password_hash === 'string' && rawUser.password_hash.trim().length > 0;
+    const hasInlineSalt = typeof rawUser.password_salt === 'string' && rawUser.password_salt.trim().length > 0;
+    if (hasInlineHash !== hasInlineSalt) {
+      res.status(400).json({ error: `بيانات التشفير غير مكتملة للحساب: ${username}` });
+      return;
+    }
+    if (hasInlineHash && hasInlineSalt) {
+      if (
+        !/^[0-9a-f]{32,}$/i.test(rawUser.password_hash.trim()) ||
+        !/^[0-9a-f]{16,}$/i.test(rawUser.password_salt.trim())
+      ) {
+        res.status(400).json({ error: `صيغة كلمة المرور المشفرة غير صالحة للحساب: ${username}` });
+        return;
+      }
+    }
+
+    const prior = existingCredsByUsername.get(username);
+    const resolvedHash = hasInlineHash ? rawUser.password_hash.trim() : prior?.password_hash || '';
+    const resolvedSalt = hasInlineSalt ? rawUser.password_salt.trim() : prior?.password_salt || '';
+
+    if (role === 'admin' && (!resolvedHash || !resolvedSalt)) {
+      res.status(400).json({
+        error: `مرفوض: لا يمكن استعادة حساب مدير النظام (${username}) بدون كلمة مرور مشفرة صالحة`,
+      });
+      return;
+    }
+
+    if (isActive && (!resolvedHash || !resolvedSalt)) {
+      res.status(400).json({
+        error: `مرفوض: الحساب النشط (${username}) يفتقر إلى بيانات اعتماد مشفرة صالحة في النسخة والحالية`,
+      });
+      return;
+    }
+
+    if (username === req.user.username && (role !== 'admin' || !isActive)) {
+      res.status(400).json({
+        error: 'مرفوض: لا يمكن استعادة نسخة تعطل حساب مدير النظام المنفذ للعملية أو تخفض صلاحيته',
+      });
+      return;
+    }
+
+    if (role === 'admin' && isActive) {
+      activeAdminCount += 1;
+    }
+
+    resolvedUserCredsByUsername.set(username, { hash: resolvedHash, salt: resolvedSalt });
+  }
+
+  if (activeAdminCount < 1) {
+    res.status(400).json({
+      error: 'مرفوض: يجب أن تحتوي النسخة الاحتياطية على حساب مدير نظام نشط واحد على الأقل بكلمة مرور مشفرة',
+    });
+    return;
+  }
+
+  class RestoreIntegrityError extends Error {}
+
+  const priorPlanSequenceRow = preserveExistingPlanningData
+    ? (db
+        .prepare(`SELECT value_json FROM system_settings WHERE key = 'production_plan_sequence'`)
+        .get() as { value_json: string } | undefined)
+    : undefined;
+
+  const preservedFoodSafetySettingsKeys = [
+    'hygiene_inspection_sequence',
+    'quality_check_sequence',
+    'violation_sequence',
+    'food_safety_config',
+  ];
+  const priorFoodSafetySettingsRows = preserveExistingFoodSafetyData
+    ? (db
+        .prepare(
+          `SELECT key, value_json FROM system_settings WHERE key IN (${preservedFoodSafetySettingsKeys
+            .map(() => '?')
+            .join(',')})`
+        )
+        .all(...preservedFoodSafetySettingsKeys) as Array<{ key: string; value_json: string }>)
+    : [];
 
   try {
     db.pragma('foreign_keys = OFF');
     const tx = db.transaction(() => {
-      const clearOrder = [
-        'employee_incentives',
-        'employee_evaluation_revisions',
-        'employee_evaluation_scores',
-        'employee_evaluations',
-        'employee_attendance',
-        'employee_transfers',
-        'employees',
-        'approval_logs',
-        'report_attachments',
-        'report_scores',
-        'criteria_snapshots',
-        'report_notes',
-        'corrective_actions',
-        'reports',
-        'evaluation_criteria',
-        'department_supervisors',
-        'departments',
-        'supervisors',
-        'audit_logs',
-        'system_settings',
-        'users',
-      ];
       for (const tbl of clearOrder) {
         db.prepare(`DELETE FROM ${tbl}`).run();
       }
@@ -3024,31 +3296,113 @@ apiRouter.post('/admin/restore', requireAuth, requireRole('admin'), (req: Authen
       for (const tbl of insertOrder) {
         const rows = data[tbl];
         if (!Array.isArray(rows) || rows.length === 0) continue;
-        const cols = Object.keys(rows[0]).filter((c) => /^[a-z_]+$/.test(c));
+
+        const schemaCols = db
+          .prepare(`PRAGMA table_info(${tbl})`)
+          .all() as Array<{ name: string }>;
+        const allowedCols = new Set(schemaCols.map((c) => c.name));
+
+        const cols = Array.from(new Set(rows.flatMap((r) => Object.keys(r)))).filter((c) =>
+          allowedCols.has(c)
+        );
+        if (cols.length === 0) {
+          throw new RestoreIntegrityError(`لا توجد أعمدة صالحة للإدراج في جدول (${tbl})`);
+        }
+
+        if (tbl === 'users') {
+          const insertCols = [...cols];
+          if (!insertCols.includes('password_hash')) insertCols.push('password_hash');
+          if (!insertCols.includes('password_salt')) insertCols.push('password_salt');
+          const placeholders = insertCols.map(() => '?').join(',');
+          const stmt = db.prepare(`INSERT INTO users (${insertCols.join(',')}) VALUES (${placeholders})`);
+          for (const row of rows) {
+            const uname = String(row.username || '').trim();
+            const creds = resolvedUserCredsByUsername.get(uname);
+            stmt.run(
+              ...insertCols.map((c) => {
+                if (c === 'password_hash') return creds?.hash || '';
+                if (c === 'password_salt') return creds?.salt || '';
+                return row[c];
+              })
+            );
+          }
+          continue;
+        }
+
         const placeholders = cols.map(() => '?').join(',');
         const stmt = db.prepare(`INSERT INTO ${tbl} (${cols.join(',')}) VALUES (${placeholders})`);
         for (const row of rows) {
           stmt.run(...cols.map((c) => row[c]));
         }
       }
+
+      if (preserveExistingPlanningData && priorPlanSequenceRow) {
+        const restoredSeq = db
+          .prepare(`SELECT value_json FROM system_settings WHERE key = 'production_plan_sequence'`)
+          .get();
+        if (!restoredSeq) {
+          db.prepare(
+            `INSERT INTO system_settings (key, value_json, updated_at) VALUES ('production_plan_sequence', ?, datetime('now'))`
+          ).run(priorPlanSequenceRow.value_json);
+        }
+      }
+
+      if (preserveExistingFoodSafetyData && priorFoodSafetySettingsRows.length > 0) {
+        for (const sRow of priorFoodSafetySettingsRows) {
+          const exists = db
+            .prepare(`SELECT key FROM system_settings WHERE key = ?`)
+            .get(sRow.key);
+          if (!exists) {
+            db.prepare(
+              `INSERT INTO system_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now'))`
+            ).run(sRow.key, sRow.value_json);
+          }
+        }
+      }
+
+      db.prepare(
+        `INSERT INTO system_settings (key, value_json, updated_at) VALUES ('bootstrap_locked', 'true', datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = datetime('now')`
+      ).run();
+
+      const fkViolations = db.prepare(`PRAGMA foreign_key_check`).all();
+      if (fkViolations.length > 0) {
+        throw new RestoreIntegrityError('مرفوض: تعارضت العلاقات والمفاتيح الأجنبية في النسخة الاحتياطية');
+      }
+
+      // Invalidate all pre-restore active sessions atomically upon successful restore
+      revokeAllSessions();
     });
     tx();
+  } catch (err: any) {
+    if (err instanceof RestoreIntegrityError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    res.status(400).json({
+      error: 'تعذر استعادة النسخة الاحتياطية: البيانات غير متوافقة مع قيود قاعدة البيانات',
+    });
+    return;
   } finally {
     db.pragma('foreign_keys = ON');
   }
 
   writeAuditLog({
-    userId: req.user!.id,
-    userName: req.user!.fullName,
-    userRole: req.user!.role,
+    userId: req.user.id,
+    userName: req.user.fullName,
+    userRole: req.user.role,
     action: 'RESTORE_BACKUP',
     entityType: 'system',
     entityId: 'restore',
-    details: 'استعادة بيانات النظام من نسخة احتياطية',
+    details: 'استعادة بيانات النظام من نسخة احتياطية وإلغاء جميع الجلسات السابقة',
   });
 
-  res.json({ ok: true });
+  clearSessionCookie(res);
+  res.json({ ok: true, sessionsRevoked: true });
 });
 
 apiRouter.use(employeeRouter);
+apiRouter.use(productionPlanningRouter);
+apiRouter.use('/food-safety', foodSafetyRouter);
+
 

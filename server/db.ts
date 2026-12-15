@@ -6,7 +6,7 @@ import {
   DEFAULT_EMPLOYEE_RATING_THRESHOLDS,
   DEFAULT_RATING_THRESHOLDS,
 } from '../shared/calculations.js';
-import type { SystemSettings } from '../shared/types.js';
+import type { FoodSafetyPolicyConfig, SystemSettings } from '../shared/types.js';
 import { INITIAL_SUPERVISORS_AND_DEPARTMENTS } from './seedData.js';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -14,7 +14,13 @@ if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-const DB_PATH = path.join(DATA_DIR, 'almathaq.db');
+const DB_PATH = process.env.ALMATHAQ_DB_PATH
+  ? path.resolve(process.env.ALMATHAQ_DB_PATH)
+  : path.join(DATA_DIR, 'almathaq.db');
+const dbParentDir = path.dirname(DB_PATH);
+if (!fs.existsSync(dbParentDir)) {
+  fs.mkdirSync(dbParentDir, { recursive: true });
+}
 
 type SqliteParam = null | number | bigint | string | Uint8Array;
 
@@ -480,6 +486,255 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_emp_eval_date ON employee_evaluations(work_date, department_id);
     CREATE INDEX IF NOT EXISTS idx_emp_eval_emp ON employee_evaluations(employee_id, work_date);
     CREATE INDEX IF NOT EXISTS idx_emp_incentives_month ON employee_incentives(month_key, workflow_status);
+
+    CREATE TABLE IF NOT EXISTS products (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      department_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      code TEXT NOT NULL DEFAULT '',
+      unit TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_by_user_id INTEGER,
+      updated_by_user_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(department_id, name),
+      FOREIGN KEY (department_id) REFERENCES departments(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS production_plans (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      plan_number TEXT NOT NULL UNIQUE,
+      plan_date TEXT NOT NULL,
+      department_id INTEGER NOT NULL,
+      department_name_snapshot TEXT NOT NULL,
+      shift TEXT NOT NULL DEFAULT 'single' CHECK (shift IN ('single')),
+      status TEXT NOT NULL DEFAULT 'not_started' CHECK (
+        status IN ('not_started', 'in_progress', 'completed', 'needs_review')
+      ),
+      notes TEXT NOT NULL DEFAULT '',
+      total_target REAL NOT NULL DEFAULT 0,
+      total_actual REAL NOT NULL DEFAULT 0,
+      total_remaining REAL NOT NULL DEFAULT 0,
+      total_variance REAL NOT NULL DEFAULT 0,
+      completion_percentage REAL NOT NULL DEFAULT 0,
+      created_by_user_id INTEGER NOT NULL,
+      created_by_name TEXT NOT NULL,
+      updated_by_user_id INTEGER NOT NULL,
+      updated_by_name TEXT NOT NULL,
+      revision_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(department_id, plan_date, shift),
+      FOREIGN KEY (department_id) REFERENCES departments(id),
+      FOREIGN KEY (created_by_user_id) REFERENCES users(id),
+      FOREIGN KEY (updated_by_user_id) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS production_plan_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      plan_id INTEGER NOT NULL,
+      product_id INTEGER NOT NULL,
+      product_name_snapshot TEXT NOT NULL,
+      unit_snapshot TEXT NOT NULL DEFAULT '',
+      target_quantity REAL NOT NULL CHECK (target_quantity >= 0),
+      actual_quantity REAL NOT NULL DEFAULT 0 CHECK (actual_quantity >= 0),
+      remaining_quantity REAL NOT NULL DEFAULT 0,
+      variance_quantity REAL NOT NULL DEFAULT 0,
+      variance_reason TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 1,
+      updated_by_user_id INTEGER,
+      updated_by_name TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(plan_id, product_id),
+      FOREIGN KEY (plan_id) REFERENCES production_plans(id) ON DELETE CASCADE,
+      FOREIGN KEY (product_id) REFERENCES products(id),
+      FOREIGN KEY (updated_by_user_id) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS production_plan_revisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      plan_id INTEGER NOT NULL,
+      action_type TEXT NOT NULL CHECK (action_type IN ('CREATE_PLAN', 'UPDATE_PLAN', 'RECORD_EXECUTION')),
+      edited_by_user_id INTEGER NOT NULL,
+      edited_by_name TEXT NOT NULL,
+      edited_by_role TEXT NOT NULL,
+      edit_reason TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      old_payload_json TEXT NOT NULL,
+      new_payload_json TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (plan_id) REFERENCES production_plans(id) ON DELETE CASCADE,
+      FOREIGN KEY (edited_by_user_id) REFERENCES users(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_products_dept ON products(department_id, is_active);
+    CREATE INDEX IF NOT EXISTS idx_prod_plans_date_dept ON production_plans(plan_date DESC, department_id);
+    CREATE INDEX IF NOT EXISTS idx_prod_plans_status ON production_plans(status, plan_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_prod_plan_items_plan ON production_plan_items(plan_id, sort_order);
+    CREATE INDEX IF NOT EXISTS idx_prod_plan_rev_plan ON production_plan_revisions(plan_id, id DESC);
+
+    CREATE TABLE IF NOT EXISTS temperature_checkpoints (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      department_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'other' CHECK (
+        category IN ('chiller', 'freezer', 'hot_holding', 'cooking', 'prep_area', 'other')
+      ),
+      min_limit REAL,
+      max_limit REAL,
+      unit TEXT NOT NULL DEFAULT '°C',
+      expected_checks_per_day INTEGER NOT NULL DEFAULT 1 CHECK (expected_checks_per_day >= 0),
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_by_user_id INTEGER,
+      updated_by_user_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(department_id, name),
+      FOREIGN KEY (department_id) REFERENCES departments(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS temperature_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      checkpoint_id INTEGER NOT NULL,
+      department_id INTEGER NOT NULL,
+      recorded_value REAL NOT NULL,
+      unit_snapshot TEXT NOT NULL DEFAULT '°C',
+      min_limit_snapshot REAL,
+      max_limit_snapshot REAL,
+      is_out_of_range INTEGER NOT NULL DEFAULT 0 CHECK (is_out_of_range IN (0, 1)),
+      inspection_date TEXT NOT NULL,
+      inspection_time TEXT NOT NULL,
+      responsible_person TEXT NOT NULL,
+      recorded_by_user_id INTEGER NOT NULL,
+      recorded_by_name TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (checkpoint_id) REFERENCES temperature_checkpoints(id),
+      FOREIGN KEY (department_id) REFERENCES departments(id),
+      FOREIGN KEY (recorded_by_user_id) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS hygiene_checklist_templates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      department_id INTEGER,
+      category TEXT NOT NULL CHECK (
+        category IN ('surfaces_equipment', 'floors_utensils', 'staff_ppe', 'equipment_prep_area')
+      ),
+      title TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 1,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS hygiene_inspections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      inspection_code TEXT NOT NULL UNIQUE,
+      department_id INTEGER NOT NULL,
+      inspection_date TEXT NOT NULL,
+      inspection_time TEXT NOT NULL,
+      inspector_user_id INTEGER NOT NULL,
+      inspector_name TEXT NOT NULL,
+      overall_result TEXT NOT NULL CHECK (
+        overall_result IN ('compliant', 'needs_followup', 'non_compliant')
+      ),
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (department_id) REFERENCES departments(id),
+      FOREIGN KEY (inspector_user_id) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS hygiene_inspection_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      inspection_id INTEGER NOT NULL,
+      template_item_id INTEGER,
+      category TEXT NOT NULL CHECK (
+        category IN ('surfaces_equipment', 'floors_utensils', 'staff_ppe', 'equipment_prep_area')
+      ),
+      item_title_snapshot TEXT NOT NULL,
+      result TEXT NOT NULL CHECK (result IN ('pass', 'attention', 'fail')),
+      note TEXT NOT NULL DEFAULT '',
+      FOREIGN KEY (inspection_id) REFERENCES hygiene_inspections(id) ON DELETE CASCADE,
+      FOREIGN KEY (template_item_id) REFERENCES hygiene_checklist_templates(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS product_quality_checks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      check_code TEXT NOT NULL UNIQUE,
+      department_id INTEGER NOT NULL,
+      product_id INTEGER NOT NULL,
+      production_plan_id INTEGER,
+      check_date TEXT NOT NULL,
+      check_time TEXT NOT NULL,
+      recipe_adherence TEXT NOT NULL CHECK (recipe_adherence IN ('pass', 'attention', 'fail')),
+      taste_consistency TEXT NOT NULL CHECK (taste_consistency IN ('pass', 'attention', 'fail')),
+      doneness_presentation TEXT NOT NULL CHECK (doneness_presentation IN ('pass', 'attention', 'fail')),
+      spec_compliance TEXT NOT NULL CHECK (spec_compliance IN ('pass', 'attention', 'fail')),
+      overall_result TEXT NOT NULL CHECK (overall_result IN ('pass', 'needs_action', 'fail')),
+      required_action TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      checked_by_user_id INTEGER NOT NULL,
+      checked_by_name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (department_id) REFERENCES departments(id),
+      FOREIGN KEY (product_id) REFERENCES products(id),
+      FOREIGN KEY (production_plan_id) REFERENCES production_plans(id) ON DELETE SET NULL,
+      FOREIGN KEY (checked_by_user_id) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS food_safety_violations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      violation_code TEXT NOT NULL UNIQUE,
+      department_id INTEGER NOT NULL,
+      source_type TEXT NOT NULL DEFAULT 'manual' CHECK (
+        source_type IN ('temperature_log', 'hygiene_inspection', 'product_quality_check', 'report', 'manual')
+      ),
+      source_id INTEGER,
+      report_id INTEGER,
+      corrective_action_id INTEGER,
+      violation_date TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      severity TEXT NOT NULL DEFAULT 'medium' CHECK (
+        severity IN ('low', 'medium', 'high', 'critical')
+      ),
+      status TEXT NOT NULL DEFAULT 'open' CHECK (
+        status IN ('open', 'in_progress', 'pending_reinspection', 'closed')
+      ),
+      followup_notes TEXT NOT NULL DEFAULT '',
+      reinspection_date TEXT,
+      reinspection_result TEXT CHECK (
+        reinspection_result IS NULL OR reinspection_result IN ('passed', 'failed', 'partial')
+      ),
+      reinspection_notes TEXT NOT NULL DEFAULT '',
+      verified_by_user_id INTEGER,
+      verified_by_name TEXT NOT NULL DEFAULT '',
+      closed_at TEXT,
+      created_by_user_id INTEGER NOT NULL,
+      created_by_name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (department_id) REFERENCES departments(id),
+      FOREIGN KEY (report_id) REFERENCES reports(id) ON DELETE SET NULL,
+      FOREIGN KEY (corrective_action_id) REFERENCES corrective_actions(id) ON DELETE SET NULL,
+      FOREIGN KEY (verified_by_user_id) REFERENCES users(id) ON DELETE SET NULL,
+      FOREIGN KEY (created_by_user_id) REFERENCES users(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_temp_cp_dept ON temperature_checkpoints(department_id, is_active);
+    CREATE INDEX IF NOT EXISTS idx_temp_logs_dept_date ON temperature_logs(department_id, inspection_date DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_temp_logs_cp_date ON temperature_logs(checkpoint_id, inspection_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_hygiene_tpl_dept ON hygiene_checklist_templates(department_id, category, sort_order);
+    CREATE INDEX IF NOT EXISTS idx_hygiene_insp_dept_date ON hygiene_inspections(department_id, inspection_date DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_hygiene_items_insp ON hygiene_inspection_items(inspection_id);
+    CREATE INDEX IF NOT EXISTS idx_quality_checks_dept_date ON product_quality_checks(department_id, check_date DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_quality_checks_product ON product_quality_checks(product_id, check_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_fs_violations_dept_status ON food_safety_violations(department_id, status, violation_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_fs_violations_ca ON food_safety_violations(corrective_action_id);
+    CREATE INDEX IF NOT EXISTS idx_fs_violations_source ON food_safety_violations(source_type, source_id);
   `);
 
   migrateUsersTableIfNeeded();
@@ -840,6 +1095,87 @@ export function nextActionCode(): string {
      ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = datetime('now')`
   ).run(String(next));
   return `CA-${String(next).padStart(4, '0')}`;
+}
+
+export function nextProductionPlanNumber(): string {
+  const row = db
+    .prepare(`SELECT value_json FROM system_settings WHERE key = 'production_plan_sequence'`)
+    .get() as { value_json: string } | undefined;
+  const current = row ? Number(row.value_json) : 0;
+  const next = current + 1;
+  db.prepare(
+    `INSERT INTO system_settings (key, value_json, updated_at) VALUES ('production_plan_sequence', ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = datetime('now')`
+  ).run(String(next));
+  const year = new Date().getFullYear();
+  return `PLAN-${year}-${String(next).padStart(4, '0')}`;
+}
+
+export function nextHygieneInspectionCode(): string {
+  const row = db
+    .prepare(`SELECT value_json FROM system_settings WHERE key = 'hygiene_inspection_sequence'`)
+    .get() as { value_json: string } | undefined;
+  const current = row ? Number(row.value_json) : 0;
+  const next = current + 1;
+  db.prepare(
+    `INSERT INTO system_settings (key, value_json, updated_at) VALUES ('hygiene_inspection_sequence', ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = datetime('now')`
+  ).run(String(next));
+  const year = new Date().getFullYear();
+  return `HYG-${year}-${String(next).padStart(4, '0')}`;
+}
+
+export function nextProductQualityCheckCode(): string {
+  const row = db
+    .prepare(`SELECT value_json FROM system_settings WHERE key = 'quality_check_sequence'`)
+    .get() as { value_json: string } | undefined;
+  const current = row ? Number(row.value_json) : 0;
+  const next = current + 1;
+  db.prepare(
+    `INSERT INTO system_settings (key, value_json, updated_at) VALUES ('quality_check_sequence', ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = datetime('now')`
+  ).run(String(next));
+  const year = new Date().getFullYear();
+  return `PQC-${year}-${String(next).padStart(4, '0')}`;
+}
+
+export function nextFoodSafetyViolationCode(): string {
+  const row = db
+    .prepare(`SELECT value_json FROM system_settings WHERE key = 'violation_sequence'`)
+    .get() as { value_json: string } | undefined;
+  const current = row ? Number(row.value_json) : 0;
+  const next = current + 1;
+  db.prepare(
+    `INSERT INTO system_settings (key, value_json, updated_at) VALUES ('violation_sequence', ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = datetime('now')`
+  ).run(String(next));
+  const year = new Date().getFullYear();
+  return `FSV-${year}-${String(next).padStart(4, '0')}`;
+}
+
+export function getFoodSafetyPolicyConfig(): FoodSafetyPolicyConfig {
+  const row = db
+    .prepare(`SELECT value_json FROM system_settings WHERE key = 'food_safety_config'`)
+    .get() as { value_json: string } | undefined;
+  const defaults: FoodSafetyPolicyConfig = {
+    defaultUnit: '°C',
+    requireHygieneCheckDaily: true,
+    dailyCutoffTime: '',
+  };
+  if (!row) return defaults;
+  try {
+    const parsed = JSON.parse(row.value_json) as Partial<FoodSafetyPolicyConfig>;
+    return {
+      defaultUnit: typeof parsed.defaultUnit === 'string' && parsed.defaultUnit.trim() ? parsed.defaultUnit.trim() : defaults.defaultUnit,
+      requireHygieneCheckDaily:
+        typeof parsed.requireHygieneCheckDaily === 'boolean'
+          ? parsed.requireHygieneCheckDaily
+          : defaults.requireHygieneCheckDaily,
+      dailyCutoffTime: typeof parsed.dailyCutoffTime === 'string' ? parsed.dailyCutoffTime.trim() : '',
+    };
+  } catch {
+    return defaults;
+  }
 }
 
 export function writeAuditLog(params: {

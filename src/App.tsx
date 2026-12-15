@@ -4,6 +4,7 @@ import {
   Bell,
   CheckCheck,
   ClipboardCheck,
+  Factory,
   FileBarChart2,
   FileText,
   Home,
@@ -13,13 +14,14 @@ import {
   Menu,
   MoreHorizontal,
   Settings,
+  ShieldCheck,
   UserCheck,
   Users,
   Wrench,
   X,
 } from 'lucide-react';
 import type { AuthUser, EvaluationReport, UserRole } from '../shared/types';
-import { AdminSettingsView } from './components/AdminSettingsView';
+import { AdminSettingsView, type AdminTab } from './components/AdminSettingsView';
 import { BrandLogo } from './components/BrandLogo';
 import { CorrectiveActionsView } from './components/CorrectiveActionsView';
 import { DashboardView } from './components/DashboardView';
@@ -28,8 +30,10 @@ import { EmployeeIncentivesView } from './components/EmployeeIncentivesView';
 import { EmployeeManagementView } from './components/EmployeeManagementView';
 import { EmployeeReportsView } from './components/EmployeeReportsView';
 import { EvaluateDepartmentView } from './components/EvaluateDepartmentView';
+import { FoodSafetyQualityView } from './components/FoodSafetyQualityView';
 import { LoginView } from './components/LoginView';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { ProductionPlanningView } from './components/ProductionPlanningView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReportsAnalyticsView } from './components/ReportsAnalyticsView';
 import { SplashScreen } from './components/SplashScreen';
@@ -44,6 +48,8 @@ import {
 type NavView =
   | 'home'
   | 'dashboard'
+  | 'production_planning'
+  | 'food_safety'
   | 'evaluate'
   | 'reports'
   | 'actions'
@@ -530,6 +536,7 @@ export default function App() {
   const [user, setUser] = useState<ScopedAuthUser | null>(null);
 
   const [activeView, setActiveView] = useState<NavView>('home');
+  const [adminInitialTab, setAdminInitialTab] = useState<AdminTab>('departments');
   const [evalDeptId, setEvalDeptId] = useState<number | undefined>(undefined);
   const [editingReportId, setEditingReportId] = useState<number | null>(null);
   const [prefillActionReport, setPrefillActionReport] = useState<EvaluationReport | null>(null);
@@ -678,11 +685,14 @@ export default function App() {
     }
     if (
       user?.role === 'hr' &&
-      ['dashboard', 'evaluate', 'reports', 'actions', 'emp_evaluate'].includes(view)
+      ['dashboard', 'production_planning', 'evaluate', 'reports', 'actions', 'emp_evaluate'].includes(view)
     ) {
       setShowMoreMenu(false);
       setActiveView('emp_incentives');
       return;
+    }
+    if (view === 'admin') {
+      setAdminInitialTab('departments');
     }
     if (view === 'evaluate') {
       setEvalDeptId(undefined);
@@ -705,6 +715,8 @@ export default function App() {
       : [
           { id: 'home', label: 'الرئيسية', icon: <Home className="w-5 h-5" /> },
           { id: 'dashboard', label: 'لوحة التحكم', icon: <LayoutDashboard className="w-5 h-5" /> },
+          { id: 'production_planning', label: 'تخطيط الإنتاج اليومي', icon: <Factory className="w-5 h-5" /> },
+          { id: 'food_safety', label: 'سلامة الغذاء والجودة', icon: <ShieldCheck className="w-5 h-5" /> },
           { id: 'evaluate', label: 'تقييم الأقسام', icon: <ClipboardCheck className="w-5 h-5" /> },
           { id: 'emp_evaluate', label: 'تقييم الموظفين اليومي', icon: <UserCheck className="w-5 h-5" /> },
           {
@@ -759,7 +771,7 @@ export default function App() {
           }}
         />
       ) : (
-        <div className="min-h-screen bg-[#FAF3E3] text-[#3A1C0E] flex flex-col lg:flex-row">
+        <div className="min-h-screen bg-[#FAF3E3] text-[#3A1C0E] flex flex-col lg:flex-row print:block print:min-h-0 print:bg-white">
           <ChangePasswordDialog
             isOpen={showChangePasswordModal}
             onClose={() => setShowChangePasswordModal(false)}
@@ -1004,7 +1016,7 @@ export default function App() {
           </header>
 
           {/* Main Workspace Content */}
-          <main className="flex-1 lg:pr-64 pb-24 lg:pb-10">
+          <main className="flex-1 lg:pr-64 pb-24 lg:pb-10 print:pr-0 print:pb-0">
             <div className="no-print hidden lg:flex items-center justify-between px-8 py-3 bg-[#FFFDF7]/95 backdrop-blur-sm border-b border-[#E5C992] sticky top-0 z-20">
               <BrandLogo size="sm" variant="light" />
               <div className="flex items-center gap-4 text-xs">
@@ -1025,7 +1037,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className={activeView === 'home' ? 'w-full' : 'max-w-7xl mx-auto p-4 sm:p-6 lg:p-8'}>
+            <div className={activeView === 'home' ? 'w-full' : 'max-w-7xl mx-auto p-4 sm:p-6 lg:p-8 print:max-w-none print:p-0'}>
               {activeView === 'home' && (
                 <div className="max-w-xl mx-auto px-4 pt-3 pb-6 space-y-4">
                   <section className="relative overflow-hidden rounded-[26px] bg-gradient-to-br from-[#8F1523] via-[#6C0E19] to-[#46070E] text-white border-2 border-[#E2B24E] shadow-lg p-5">
@@ -1178,24 +1190,64 @@ export default function App() {
                     </button>
 
                     {user.role !== 'hr' && (
-                      <button
-                        type="button"
-                        onClick={() => navigateTo('dashboard')}
-                        className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
-                      >
-                        <LayoutDashboard className="w-7 h-7 text-[#8E1422]" />
-                        <div className="space-y-0.5">
-                          <div className="text-xs font-extrabold text-[#3A1214] leading-tight">
-                            لوحة التحكم
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => navigateTo('production_planning')}
+                          className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
+                        >
+                          <Factory className="w-7 h-7 text-[#8E1422]" />
+                          <div className="space-y-0.5">
+                            <div className="text-xs font-extrabold text-[#3A1214] leading-tight">
+                              تخطيط الإنتاج اليومي
+                            </div>
+                            <div className="text-[10px] text-[#6E4B35] leading-tight">
+                              المستهدف والفعلي والانحراف
+                            </div>
                           </div>
-                          <div className="text-[10px] text-[#6E4B35] leading-tight">
-                            نظرة شاملة على الأداء
+                          <span className="w-6 h-6 rounded-full bg-[#6E0D18] text-[#F7D070] text-xs font-bold flex items-center justify-center">
+                            ‹
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => navigateTo('food_safety')}
+                          className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
+                        >
+                          <ShieldCheck className="w-7 h-7 text-[#8E1422]" />
+                          <div className="space-y-0.5">
+                            <div className="text-xs font-extrabold text-[#3A1214] leading-tight">
+                              سلامة الغذاء والجودة
+                            </div>
+                            <div className="text-[10px] text-[#6E4B35] leading-tight">
+                              الحرارة والنظافة والمخالفات
+                            </div>
                           </div>
-                        </div>
-                        <span className="w-6 h-6 rounded-full bg-[#6E0D18] text-[#F7D070] text-xs font-bold flex items-center justify-center">
-                          ‹
-                        </span>
-                      </button>
+                          <span className="w-6 h-6 rounded-full bg-[#6E0D18] text-[#F7D070] text-xs font-bold flex items-center justify-center">
+                            ‹
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => navigateTo('dashboard')}
+                          className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
+                        >
+                          <LayoutDashboard className="w-7 h-7 text-[#8E1422]" />
+                          <div className="space-y-0.5">
+                            <div className="text-xs font-extrabold text-[#3A1214] leading-tight">
+                              لوحة التحكم
+                            </div>
+                            <div className="text-[10px] text-[#6E4B35] leading-tight">
+                              نظرة شاملة على الأداء
+                            </div>
+                          </div>
+                          <span className="w-6 h-6 rounded-full bg-[#6E0D18] text-[#F7D070] text-xs font-bold flex items-center justify-center">
+                            ‹
+                          </span>
+                        </button>
+                      </>
                     )}
                   </section>
 
@@ -1269,6 +1321,35 @@ export default function App() {
                 />
               )}
 
+              {activeView === 'production_planning' && user.role !== 'hr' && (
+                <ProductionPlanningView
+                  user={user}
+                  onOpenProductSettings={
+                    user.role === 'admin'
+                      ? () => {
+                          setAdminInitialTab('products');
+                          setActiveView('admin');
+                        }
+                      : undefined
+                  }
+                />
+              )}
+
+              {activeView === 'food_safety' && user.role !== 'hr' && (
+                <FoodSafetyQualityView
+                  user={user}
+                  onOpenFoodSafetySettings={
+                    user.role === 'admin'
+                      ? () => {
+                          setAdminInitialTab('food_safety');
+                          setActiveView('admin');
+                        }
+                      : undefined
+                  }
+                  onOpenCorrectiveActions={() => setActiveView('actions')}
+                />
+              )}
+
               {activeView === 'evaluate' && user.role !== 'hr' && (
                 <EvaluateDepartmentView
                   user={user}
@@ -1318,7 +1399,9 @@ export default function App() {
 
               {activeView === 'employees' && <EmployeeManagementView user={user} />}
 
-              {activeView === 'admin' && user.role === 'admin' && <AdminSettingsView user={user} />}
+              {activeView === 'admin' && user.role === 'admin' && (
+                <AdminSettingsView user={user} initialTab={adminInitialTab} />
+              )}
             </div>
           </main>
 
@@ -1430,6 +1513,22 @@ export default function App() {
               <div className="bg-[#FFFDF7] border border-[#E5C992] rounded-2xl shadow-xl p-3 space-y-1.5 max-h-[70vh] overflow-y-auto">
                 {user.role !== 'hr' && (
                   <>
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('production_planning')}
+                      className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold text-[#3A1214] hover:bg-[#FAF3E3]"
+                    >
+                      <span>تخطيط الإنتاج اليومي</span>
+                      <Factory className="w-4 h-4 text-[#8E1422]" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('food_safety')}
+                      className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold text-[#3A1214] hover:bg-[#FAF3E3]"
+                    >
+                      <span>سلامة الغذاء والجودة</span>
+                      <ShieldCheck className="w-4 h-4 text-[#8E1422]" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => navigateTo('emp_evaluate')}

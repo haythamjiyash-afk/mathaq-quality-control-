@@ -17,11 +17,91 @@ async function startServer() {
   const httpServer = http.createServer(app);
 
   app.use(express.json({ limit: '15mb' }));
+
+  // Block direct, encoded, traversal, or Vite /@fs/ HTTP access to server-private files, SQLite DB, and backups
+  const normalizeAndCheckBlocked = (rawInput: string): boolean => {
+    const pathOnly = rawInput.split(/[?#]/)[0];
+    if (pathOnly.includes('\0')) return true;
+
+    let decoded = pathOnly;
+    for (let i = 0; i < 5; i += 1) {
+      if (decoded.includes('\0')) return true;
+      let next: string;
+      try {
+        next = decodeURIComponent(decoded);
+      } catch {
+        // Malformed percent-encoding
+        return true;
+      }
+      if (next === decoded) break;
+      decoded = next;
+    }
+
+    if (decoded.includes('\0')) return true;
+    const forwardSlashed = decoded.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+    const normalized = path.posix.normalize(forwardSlashed.startsWith('/') ? forwardSlashed : `/${forwardSlashed}`).toLowerCase();
+    const rawLower = forwardSlashed.toLowerCase();
+
+    const blockedExactOrPrefixes = [
+      '/data',
+      '/server',
+      '/@fs',
+      '/__open-in-editor',
+      '/server.ts',
+      '/server.js',
+      '/vite.config.ts',
+      '/vite.config.js',
+      '/package.json',
+      '/package-lock.json',
+      '/bun.lock',
+      '/tsconfig.json',
+      '/netlify.toml',
+      '/metadata.json',
+      '/firestore.rules',
+    ];
+
+    for (const prefix of blockedExactOrPrefixes) {
+      if (
+        normalized === prefix ||
+        normalized.startsWith(`${prefix}/`) ||
+        rawLower === prefix ||
+        rawLower.startsWith(`${prefix}/`)
+      ) {
+        return true;
+      }
+    }
+
+    if (normalized.startsWith('/.') || rawLower.startsWith('/.') || normalized.includes('/.env') || normalized.includes('/.git')) {
+      return true;
+    }
+
+    if (!normalized.startsWith('/api/')) {
+      if (
+        /\.(db|db-wal|db-shm|sqlite|sqlite3|bak|sql|env|pem|key)$/.test(normalized) ||
+        normalized.endsWith('/backup_log.json') ||
+        normalized.includes('/almathaq.db')
+      ) {
+        return true;
+      }
+    }
+
+    return false;
+  };
+
+  app.use((req, res, next) => {
+    const rawUrl = req.originalUrl || req.url || req.path || '/';
+    if (normalizeAndCheckBlocked(req.path || '/') || normalizeAndCheckBlocked(rawUrl)) {
+      res.status(404).end();
+      return;
+    }
+    next();
+  });
+
   app.use('/api', apiRouter);
 
   if (isProd) {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, { dotfiles: 'ignore' }));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
