@@ -2,7 +2,13 @@ import React, { useMemo, useState } from 'react';
 import { ChevronDown, Eye, EyeOff, Lock, ShieldCheck, User } from 'lucide-react';
 import type { AuthUser, UserRole } from '../../shared/types';
 import chefKitchenBg from '../assets/images/login_yemeni_chef_kitchen_1796580014639.jpg';
-import { setAuthToken } from '../lib/api';
+import {
+  bootstrapWithServer,
+  isStrictBackendAuth,
+  loginWithServer,
+  SERVER_UNREACHABLE_AUTH_MESSAGE,
+  setAuthToken,
+} from '../lib/api';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AccountOption {
@@ -19,10 +25,16 @@ const ROLE_LABELS: Record<UserRole, string> = {
   hr: 'الموارد البشرية',
 };
 
-const STORAGE_KEYS = {
-  bootstrapped: 'mathaq_static_bootstrapped_v1',
-  credentials: 'mathaq_static_credentials_v1',
-};
+const DEV_STORAGE_KEYS =
+  typeof import.meta !== 'undefined' && typeof import.meta.env !== 'undefined' && import.meta.env.DEV
+    ? {
+        bootstrapped: 'mathaq_static_bootstrapped_v1',
+        credentials: 'mathaq_static_credentials_v1',
+      }
+    : {
+        bootstrapped: '',
+        credentials: '',
+      };
 
 function resolveNumericUserId(username: string): number {
   const key = username.trim().toLowerCase().replace(/_/g, '.');
@@ -43,20 +55,25 @@ function resolveNumericUserId(username: string): number {
   return Math.max(10, hash);
 }
 
-// قائمة الحسابات التشغيلية الافتراضية برموز PIN مخصصة لكل مشرف
-const BUILTIN_ACCOUNTS: AccountOption[] = [
-  { username: 'admin', fullName: 'مدير النظام', role: 'admin', defaultPin: '202600' },
-  { username: 'production_manager', fullName: 'مسؤول الإنتاج', role: 'production_manager', defaultPin: '202601' },
-  { username: 'hr', fullName: 'الموارد البشرية', role: 'hr', defaultPin: '202602' },
-  { username: 'haytham.jayash', fullName: 'هيثم جياش', role: 'supervisor', defaultPin: '1001' },
-  { username: 'akram.aljaradi', fullName: 'أكرم الجرادي', role: 'supervisor', defaultPin: '2002' },
-  { username: 'haytham.essa', fullName: 'هيثم عيسى', role: 'supervisor', defaultPin: '3003' },
-  { username: 'hussam.almahya', fullName: 'حسام المحيا', role: 'supervisor', defaultPin: '4004' },
-];
+// قائمة الحسابات التشغيلية الافتراضية لبيئة التطوير فقط عند غياب الخادم
+const DEV_BUILTIN_ACCOUNTS: AccountOption[] =
+  typeof import.meta !== 'undefined' && typeof import.meta.env !== 'undefined' && import.meta.env.DEV
+    ? [
+        { username: 'admin', fullName: 'مدير النظام', role: 'admin', defaultPin: '202600' },
+        { username: 'production_manager', fullName: 'مسؤول الإنتاج', role: 'production_manager', defaultPin: '202601' },
+        { username: 'hr', fullName: 'الموارد البشرية', role: 'hr', defaultPin: '202602' },
+        { username: 'haytham.jayash', fullName: 'هيثم جياش', role: 'supervisor', defaultPin: '1001' },
+        { username: 'akram.aljaradi', fullName: 'أكرم الجرادي', role: 'supervisor', defaultPin: '2002' },
+        { username: 'haytham.essa', fullName: 'هيثم عيسى', role: 'supervisor', defaultPin: '3003' },
+        { username: 'hussam.almahya', fullName: 'حسام المحيا', role: 'supervisor', defaultPin: '4004' },
+      ]
+    : [];
 
 interface LoginViewProps {
   bootstrapped: boolean;
   accounts: AccountOption[];
+  serverError?: string | null;
+  onRetryServerCheck?: () => Promise<void> | void;
   onAuthenticated: (user: AuthUser) => void;
 }
 
@@ -87,9 +104,12 @@ function normalizeAccountKey(u: string): string {
 export const LoginView: React.FC<LoginViewProps> = ({
   bootstrapped,
   accounts,
+  serverError = null,
+  onRetryServerCheck,
   onAuthenticated,
 }) => {
   const isStaticBootstrapped = bootstrapped;
+  const strictBackend = isStrictBackendAuth();
 
   const isAdminAccess = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -98,8 +118,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   const mergedAccounts: AccountOption[] = useMemo(() => {
     const map = new Map<string, AccountOption>();
-    for (const acc of BUILTIN_ACCOUNTS) {
-      map.set(normalizeAccountKey(acc.username), acc);
+    if (typeof import.meta !== 'undefined' && typeof import.meta.env !== 'undefined' && import.meta.env.DEV) {
+      for (const acc of DEV_BUILTIN_ACCOUNTS) {
+        map.set(normalizeAccountKey(acc.username), acc);
+      }
     }
     for (const acc of accounts) {
       const key = normalizeAccountKey(acc.username);
@@ -109,7 +131,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
         ...acc,
         username: acc.username || existing?.username || '',
         role: acc.role || existing?.role || 'supervisor',
-        defaultPin: existing?.defaultPin,
+        defaultPin:
+          typeof import.meta !== 'undefined' && typeof import.meta.env !== 'undefined' && import.meta.env.DEV
+            ? existing?.defaultPin
+            : undefined,
       });
     }
     return Array.from(map.values());
@@ -135,8 +160,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [logoFailed, setLogoFailed] = useState(false);
 
   const getStoredCredentials = (): Record<string, string> => {
+    if (!DEV_STORAGE_KEYS.credentials) return {};
     try {
-      const raw = localStorage.getItem(STORAGE_KEYS.credentials);
+      const raw = localStorage.getItem(DEV_STORAGE_KEYS.credentials);
       return raw ? JSON.parse(raw) : {};
     } catch {
       return {};
@@ -146,6 +172,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const handleBootstrap = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (strictBackend && serverError) {
+      setError(serverError);
+      return;
+    }
     if (adminPassword.trim().length < 6) {
       setError('يجب أن تكون كلمة مرور الإدارة 6 أحرف على الأقل');
       return;
@@ -155,59 +185,45 @@ export const LoginView: React.FC<LoginViewProps> = ({
       const adminPass = adminPassword.trim();
       const sharedTeamPass = teamPassword.trim();
 
-      try {
-        const res = await fetch('/api/auth/bootstrap', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'AlmathaqOpsApp' },
-          credentials: 'include',
-          body: JSON.stringify({
-            adminPassword: adminPass,
-            teamPassword: sharedTeamPass || undefined,
-          }),
-        });
-        const ct = res.headers.get('content-type') || '';
-        if (res.status !== 404 && res.status !== 405 && !ct.includes('text/html')) {
-          const data = ct.includes('application/json') ? await res.json() : null;
-          if (!res.ok) {
-            setError(data?.error || 'تعذر تفعيل إنتاج المذاق');
-            return;
-          }
-          if (data?.token && data?.user) {
-            setAuthToken(data.token);
-            onAuthenticated(data.user);
-            return;
-          }
-        }
-      } catch {
-        // Fallback to static bootstrap if backend unreachable
+      const serverResult = await bootstrapWithServer(adminPass, sharedTeamPass || undefined);
+      if (serverResult.mode === 'server') {
+        onAuthenticated(serverResult.user);
+        return;
       }
 
-      const creds: Record<string, string> = { admin: adminPass };
+      if (typeof import.meta !== 'undefined' && typeof import.meta.env !== 'undefined' && import.meta.env.DEV) {
+        const creds: Record<string, string> = { admin: adminPass };
 
-      for (const acc of mergedAccounts) {
-        if (acc.role === 'admin') {
-          creds[acc.username] = adminPass;
-        } else {
-          creds[acc.username] = sharedTeamPass || acc.defaultPin || '1234';
+        for (const acc of mergedAccounts) {
+          if (acc.role === 'admin') {
+            creds[acc.username] = adminPass;
+          } else {
+            creds[acc.username] = sharedTeamPass || acc.defaultPin || '1234';
+          }
         }
+
+        if (DEV_STORAGE_KEYS.credentials && DEV_STORAGE_KEYS.bootstrapped) {
+          localStorage.setItem(DEV_STORAGE_KEYS.credentials, JSON.stringify(creds));
+          localStorage.setItem(DEV_STORAGE_KEYS.bootstrapped, 'true');
+        }
+
+        const adminAccount = mergedAccounts.find((a) => a.role === 'admin') || mergedAccounts[0];
+        const adminNumericId = resolveNumericUserId(adminAccount.username);
+        const user: AuthUser = {
+          id: adminNumericId,
+          username: adminAccount.username,
+          fullName: adminAccount.fullName,
+          role: adminAccount.role,
+          supervisorId: adminAccount.role === 'supervisor' ? adminNumericId : null,
+          isActive: true,
+        };
+
+        setAuthToken(`static-session-${user.username}`);
+        onAuthenticated(user);
+        return;
       }
 
-      localStorage.setItem(STORAGE_KEYS.credentials, JSON.stringify(creds));
-      localStorage.setItem(STORAGE_KEYS.bootstrapped, 'true');
-
-      const adminAccount = mergedAccounts.find((a) => a.role === 'admin') || mergedAccounts[0];
-      const adminNumericId = resolveNumericUserId(adminAccount.username);
-      const user: AuthUser = {
-        id: adminNumericId,
-        username: adminAccount.username,
-        fullName: adminAccount.fullName,
-        role: adminAccount.role,
-        supervisorId: adminAccount.role === 'supervisor' ? adminNumericId : null,
-        isActive: true,
-      };
-
-      setAuthToken(`static-session-${user.username}`);
-      onAuthenticated(user);
+      setError(SERVER_UNREACHABLE_AUTH_MESSAGE);
     } catch (err: any) {
       setError(err?.message || 'تعذر تفعيل إنتاج المذاق');
     } finally {
@@ -218,6 +234,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (strictBackend && serverError) {
+      setError(serverError);
+      return;
+    }
     if (!username.trim()) {
       setError('يرجى اختيار اسم المستخدم أولاً');
       return;
@@ -232,104 +252,91 @@ export const LoginView: React.FC<LoginViewProps> = ({
       const cleanUser = username.trim();
       const cleanPass = password.trim();
 
-      try {
-        const res = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'AlmathaqOpsApp' },
-          credentials: 'include',
-          body: JSON.stringify({ username: cleanUser, password: cleanPass }),
-        });
-        const ct = res.headers.get('content-type') || '';
-        if (res.status !== 404 && res.status !== 405 && !ct.includes('text/html')) {
-          const data = ct.includes('application/json') ? await res.json() : null;
-          if (!res.ok) {
-            setError(data?.error || 'اسم المستخدم أو كلمة المرور غير صحيحة');
-            return;
-          }
-          if (data?.token && data?.user) {
-            setAuthToken(data.token);
-            onAuthenticated(data.user);
-            return;
-          }
-        }
-      } catch {
-        // Fallback to local static login only when network/backend is unavailable
-      }
-
-      const normalizeKey = (u: string) => normalizeAccountKey(u);
-      const creds = getStoredCredentials();
-
-      let storedUserRecord: any = null;
-      try {
-        const rawStore = localStorage.getItem('mathaq_local_api_store_v1');
-        if (rawStore) {
-          const parsedStore = JSON.parse(rawStore);
-          const storedUsers = Array.isArray(parsedStore?.['/api/admin/users'])
-            ? parsedStore['/api/admin/users']
-            : [];
-          storedUserRecord = storedUsers.find(
-            (u: any) => normalizeKey(String(u?.username || '')) === normalizeKey(cleanUser)
-          );
-        }
-      } catch {
-        // ignore storage parse error
-      }
-
-      if (storedUserRecord && (storedUserRecord.isActive === false || storedUserRecord.active === false)) {
-        setError('هذا الحساب موقوف حالياً، يرجى مراجعة مدير النظام');
-        setLoading(false);
+      const serverResult = await loginWithServer(cleanUser, cleanPass);
+      if (serverResult.mode === 'server') {
+        onAuthenticated(serverResult.user);
         return;
       }
 
-      const matchedAccount = mergedAccounts.find(
-        (a) => normalizeKey(a.username) === normalizeKey(cleanUser)
-      );
-      const accountKey = storedUserRecord?.username || matchedAccount?.username || cleanUser;
+      if (typeof import.meta !== 'undefined' && typeof import.meta.env !== 'undefined' && import.meta.env.DEV) {
+        const normalizeKey = (u: string) => normalizeAccountKey(u);
+        const creds = getStoredCredentials();
 
-      const expectedPassword =
-        creds[accountKey] ||
-        creds[cleanUser] ||
-        matchedAccount?.defaultPin;
+        let storedUserRecord: any = null;
+        try {
+          const rawStore = localStorage.getItem('mathaq_local_api_store_v1');
+          if (rawStore) {
+            const parsedStore = JSON.parse(rawStore);
+            const storedUsers = Array.isArray(parsedStore?.['/api/admin/users'])
+              ? parsedStore['/api/admin/users']
+              : [];
+            storedUserRecord = storedUsers.find(
+              (u: any) => normalizeKey(String(u?.username || '')) === normalizeKey(cleanUser)
+            );
+          }
+        } catch {
+          // ignore storage parse error
+        }
 
-      if (expectedPassword) {
-        if (expectedPassword !== cleanPass) {
-          setError('رمز الدخول غير صحيح، تأكد من الرمز وحاول مرة أخرى');
+        if (storedUserRecord && (storedUserRecord.isActive === false || storedUserRecord.active === false)) {
+          setError('هذا الحساب موقوف حالياً، يرجى مراجعة مدير النظام');
           setLoading(false);
           return;
         }
-        if (!creds[accountKey]) {
-          creds[accountKey] = expectedPassword;
-          localStorage.setItem(STORAGE_KEYS.credentials, JSON.stringify(creds));
+
+        const matchedAccount = mergedAccounts.find(
+          (a) => normalizeKey(a.username) === normalizeKey(cleanUser)
+        );
+        const accountKey = storedUserRecord?.username || matchedAccount?.username || cleanUser;
+
+        const expectedPassword =
+          creds[accountKey] ||
+          creds[cleanUser] ||
+          matchedAccount?.defaultPin;
+
+        if (expectedPassword) {
+          if (expectedPassword !== cleanPass) {
+            setError('رمز الدخول غير صحيح، تأكد من الرمز وحاول مرة أخرى');
+            setLoading(false);
+            return;
+          }
+          if (!creds[accountKey] && DEV_STORAGE_KEYS.credentials) {
+            creds[accountKey] = expectedPassword;
+            localStorage.setItem(DEV_STORAGE_KEYS.credentials, JSON.stringify(creds));
+          }
+        } else {
+          setError('الحساب غير مسجل أو رمز الدخول غير صحيح');
+          setLoading(false);
+          return;
         }
-      } else {
-        setError('الحساب غير مسجل أو رمز الدخول غير صحيح');
-        setLoading(false);
+
+        const role: UserRole =
+          storedUserRecord?.role ||
+          matchedAccount?.role ||
+          (accountKey.toLowerCase() === 'admin' ? 'admin' : 'supervisor');
+        const fullName = storedUserRecord?.fullName || matchedAccount?.fullName || cleanUser;
+
+        const numericId = Number(storedUserRecord?.id) || resolveNumericUserId(accountKey);
+        const user: AuthUser = {
+          id: numericId,
+          username: accountKey,
+          fullName,
+          role,
+          supervisorId:
+            storedUserRecord?.supervisorId !== undefined
+              ? storedUserRecord.supervisorId
+              : role === 'supervisor'
+                ? numericId
+                : null,
+          isActive: true,
+        };
+
+        setAuthToken(`static-session-${user.username}`);
+        onAuthenticated(user);
         return;
       }
 
-      const role: UserRole =
-        storedUserRecord?.role ||
-        matchedAccount?.role ||
-        (accountKey.toLowerCase() === 'admin' ? 'admin' : 'supervisor');
-      const fullName = storedUserRecord?.fullName || matchedAccount?.fullName || cleanUser;
-
-      const numericId = Number(storedUserRecord?.id) || resolveNumericUserId(accountKey);
-      const user: AuthUser = {
-        id: numericId,
-        username: accountKey,
-        fullName,
-        role,
-        supervisorId:
-          storedUserRecord?.supervisorId !== undefined
-            ? storedUserRecord.supervisorId
-            : role === 'supervisor'
-              ? numericId
-              : null,
-        isActive: true,
-      };
-
-      setAuthToken(`static-session-${user.username}`);
-      onAuthenticated(user);
+      setError(SERVER_UNREACHABLE_AUTH_MESSAGE);
     } catch (err: any) {
       setError(err?.message || 'فشل تسجيل الدخول إلى إنتاج المذاق');
     } finally {
@@ -408,7 +415,28 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
           {/* Frosted Glass Login Card */}
           <div className="mt-3.5 w-full rounded-[24px] bg-[#F7F2E7]/82 backdrop-blur-md border border-white/75 shadow-2xl shadow-[#241208]/25 px-5 py-6 sm:px-6 sm:py-7">
-            {!isStaticBootstrapped ? (
+            {strictBackend && serverError ? (
+              <div className="space-y-4 text-center">
+                <h1 className="text-xl font-extrabold font-display text-[#2A140B]">
+                  تسجيل الدخول
+                </h1>
+                <div className="rounded-xl border border-red-200 bg-red-50/95 px-3.5 py-3 text-xs font-semibold text-red-800 leading-relaxed">
+                  {serverError}
+                </div>
+                {onRetryServerCheck && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      onRetryServerCheck();
+                    }}
+                    className="w-full min-h-[46px] rounded-xl bg-[#761622] hover:bg-[#5E1019] active:scale-[0.99] py-3 text-sm font-bold text-[#FFF9EE] shadow-md shadow-[#5E1019]/25 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C88A1E]"
+                  >
+                    إعادة فحص الاتصال بالخادم
+                  </button>
+                )}
+              </div>
+            ) : !isStaticBootstrapped ? (
               <form onSubmit={handleBootstrap} className="space-y-4">
                 <div className="text-center space-y-1">
                   <div className="inline-flex items-center justify-center gap-1.5 text-xs font-bold text-[#761622]">

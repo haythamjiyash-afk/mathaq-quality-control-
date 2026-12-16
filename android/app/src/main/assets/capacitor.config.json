@@ -1,0 +1,25 @@
+{
+	"appId": "com.almathaq.ops",
+	"appName": "إنتاج المذاق – الرقابة التشغيلية",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https"
+	},
+	"android": {
+		"allowMixedContent": false,
+		"captureInput": true,
+		"webContentsDebuggingEnabled": false
+	},
+	"plugins": {
+		"SplashScreen": {
+			"launchShowDuration": 1200,
+			"backgroundColor": "#4A200D",
+			"androidScaleType": "CENTER_CROP",
+			"showSpinner": false
+		},
+		"StatusBar": {
+			"backgroundColor": "#4A200D",
+			"style": "LIGHT"
+		}
+	}
+}

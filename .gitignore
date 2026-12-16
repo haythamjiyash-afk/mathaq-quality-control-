@@ -1,8 +1,50 @@
+# Dependencies & Build Artifacts
 node_modules/
 build/
 dist/
+dev-dist/
 coverage/
+
+# OS & Logs
 .DS_Store
 *.log
+
+# Tooling & Workspace Metadata
+.aistudio/
+
+# Runtime Data, Databases & Backups
+data/
+private_backups/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.bak
+
+# Environment Variables & Secrets
+.env
+.env.*
 .env*
 !.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+keystore.properties
+*service-account*.json
+*firebase-adminsdk*.json
+
+# Android build caches & local properties
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/capacitor-cordova-android-plugins/
+*.apk
+*.aab
+

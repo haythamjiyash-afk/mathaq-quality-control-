@@ -1,9 +1,11 @@
-[build]
-  command = "npm run build"
-  publish = "dist"
-
-# Single-page app fallback: serve index.html for any path that is not a real file.
-[[redirects]]
-  from = "/*"
-  to = "/index.html"
-  status = 200
+# تم إيقاف النشر الثابت على Netlify لأن التطبيق يتطلب تشغيل خادم Express
+# مع قاعدة بيانات SQLite دائمة وبيئة Node.js (>=22.5.0).
+#
+# [build]
+#   command = "npm run build"
+#   publish = "dist"
+#
+# [[redirects]]
+#   from = "/*"
+#   to = "/index.html"
+#   status = 200

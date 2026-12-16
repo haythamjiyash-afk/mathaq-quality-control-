@@ -37,7 +37,7 @@ import { ProductionPlanningView } from './components/ProductionPlanningView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReportsAnalyticsView } from './components/ReportsAnalyticsView';
 import { SplashScreen } from './components/SplashScreen';
-import { apiRequest, setAuthToken } from './lib/api';
+import { apiRequest, fetchAuthStatus, setAuthToken } from './lib/api';
 import {
   markAllEvaluationsAsRead,
   markEvaluationAsRead,
@@ -534,6 +534,7 @@ export default function App() {
     Array<{ username: string; fullName: string; role: UserRole }>
   >([]);
   const [user, setUser] = useState<ScopedAuthUser | null>(null);
+  const [authServerError, setAuthServerError] = useState<string | null>(null);
 
   const [activeView, setActiveView] = useState<NavView>('home');
   const [adminInitialTab, setAdminInitialTab] = useState<AdminTab>('departments');
@@ -554,13 +555,11 @@ export default function App() {
 
   const checkSession = async () => {
     setInitializing(true);
+    setAuthServerError(null);
     try {
-      const statusRes = await apiRequest<{
-        bootstrapped: boolean;
-        accounts: Array<{ username: string; fullName: string; role: UserRole }>;
-      }>('/api/auth/status');
-      setBootstrapped(statusRes?.bootstrapped ?? true);
-      setAccounts(Array.isArray(statusRes?.accounts) ? statusRes.accounts : []);
+      const statusRes = await fetchAuthStatus();
+      setBootstrapped(statusRes.bootstrapped);
+      setAccounts(statusRes.accounts);
 
       try {
         const meRes = await apiRequest<{ user?: AuthUser }>('/api/auth/me');
@@ -568,8 +567,13 @@ export default function App() {
       } catch {
         setUser(null);
       }
-    } catch {
+    } catch (err: any) {
       setUser(null);
+      setAccounts([]);
+      setBootstrapped(true);
+      setAuthServerError(
+        err?.message || 'تعذر الاتصال بخادم المصادقة، يرجى التحقق من تشغيل خادم الإنتاج والمحاولة مرة أخرى.'
+      );
     } finally {
       setInitializing(false);
     }
@@ -758,6 +762,8 @@ export default function App() {
         <LoginView
           bootstrapped={bootstrapped}
           accounts={accounts}
+          serverError={authServerError}
+          onRetryServerCheck={checkSession}
           onAuthenticated={(u) => {
             const scopedUser = attachUserSectionScope(u);
             setUser(scopedUser);

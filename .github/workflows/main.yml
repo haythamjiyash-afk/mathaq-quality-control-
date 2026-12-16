@@ -1,21 +1,16 @@
-name: Deploy to GitHub Pages
+name: Manual Verification (Static Pages Deploy Disabled)
 
+# Static GitHub Pages auto-deploy is disabled because this application requires
+# a Node.js (>=22.5.0) Express server and persistent SQLite storage.
 on:
-  push:
-    branches: ["main", "master", "رئيسي"]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
 concurrency:
-  group: "pages"
+  group: "manual-checks"
   cancel-in-progress: false
 
 jobs:
-  build:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -23,25 +18,23 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - name: Install dependencies
         run: npm install --legacy-peer-deps
+      - name: Typecheck
+        run: npm run lint
+      - name: Run authentication tests
+        run: ./node_modules/.bin/tsx --test tests/authProductionStrict.test.ts
       - name: Build
         run: npm run build
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: ./dist
 
   deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    # Disabled: static GitHub Pages hosting cannot run Express or SQLite.
+    if: false
     runs-on: ubuntu-latest
-    needs: build
+    needs: verify
     steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Disabled Notice
+        run: echo "Static GitHub Pages deployment is disabled."
 
 

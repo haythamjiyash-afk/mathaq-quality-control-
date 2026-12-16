@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="ivoryBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFDF8" />
+      <stop offset="100%" stop-color="#F3EAD8" />
+    </linearGradient>
+    <linearGradient id="crimsonDome" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#C81E32" />
+      <stop offset="100%" stop-color="#961626" />
+    </linearGradient>
+    <linearGradient id="saffronGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E5A93B" />
+      <stop offset="100%" stop-color="#C27B16" />
+    </linearGradient>
+    <linearGradient id="heritageBrown" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#7A3615" />
+      <stop offset="100%" stop-color="#4A200D" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#ivoryBg)" />
+  <rect x="20" y="20" width="472" height="472" rx="96" fill="none" stroke="#C88A1E" stroke-width="8" />
+  <!-- Domed serving cover (Crimson Red) -->
+  <circle cx="256" cy="108" r="18" fill="url(#crimsonDome)" />
+  <path d="M126 232 C126 150 184 114 256 114 C328 114 386 150 386 232 Z" fill="url(#crimsonDome)" stroke="#FAF7F0" stroke-width="6" />
+  <path d="M256 114 V232 M206 122 C192 154 184 190 184 232 M306 122 C320 154 328 190 328 232" fill="none" stroke="#FAF7F0" stroke-width="5" opacity="0.85" />
+  <!-- Golden middle culinary band -->
+  <path d="M114 242 H398 C398 278 360 296 256 296 C152 296 114 278 114 242 Z" fill="url(#saffronGold)" stroke="#4A200D" stroke-width="5" />
+  <!-- Heritage brown serving pot base -->
+  <path d="M110 302 H402 L378 394 H134 Z" fill="url(#heritageBrown)" stroke="#FAF7F0" stroke-width="5" stroke-linejoin="round" />
+  <rect x="160" y="330" width="192" height="40" rx="6" fill="none" stroke="#E5A93B" stroke-width="4" opacity="0.85" />
+</svg>

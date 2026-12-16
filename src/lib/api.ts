@@ -14,27 +14,58 @@ import {
   SYSTEM_AUTO_APPROVAL_LABEL,
 } from '../../shared/calculations';
 
+export const SERVER_UNREACHABLE_AUTH_MESSAGE =
+  'تعذر الاتصال بخادم المصادقة، يرجى التحقق من تشغيل خادم الإنتاج والمحاولة مرة أخرى.';
+export const SERVER_UNREACHABLE_API_MESSAGE =
+  'تعذر الاتصال بخادم النظام، يرجى التحقق من الشبكة وتشغيل الخادم.';
+
+export interface AuthRuntimeOptions {
+  strictBackend?: boolean;
+  fetchImpl?: typeof fetch;
+}
+
+export function isStrictBackendAuth(overrideStrict?: boolean): boolean {
+  if (typeof overrideStrict === 'boolean') return overrideStrict;
+  if (typeof import.meta !== 'undefined' && typeof import.meta.env !== 'undefined') {
+    if (import.meta.env.PROD) return true;
+    if (import.meta.env.DEV) return false;
+  }
+  if (typeof process !== 'undefined' && process.env?.NODE_ENV === 'production') {
+    return true;
+  }
+  return false;
+}
+
 let inMemoryToken: string | null = null;
 
 const TOKEN_STORAGE_KEY = 'mathaq_auth_token_v1';
 const LOCAL_API_CACHE_KEY = 'mathaq_local_api_store_v1';
-const STATIC_CREDENTIALS_KEY = 'mathaq_static_credentials_v1';
-const STATIC_BOOTSTRAPPED_KEY = 'mathaq_static_bootstrapped_v1';
+const STATIC_CREDENTIALS_KEY =
+  typeof import.meta !== 'undefined' && typeof import.meta.env !== 'undefined' && import.meta.env.DEV
+    ? 'mathaq_static_credentials_v1'
+    : '';
+const STATIC_BOOTSTRAPPED_KEY =
+  typeof import.meta !== 'undefined' && typeof import.meta.env !== 'undefined' && import.meta.env.DEV
+    ? 'mathaq_static_bootstrapped_v1'
+    : '';
 const SECTION_SCOPE_STORAGE_KEY = 'mathaq_user_section_scopes_v1';
 
-const DEFAULT_PINS: Record<string, string> = {
-  admin: '202600',
-  production_manager: '202601',
-  hr: '202602',
-  'haytham.jayash': '1001',
-  haytham_jayash: '1001',
-  'akram.aljaradi': '2002',
-  akram_aljaradi: '2002',
-  'haytham.essa': '3003',
-  haytham_essa: '3003',
-  'hussam.almahya': '4004',
-  hussam_almahya: '4004',
-};
+const DEFAULT_PINS: Record<string, string> =
+  typeof import.meta !== 'undefined' && typeof import.meta.env !== 'undefined' && import.meta.env.DEV
+    ? {
+        admin: '202600',
+        production_manager: '202601',
+        hr: '202602',
+        'haytham.jayash': '1001',
+        haytham_jayash: '1001',
+        'akram.aljaradi': '2002',
+        akram_aljaradi: '2002',
+        'haytham.essa': '3003',
+        haytham_essa: '3003',
+        'hussam.almahya': '4004',
+        hussam_almahya: '4004',
+      }
+    : {};
 
 const DEFAULT_DEPARTMENTS = [
   { id: 1, code: 'DEPT-01', name: 'المضغوط والشواية', supervisorId: 101, supervisorName: 'هيثم جياش', isActive: true, active: true, criteriaCount: 5, targetCriteriaCount: 9 },
@@ -226,6 +257,7 @@ function writeLocalStore(store: Record<string, any>): void {
 }
 
 function readStaticCredentials(): Record<string, string> {
+  if (!STATIC_CREDENTIALS_KEY) return {};
   try {
     if (typeof localStorage === 'undefined') return {};
     const raw = localStorage.getItem(STATIC_CREDENTIALS_KEY);
@@ -236,6 +268,7 @@ function readStaticCredentials(): Record<string, string> {
 }
 
 function writeStaticCredentials(creds: Record<string, string>): void {
+  if (!STATIC_CREDENTIALS_KEY) return;
   try {
     if (typeof localStorage === 'undefined') return;
     localStorage.setItem(STATIC_CREDENTIALS_KEY, JSON.stringify(creds));
@@ -488,10 +521,12 @@ export function clearLocalApiCache(): void {
 }
 
 export function setAuthToken(token: string | null): void {
-  inMemoryToken = token;
+  const effectiveToken =
+    token && isStrictBackendAuth() && token.startsWith('static-session-') ? null : token;
+  inMemoryToken = effectiveToken;
   try {
     if (typeof localStorage !== 'undefined') {
-      if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
+      if (effectiveToken) localStorage.setItem(TOKEN_STORAGE_KEY, effectiveToken);
       else localStorage.removeItem(TOKEN_STORAGE_KEY);
     }
   } catch {
@@ -500,10 +535,29 @@ export function setAuthToken(token: string | null): void {
 }
 
 export function getAuthToken(): string | null {
-  if (inMemoryToken) return inMemoryToken;
+  const strict = isStrictBackendAuth();
+  if (inMemoryToken) {
+    if (strict && inMemoryToken.startsWith('static-session-')) {
+      inMemoryToken = null;
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem(TOKEN_STORAGE_KEY);
+        }
+      } catch {
+        // ignore
+      }
+      return null;
+    }
+    return inMemoryToken;
+  }
   try {
     if (typeof localStorage !== 'undefined') {
-      inMemoryToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+      const stored = localStorage.getItem(TOKEN_STORAGE_KEY);
+      if (stored && strict && stored.startsWith('static-session-')) {
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+        return null;
+      }
+      inMemoryToken = stored;
     }
   } catch {
     // تجاهل أخطاء القراءة
@@ -2532,11 +2586,77 @@ function handleStaticFallback<T>(path: string, options: RequestInit): T {
   return { ok: true, data: store[cleanPath] } as unknown as T;
 }
 
-export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const method = (options.method || 'GET').toUpperCase();
+function getConfiguredApiBaseUrl(): string {
+  const raw =
+    typeof import.meta !== 'undefined' && typeof import.meta.env !== 'undefined'
+      ? String(import.meta.env.VITE_API_BASE_URL || '').trim()
+      : '';
+  return raw.replace(/\/+$/, '');
+}
 
-  if (typeof navigator !== 'undefined' && !navigator.onLine && method !== 'GET') {
-    throw new Error('أنت غير متصل بالإنترنت حاليًا. لا يمكن إرسال التعديلات حتى تعود الشبكة.');
+function isCapacitorNativeRuntime(): boolean {
+  try {
+    return typeof window !== 'undefined' && Boolean((window as any).Capacitor?.isNativePlatform?.());
+  } catch {
+    return false;
+  }
+}
+
+export function resolveApiUrl(path: string): string {
+  if (!path.startsWith('/api/')) return path;
+  const baseUrl = getConfiguredApiBaseUrl();
+  if (!baseUrl) {
+    return path;
+  }
+  if (isCapacitorNativeRuntime()) {
+    try {
+      const parsed = new URL(baseUrl);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        parsed.protocol !== 'https:' ||
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '10.0.2.2'
+      ) {
+        throw new Error('إعداد الخادم غير صالح للتشغيل على الهاتف: يجب استخدام رابط خادم إنتاج عبر HTTPS.');
+      }
+    } catch (err: any) {
+      if (err?.message?.includes('إعداد الخادم غير صالح')) throw err;
+      throw new Error('رابط خادم الإنتاج غير صالح.');
+    }
+  }
+  return `${baseUrl}${path}`;
+}
+
+function resolveFallbackError(path: string): Error {
+  const cleanPath = path.split('?')[0];
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return new Error('لا يوجد اتصال بالإنترنت حاليًا. يرجى التحقق من الشبكة والمحاولة مرة أخرى.');
+  }
+  return new Error(
+    cleanPath.startsWith('/api/auth/')
+      ? SERVER_UNREACHABLE_AUTH_MESSAGE
+      : SERVER_UNREACHABLE_API_MESSAGE
+  );
+}
+
+export async function apiRequest<T>(
+  path: string,
+  options: RequestInit = {},
+  runtimeOptions: AuthRuntimeOptions = {}
+): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
+  const cleanPath = path.split('?')[0];
+  const strictBackend = isStrictBackendAuth(runtimeOptions.strictBackend);
+  const fetchFn = runtimeOptions.fetchImpl || fetch;
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (method !== 'GET') {
+      throw new Error('أنت غير متصل بالإنترنت حاليًا. لا يمكن إرسال التعديلات حتى تعود الشبكة.');
+    }
+    if (strictBackend) {
+      throw new Error('لا يوجد اتصال بالإنترنت حاليًا. يرجى التحقق من الشبكة والمحاولة مرة أخرى.');
+    }
   }
 
   const activeToken = getAuthToken();
@@ -2550,16 +2670,29 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   }
 
   try {
-    const response = await fetch(path, { ...options, headers, credentials: 'include' });
+    const requestUrl = resolveApiUrl(path);
+    const response = await fetchFn(requestUrl, { ...options, headers, credentials: 'include' });
     const contentType = response.headers.get('content-type') || '';
     if ((response.status === 404 || response.status === 405) && !contentType.includes('application/json')) {
+      if (typeof import.meta !== 'undefined' && typeof import.meta.env !== 'undefined' && !import.meta.env.DEV) {
+        throw resolveFallbackError(path);
+      }
+      if (strictBackend) {
+        throw resolveFallbackError(path);
+      }
       return handleStaticFallback<T>(path, options);
     }
 
     let data: any = null;
     if (contentType.includes('application/json')) {
       data = await response.json();
-    } else if (contentType.includes('text/html')) {
+    } else if (contentType.includes('text/html') || cleanPath.startsWith('/api/auth/')) {
+      if (typeof import.meta !== 'undefined' && typeof import.meta.env !== 'undefined' && !import.meta.env.DEV) {
+        throw resolveFallbackError(path);
+      }
+      if (strictBackend) {
+        throw resolveFallbackError(path);
+      }
       return handleStaticFallback<T>(path, options);
     }
 
@@ -2575,9 +2708,180 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
     if (err && typeof err.status === 'number') {
       throw err;
     }
-    if (err?.message && !err.message.includes('Failed to fetch') && !err.message.includes('NetworkError')) {
+    if (strictBackend) {
+      if (
+        err?.message === SERVER_UNREACHABLE_AUTH_MESSAGE ||
+        err?.message === SERVER_UNREACHABLE_API_MESSAGE ||
+        err?.message?.includes('إعداد الخادم غير صالح') ||
+        err?.message?.includes('لا يوجد اتصال بالإنترنت')
+      ) {
+        throw err;
+      }
+      throw resolveFallbackError(path);
+    }
+    if (
+      err?.message &&
+      !err.message.includes('Failed to fetch') &&
+      !err.message.includes('NetworkError') &&
+      !err.message.includes('fetch failed')
+    ) {
       throw err;
     }
+    if (typeof import.meta !== 'undefined' && typeof import.meta.env !== 'undefined' && !import.meta.env.DEV) {
+      throw resolveFallbackError(path);
+    }
     return handleStaticFallback<T>(path, options);
+  }
+}
+
+export async function fetchAuthStatus(runtimeOptions: AuthRuntimeOptions = {}): Promise<{
+  bootstrapped: boolean;
+  accounts: Array<{ username: string; fullName: string; role: any }>;
+}> {
+  const res = await apiRequest<{
+    bootstrapped?: boolean;
+    accounts?: Array<{ username: string; fullName: string; role: any }>;
+  }>('/api/auth/status', {}, runtimeOptions);
+
+  if (!res || typeof res.bootstrapped !== 'boolean' || !Array.isArray(res.accounts)) {
+    throw new Error(SERVER_UNREACHABLE_AUTH_MESSAGE);
+  }
+
+  return {
+    bootstrapped: res.bootstrapped,
+    accounts: res.accounts,
+  };
+}
+
+export type ServerAuthAttemptResult =
+  | { mode: 'server'; token: string; user: any }
+  | { mode: 'fallback' };
+
+export async function loginWithServer(
+  username: string,
+  password: string,
+  runtimeOptions: AuthRuntimeOptions = {}
+): Promise<ServerAuthAttemptResult> {
+  const strictBackend = isStrictBackendAuth(runtimeOptions.strictBackend);
+  const fetchFn = runtimeOptions.fetchImpl || fetch;
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false && strictBackend) {
+    throw new Error('لا يوجد اتصال بالإنترنت حاليًا. يرجى التحقق من الشبكة والمحاولة مرة أخرى.');
+  }
+
+  try {
+    const res = await fetchFn(resolveApiUrl('/api/auth/login'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'AlmathaqOpsApp' },
+      credentials: 'include',
+      body: JSON.stringify({ username, password }),
+    });
+    const ct = res.headers.get('content-type') || '';
+
+    if (res.status === 404 || res.status === 405 || ct.includes('text/html') || !ct.includes('application/json')) {
+      if (strictBackend) {
+        throw new Error(SERVER_UNREACHABLE_AUTH_MESSAGE);
+      }
+      return { mode: 'fallback' };
+    }
+
+    const data = await res.json();
+    if (!res.ok) {
+      const err: any = new Error(data?.error || 'اسم المستخدم أو كلمة المرور غير صحيحة');
+      err.status = res.status;
+      throw err;
+    }
+
+    if (data?.token && data?.user) {
+      setAuthToken(data.token);
+      return { mode: 'server', token: data.token, user: data.user };
+    }
+
+    throw new Error('استجابة غير صالحة من خادم المصادقة، يرجى المحاولة مرة أخرى');
+  } catch (err: any) {
+    if (err && typeof err.status === 'number') {
+      throw err;
+    }
+    if (strictBackend) {
+      if (err?.message && err.message !== 'Failed to fetch' && err.message !== 'NetworkError' && err.message !== 'fetch failed') {
+        throw err;
+      }
+      throw resolveFallbackError('/api/auth/login');
+    }
+    if (
+      err?.message &&
+      !err.message.includes('Failed to fetch') &&
+      !err.message.includes('NetworkError') &&
+      !err.message.includes('fetch failed')
+    ) {
+      throw err;
+    }
+    return { mode: 'fallback' };
+  }
+}
+
+export async function bootstrapWithServer(
+  adminPassword: string,
+  teamPassword?: string,
+  runtimeOptions: AuthRuntimeOptions = {}
+): Promise<ServerAuthAttemptResult> {
+  const strictBackend = isStrictBackendAuth(runtimeOptions.strictBackend);
+  const fetchFn = runtimeOptions.fetchImpl || fetch;
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false && strictBackend) {
+    throw new Error('لا يوجد اتصال بالإنترنت حاليًا. يرجى التحقق من الشبكة والمحاولة مرة أخرى.');
+  }
+
+  try {
+    const res = await fetchFn(resolveApiUrl('/api/auth/bootstrap'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'AlmathaqOpsApp' },
+      credentials: 'include',
+      body: JSON.stringify({
+        adminPassword,
+        teamPassword: teamPassword || undefined,
+      }),
+    });
+    const ct = res.headers.get('content-type') || '';
+
+    if (res.status === 404 || res.status === 405 || ct.includes('text/html') || !ct.includes('application/json')) {
+      if (strictBackend) {
+        throw new Error(SERVER_UNREACHABLE_AUTH_MESSAGE);
+      }
+      return { mode: 'fallback' };
+    }
+
+    const data = await res.json();
+    if (!res.ok) {
+      const err: any = new Error(data?.error || 'تعذر تفعيل إنتاج المذاق');
+      err.status = res.status;
+      throw err;
+    }
+
+    if (data?.token && data?.user) {
+      setAuthToken(data.token);
+      return { mode: 'server', token: data.token, user: data.user };
+    }
+
+    throw new Error('استجابة غير صالحة من خادم المصادقة، يرجى المحاولة مرة أخرى');
+  } catch (err: any) {
+    if (err && typeof err.status === 'number') {
+      throw err;
+    }
+    if (strictBackend) {
+      if (err?.message && err.message !== 'Failed to fetch' && err.message !== 'NetworkError' && err.message !== 'fetch failed') {
+        throw err;
+      }
+      throw resolveFallbackError('/api/auth/bootstrap');
+    }
+    if (
+      err?.message &&
+      !err.message.includes('Failed to fetch') &&
+      !err.message.includes('NetworkError') &&
+      !err.message.includes('fetch failed')
+    ) {
+      throw err;
+    }
+    return { mode: 'fallback' };
   }
 }
