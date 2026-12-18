@@ -1,6 +1,8 @@
 import express from 'express';
 import {
   addDaysToIsoDate,
+  aggregateFacilityPerformanceFromEmployees,
+  aggregateSingleEmployeePerformance,
   calculateEmployeeEvaluationMetrics,
   classifyEmployeePercentage,
   computeEmployeePercentageComparison,
@@ -10,7 +12,9 @@ import {
   round2,
 } from '../shared/calculations.js';
 import type {
+  EmployeeAttendanceAggregateInput,
   EmployeeAttendanceStatus,
+  EmployeeEvaluationAggregateInput,
   EmployeeStatus,
   IncentiveWorkflowStatus,
   UserRole,
@@ -192,10 +196,125 @@ function mapEvaluationRow(row: any, scores: any[] = []) {
     updatedByUserId: row.updated_by_user_id,
     updatedByName: row.updated_by_name,
     revisionCount: Number(row.revision_count || 0),
+    evaluationStatus: 'evaluated' as const,
+    isApproved: false,
+    approvalWorkflow: 'none' as const,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     scores,
   };
+}
+
+const VALID_EMPLOYEE_ATTENDANCE_STATUSES: readonly EmployeeAttendanceStatus[] = [
+  'present',
+  'absent',
+  'on_leave',
+  'excused_absence',
+  'unexcused_absence',
+  'permission',
+];
+
+const REASON_REQUIRED_ATTENDANCE_STATUSES: ReadonlySet<EmployeeAttendanceStatus> = new Set([
+  'excused_absence',
+  'on_leave',
+  'permission',
+]);
+
+function validateSupervisorExists(
+  rawSupId: unknown
+): { ok: true; supervisorId: number } | { ok: false; error: string } {
+  const supNum = Number(rawSupId);
+  if (!Number.isInteger(supNum) || supNum <= 0) {
+    return { ok: false, error: 'معرّف المشرف غير صالح' };
+  }
+  const supExists = db.prepare(`SELECT id FROM supervisors WHERE id = ?`).get(supNum) as
+    | { id: number }
+    | undefined;
+  if (!supExists) {
+    return { ok: false, error: 'المشرف المحدد غير موجود' };
+  }
+  return { ok: true, supervisorId: supExists.id };
+}
+
+function findDuplicateEmployeeCode(employeeCode: string, excludeEmployeeId?: number): boolean {
+  const cleanNormalized = employeeCode.trim().toLowerCase();
+  if (!cleanNormalized) return false;
+  const row = excludeEmployeeId
+    ? db
+        .prepare(`SELECT id FROM employees WHERE lower(trim(employee_code)) = ? AND id != ? LIMIT 1`)
+        .get(cleanNormalized, excludeEmployeeId)
+    : db
+        .prepare(`SELECT id FROM employees WHERE lower(trim(employee_code)) = ? LIMIT 1`)
+        .get(cleanNormalized);
+  return Boolean(row);
+}
+
+function validateEvaluationScoresStrict(
+  scores: unknown
+):
+  | {
+      ok: true;
+      orderedScores: Array<{
+        criterionId: number;
+        criterionTitle: string;
+        sortOrder: number;
+        passed: boolean;
+        reason: string;
+      }>;
+    }
+  | { ok: false; error: string } {
+  if (!Array.isArray(scores) || scores.length !== EMPLOYEE_EVALUATION_CRITERIA.length) {
+    return { ok: false, error: 'يجب استكمال تقييم جميع المعايير الستة' };
+  }
+
+  const validIds = new Set(EMPLOYEE_EVALUATION_CRITERIA.map((c) => c.id));
+  const scoreMap = new Map<number, { passed: boolean; reason: string }>();
+
+  for (const item of scores) {
+    const cid = Number((item as any)?.criterionId);
+    if (!Number.isInteger(cid) || !validIds.has(cid)) {
+      return { ok: false, error: 'معرّف معيار التقييم غير صالح' };
+    }
+    if (scoreMap.has(cid)) {
+      return { ok: false, error: 'لا يُسمح بتكرار نفس المعيار داخل التقييم الواحد' };
+    }
+    if (typeof (item as any)?.passed !== 'boolean') {
+      return { ok: false, error: 'لكل معيار خياران صريحان فقط: صح أو خطأ' };
+    }
+    const cleanReason = typeof (item as any)?.reason === 'string' ? (item as any).reason.trim() : '';
+    if (!(item as any).passed && !cleanReason) {
+      const critDef = EMPLOYEE_EVALUATION_CRITERIA.find((c) => c.id === cid);
+      return {
+        ok: false,
+        error: `يرجى كتابة سبب اختيار «خطأ» في معيار: ${critDef?.title || cid}`,
+      };
+    }
+    scoreMap.set(cid, { passed: (item as any).passed, reason: cleanReason });
+  }
+
+  const orderedScores: Array<{
+    criterionId: number;
+    criterionTitle: string;
+    sortOrder: number;
+    passed: boolean;
+    reason: string;
+  }> = [];
+
+  for (const c of EMPLOYEE_EVALUATION_CRITERIA) {
+    const entry = scoreMap.get(c.id);
+    if (!entry) {
+      return { ok: false, error: `المعيار المطلوب (${c.title}) مفقود` };
+    }
+    orderedScores.push({
+      criterionId: c.id,
+      criterionTitle: c.title,
+      sortOrder: c.sortOrder,
+      passed: entry.passed,
+      reason: entry.reason,
+    });
+  }
+
+  return { ok: true, orderedScores };
 }
 
 // ============================================================================
@@ -270,6 +389,10 @@ employeeRouter.get('/employees', requireAuth, (req: AuthenticatedRequest, res) =
 employeeRouter.get('/employees/:id/history', requireAuth, (req: AuthenticatedRequest, res) => {
   const user = req.user!;
   const employeeId = Number(req.params.id);
+  const rawLimit = req.query.limit ? Number(req.query.limit) : 100;
+  const rawOffset = req.query.offset ? Number(req.query.offset) : 0;
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(1000, Math.floor(rawLimit)) : 100;
+  const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
 
   const emp = db
     .prepare(
@@ -290,17 +413,54 @@ employeeRouter.get('/employees/:id/history', requireAuth, (req: AuthenticatedReq
     return;
   }
 
+  let isCurrentSupervisor = false;
+  let resolvedSupId: number | null = null;
+  let assigned: number[] = [];
+
   if (user.role === 'supervisor') {
-    const resolvedSupId = resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName);
-    const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
-    if (
-      !resolvedSupId ||
-      !assigned.includes(emp.department_id) ||
-      Number(emp.effective_supervisor_id) !== Number(resolvedSupId)
-    ) {
+    resolvedSupId = resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName);
+    assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
+    if (!resolvedSupId) {
       res.status(403).json({ error: 'غير مصرح لك بالاطلاع على سجل موظف خارج أقسامك أو إشرافك' });
       return;
     }
+    isCurrentSupervisor =
+      assigned.includes(emp.department_id) &&
+      Number(emp.effective_supervisor_id) === Number(resolvedSupId);
+
+    if (!isCurrentSupervisor) {
+      const hasHistoricalEval = db
+        .prepare(
+          `SELECT 1 FROM employee_evaluations WHERE employee_id = ? AND supervisor_id = ? LIMIT 1`
+        )
+        .get(employeeId, resolvedSupId);
+      const hasHistoricalAtt = db
+        .prepare(
+          `SELECT 1 FROM employee_attendance WHERE employee_id = ? AND supervisor_id = ? LIMIT 1`
+        )
+        .get(employeeId, resolvedSupId);
+      const hasHistoricalTransfer = db
+        .prepare(
+          `SELECT 1 FROM employee_transfers
+           WHERE employee_id = ? AND (from_supervisor_id = ? OR to_supervisor_id = ?)
+           LIMIT 1`
+        )
+        .get(employeeId, resolvedSupId, resolvedSupId);
+
+      if (!hasHistoricalEval && !hasHistoricalAtt && !hasHistoricalTransfer) {
+        res.status(403).json({ error: 'غير مصرح لك بالاطلاع على سجل موظف خارج أقسامك أو إشرافك' });
+        return;
+      }
+    }
+  }
+
+  const supHistoricalScopeOnly = user.role === 'supervisor' && !isCurrentSupervisor && resolvedSupId !== null;
+
+  let transferWhere = `t.employee_id = ?`;
+  const transferParams: unknown[] = [employeeId];
+  if (supHistoricalScopeOnly) {
+    transferWhere += ` AND (t.from_supervisor_id = ? OR t.to_supervisor_id = ?)`;
+    transferParams.push(resolvedSupId, resolvedSupId);
   }
 
   const transfers = db
@@ -315,17 +475,39 @@ employeeRouter.get('/employees/:id/history', requireAuth, (req: AuthenticatedReq
        JOIN departments td ON td.id = t.to_department_id
        LEFT JOIN supervisors fs ON fs.id = t.from_supervisor_id
        LEFT JOIN supervisors ts ON ts.id = t.to_supervisor_id
-       WHERE t.employee_id = ?
+       WHERE ${transferWhere}
        ORDER BY t.id DESC`
     )
-    .all(employeeId) as Array<any>;
+    .all(...transferParams) as Array<any>;
+
+  let evalWhere = `employee_id = ?`;
+  const evalParams: unknown[] = [employeeId];
+  if (supHistoricalScopeOnly) {
+    evalWhere += ` AND supervisor_id = ?`;
+    evalParams.push(resolvedSupId);
+  }
+
+  const totalEvaluationsRow = db
+    .prepare(`SELECT COUNT(*) as cnt FROM employee_evaluations WHERE ${evalWhere}`)
+    .get(...evalParams) as { cnt: number };
 
   const evaluations = db
     .prepare(
-      `SELECT * FROM employee_evaluations WHERE employee_id = ? ORDER BY work_date DESC, id DESC LIMIT 30`
+      `SELECT * FROM employee_evaluations WHERE ${evalWhere} ORDER BY work_date DESC, id DESC LIMIT ? OFFSET ?`
     )
-    .all(employeeId) as Array<any>;
+    .all(...evalParams, limit, offset) as Array<any>;
   const scoresMap = loadEvaluationScoresMap(evaluations.map((e) => e.id));
+
+  let attWhere = `a.employee_id = ?`;
+  const attParams: unknown[] = [employeeId];
+  if (supHistoricalScopeOnly) {
+    attWhere += ` AND a.supervisor_id = ?`;
+    attParams.push(resolvedSupId);
+  }
+
+  const totalAttendanceRow = db
+    .prepare(`SELECT COUNT(*) as cnt FROM employee_attendance a WHERE ${attWhere}`)
+    .get(...attParams) as { cnt: number };
 
   const attendance = db
     .prepare(
@@ -333,10 +515,10 @@ employeeRouter.get('/employees/:id/history', requireAuth, (req: AuthenticatedReq
        FROM employee_attendance a
        JOIN departments d ON d.id = a.department_id
        LEFT JOIN supervisors s ON s.id = a.supervisor_id
-       WHERE a.employee_id = ?
-       ORDER BY a.work_date DESC, a.id DESC LIMIT 30`
+       WHERE ${attWhere}
+       ORDER BY a.work_date DESC, a.id DESC LIMIT ? OFFSET ?`
     )
-    .all(employeeId) as Array<any>;
+    .all(...attParams, limit, offset) as Array<any>;
 
   res.json({
     employee: mapEmployeeRow(emp),
@@ -356,6 +538,13 @@ employeeRouter.get('/employees/:id/history', requireAuth, (req: AuthenticatedReq
     })),
     evaluations: evaluations.map((e) => mapEvaluationRow(e, scoresMap.get(e.id) || [])),
     attendance: attendance.map((a) => mapAttendanceRow(a)),
+    pagination: {
+      limit,
+      offset,
+      totalTransfers: transfers.length,
+      totalEvaluations: Number(totalEvaluationsRow?.cnt || 0),
+      totalAttendance: Number(totalAttendanceRow?.cnt || 0),
+    },
   });
 });
 
@@ -386,25 +575,45 @@ employeeRouter.post('/employees', requireAuth, requireRole('admin'), (req: Authe
     return;
   }
 
+  const cleanCode = employeeCode.trim();
+  if (findDuplicateEmployeeCode(cleanCode)) {
+    res.status(409).json({ error: 'الرقم الوظيفي مسجل مسبقًا لموظف آخر' });
+    return;
+  }
+
   const dept = db
     .prepare(
-      `SELECT d.id, d.name, ds.supervisor_id
+      `SELECT d.id, d.name, d.is_active, ds.supervisor_id
        FROM departments d
        LEFT JOIN department_supervisors ds ON ds.department_id = d.id
        WHERE d.id = ?`
     )
-    .get(Number(departmentId)) as { id: number; name: string; supervisor_id: number | null } | undefined;
+    .get(Number(departmentId)) as
+    | { id: number; name: string; is_active: number; supervisor_id: number | null }
+    | undefined;
 
   if (!dept) {
     res.status(400).json({ error: 'القسم المحدد غير موجود' });
     return;
   }
 
-  const resolvedSupId = supervisorId ? Number(supervisorId) : dept.supervisor_id ?? null;
-  if (resolvedSupId) {
-    const supExists = db.prepare(`SELECT id FROM supervisors WHERE id = ?`).get(resolvedSupId);
-    if (!supExists) {
-      res.status(400).json({ error: 'المشرف المحدد غير موجود' });
+  if (dept.is_active !== 1) {
+    res.status(400).json({ error: 'لا يمكن إضافة موظف إلى قسم غير نشط' });
+    return;
+  }
+
+  let resolvedSupId: number | null = dept.supervisor_id ?? null;
+  if (supervisorId !== undefined && supervisorId !== null) {
+    const supCheck = validateSupervisorExists(supervisorId);
+    if (!supCheck.ok) {
+      res.status(400).json({ error: supCheck.error });
+      return;
+    }
+    resolvedSupId = supCheck.supervisorId;
+  } else if (resolvedSupId !== null) {
+    const supCheck = validateSupervisorExists(resolvedSupId);
+    if (!supCheck.ok) {
+      res.status(400).json({ error: supCheck.error });
       return;
     }
   }
@@ -421,7 +630,7 @@ employeeRouter.post('/employees', requireAuth, requireRole('admin'), (req: Authe
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
-        employeeCode.trim(),
+        cleanCode,
         fullName.trim(),
         dept.id,
         resolvedSupId,
@@ -440,7 +649,7 @@ employeeRouter.post('/employees', requireAuth, requireRole('admin'), (req: Authe
       action: 'CREATE_EMPLOYEE',
       entityType: 'employee',
       entityId: createdId,
-      details: `إضافة الموظف ${fullName.trim()} (${employeeCode.trim()}) في قسم ${dept.name}`,
+      details: `إضافة الموظف ${fullName.trim()} (${cleanCode}) في قسم ${dept.name}`,
     });
 
     const created = db
@@ -485,6 +694,8 @@ employeeRouter.put('/employees/:id', requireAuth, requireRole('admin'), (req: Au
     status,
     startDate,
     notes,
+    transferDate,
+    reason,
   } = req.body as {
     employeeCode?: string;
     fullName?: string;
@@ -494,9 +705,20 @@ employeeRouter.put('/employees/:id', requireAuth, requireRole('admin'), (req: Au
     status?: EmployeeStatus;
     startDate?: string;
     notes?: string;
+    transferDate?: string;
+    reason?: string;
   };
 
-  const nextCode = employeeCode?.trim() || existing.employee_code;
+  if (employeeCode !== undefined && !employeeCode.trim()) {
+    res.status(400).json({ error: 'يرجى إدخال الرقم الوظيفي' });
+    return;
+  }
+  const nextCode = employeeCode !== undefined ? employeeCode.trim() : existing.employee_code;
+  if (findDuplicateEmployeeCode(nextCode, employeeId)) {
+    res.status(409).json({ error: 'الرقم الوظيفي مسجل مسبقًا لموظف آخر' });
+    return;
+  }
+
   const nextName = fullName?.trim() || existing.full_name;
   const nextDeptId = departmentId ? Number(departmentId) : existing.department_id;
   const nextShift = fixedShift?.trim() || existing.fixed_shift;
@@ -507,26 +729,53 @@ employeeRouter.put('/employees/:id', requireAuth, requireRole('admin'), (req: Au
 
   const dept = db
     .prepare(
-      `SELECT d.id, d.name, ds.supervisor_id
+      `SELECT d.id, d.name, d.is_active, ds.supervisor_id
        FROM departments d
        LEFT JOIN department_supervisors ds ON ds.department_id = d.id
        WHERE d.id = ?`
     )
-    .get(nextDeptId) as { id: number; name: string; supervisor_id: number | null } | undefined;
+    .get(nextDeptId) as
+    | { id: number; name: string; is_active: number; supervisor_id: number | null }
+    | undefined;
 
   if (!dept) {
     res.status(400).json({ error: 'القسم المحدد غير موجود' });
     return;
   }
 
-  const nextSupId =
-    supervisorId !== undefined
-      ? supervisorId
-        ? Number(supervisorId)
-        : dept.supervisor_id ?? null
-      : existing.department_id !== nextDeptId
-        ? dept.supervisor_id ?? existing.supervisor_id
-        : existing.supervisor_id;
+  if (existing.department_id !== nextDeptId && dept.is_active !== 1) {
+    res.status(400).json({ error: 'لا يمكن نقل الموظف أو تعيينه في قسم غير نشط' });
+    return;
+  }
+
+  if (nextStatus === 'active' && dept.is_active !== 1) {
+    res.status(400).json({ error: 'لا يمكن تفعيل موظف ضمن قسم غير نشط' });
+    return;
+  }
+
+  if (existing.department_id !== nextDeptId && transferDate !== undefined && transferDate !== '' && !isValidIsoDate(transferDate)) {
+    res.status(400).json({ error: 'صيغة تاريخ النقل غير صحيحة (YYYY-MM-DD)' });
+    return;
+  }
+
+  let nextSupId: number | null = existing.supervisor_id ?? null;
+  if (supervisorId !== undefined) {
+    if (supervisorId === null) {
+      nextSupId = dept.supervisor_id ?? null;
+    } else {
+      const supCheck = validateSupervisorExists(supervisorId);
+      if (!supCheck.ok) {
+        res.status(400).json({ error: supCheck.error });
+        return;
+      }
+      nextSupId = supCheck.supervisorId;
+    }
+  } else if (existing.department_id !== nextDeptId) {
+    nextSupId = dept.supervisor_id ?? existing.supervisor_id ?? null;
+  }
+
+  const effTransferDate = isValidIsoDate(transferDate) ? transferDate.trim() : todayDateStr();
+  const effTransferReason = reason?.trim() || 'تحديث قسم الموظف من شاشة بيانات الموظفين';
 
   try {
     const tx = db.transaction(() => {
@@ -549,8 +798,8 @@ employeeRouter.put('/employees/:id', requireAuth, requireRole('admin'), (req: Au
           nextDeptId,
           existing.supervisor_id,
           nextSupId,
-          todayDateStr(),
-          'تحديث قسم الموظف من شاشة بيانات الموظفين',
+          effTransferDate,
+          effTransferReason,
           user.id,
           user.fullName
         );
@@ -616,19 +865,40 @@ employeeRouter.post('/employees/:id/transfer', requireAuth, requireRole('admin')
 
   const targetDept = db
     .prepare(
-      `SELECT d.id, d.name, ds.supervisor_id
+      `SELECT d.id, d.name, d.is_active, ds.supervisor_id
        FROM departments d
        LEFT JOIN department_supervisors ds ON ds.department_id = d.id
        WHERE d.id = ?`
     )
-    .get(Number(toDepartmentId)) as { id: number; name: string; supervisor_id: number | null } | undefined;
+    .get(Number(toDepartmentId)) as
+    | { id: number; name: string; is_active: number; supervisor_id: number | null }
+    | undefined;
 
   if (!targetDept) {
     res.status(400).json({ error: 'القسم المستهدف غير موجود' });
     return;
   }
 
-  const resolvedSupId = toSupervisorId ? Number(toSupervisorId) : targetDept.supervisor_id ?? null;
+  if (targetDept.is_active !== 1) {
+    res.status(400).json({ error: 'لا يمكن نقل الموظف إلى قسم غير نشط' });
+    return;
+  }
+
+  let resolvedSupId: number | null = targetDept.supervisor_id ?? null;
+  if (toSupervisorId !== undefined && toSupervisorId !== null) {
+    const supCheck = validateSupervisorExists(toSupervisorId);
+    if (!supCheck.ok) {
+      res.status(400).json({ error: supCheck.error });
+      return;
+    }
+    resolvedSupId = supCheck.supervisorId;
+  }
+
+  if (transferDate !== undefined && transferDate !== '' && !isValidIsoDate(transferDate)) {
+    res.status(400).json({ error: 'صيغة تاريخ النقل غير صحيحة (YYYY-MM-DD)' });
+    return;
+  }
+
   const effDate = isValidIsoDate(transferDate) ? transferDate.trim() : todayDateStr();
   const nextStatus: EmployeeStatus = markStatusAsTransferred ? 'transferred' : 'active';
 
@@ -751,6 +1021,7 @@ employeeRouter.get('/employee-evaluations/daily-board', requireAuth, (req: Authe
           totalEmployees: 0,
           presentCount: 0,
           absentOrLeaveCount: 0,
+          permissionCount: 0,
           evaluatedCount: 0,
           pendingCount: 0,
         },
@@ -784,6 +1055,7 @@ employeeRouter.get('/employee-evaluations/daily-board', requireAuth, (req: Authe
         totalEmployees: 0,
         presentCount: 0,
         absentOrLeaveCount: 0,
+        permissionCount: 0,
         evaluatedCount: 0,
         pendingCount: 0,
       },
@@ -836,8 +1108,8 @@ employeeRouter.get('/employee-evaluations/daily-board', requireAuth, (req: Authe
     if (!resolvedSupId) {
       empBoardSql += ` AND 1 = 0`;
     } else {
-      empBoardSql += ` AND COALESCE(e.supervisor_id, ds.supervisor_id) = ?`;
-      empBoardParams.push(resolvedSupId);
+      empBoardSql += ` AND (COALESCE(e.supervisor_id, ds.supervisor_id) = ? OR ea.supervisor_id = ? OR ee.supervisor_id = ?)`;
+      empBoardParams.push(resolvedSupId, resolvedSupId, resolvedSupId);
     }
   }
   empBoardSql += ` ORDER BY e.full_name ASC`;
@@ -882,6 +1154,7 @@ employeeRouter.get('/employee-evaluations/daily-board', requireAuth, (req: Authe
   }));
 
   const presentCount = rows.filter((r) => r.attendance?.attendanceStatus === 'present').length;
+  const permissionCount = rows.filter((r) => r.attendance?.attendanceStatus === 'permission').length;
   const absentOrLeaveCount = rows.filter(
     (r) => r.attendance && r.attendance.attendanceStatus !== 'present'
   ).length;
@@ -913,6 +1186,7 @@ employeeRouter.get('/employee-evaluations/daily-board', requireAuth, (req: Authe
       totalEmployees: rows.length,
       presentCount,
       absentOrLeaveCount,
+      permissionCount,
       evaluatedCount,
       pendingCount,
     },
@@ -948,21 +1222,14 @@ employeeRouter.post(
       return;
     }
 
-    const validAttendanceStatuses: EmployeeAttendanceStatus[] = [
-      'present',
-      'absent',
-      'on_leave',
-      'excused_absence',
-      'unexcused_absence',
-    ];
-    if (!attendanceStatus || !validAttendanceStatuses.includes(attendanceStatus)) {
+    if (!attendanceStatus || !VALID_EMPLOYEE_ATTENDANCE_STATUSES.includes(attendanceStatus)) {
       res.status(400).json({ error: 'يرجى تحديد حالة الحضور اليومية للموظف' });
       return;
     }
 
     const emp = db
       .prepare(
-        `SELECT e.*, d.name as department_name,
+        `SELECT e.*, d.name as department_name, d.is_active as department_is_active,
                 COALESCE(e.supervisor_id, ds.supervisor_id) as effective_supervisor_id,
                 COALESCE(s_emp.display_name, s_dept.display_name) as effective_supervisor_name
          FROM employees e
@@ -997,6 +1264,11 @@ employeeRouter.post(
       return;
     }
 
+    if (emp.department_is_active !== 1) {
+      res.status(400).json({ error: 'لا يمكن تسجيل حضور أو تقييم لموظف في قسم غير نشط' });
+      return;
+    }
+
     const cleanDate = workDate.trim();
     const existingAtt = db
       .prepare(`SELECT id FROM employee_attendance WHERE employee_id = ? AND work_date = ?`)
@@ -1013,13 +1285,11 @@ employeeRouter.post(
       return;
     }
 
-    // Non-present: save independent attendance record ONLY, NEVER create a 0 score evaluation
+    // Non-present (absent, excused_absence, unexcused_absence, on_leave, permission):
+    // save independent attendance record ONLY, NEVER create a 0 score evaluation
     if (attendanceStatus !== 'present') {
-      if (
-        (attendanceStatus === 'excused_absence' || attendanceStatus === 'on_leave') &&
-        !absenceReason?.trim()
-      ) {
-        res.status(400).json({ error: 'يرجى توضيح سبب الغياب بعذر أو الإجازة' });
+      if (REASON_REQUIRED_ATTENDANCE_STATUSES.has(attendanceStatus) && !absenceReason?.trim()) {
+        res.status(400).json({ error: 'يرجى توضيح سبب الغياب بعذر أو الإجازة أو الاستئذان' });
         return;
       }
 
@@ -1070,42 +1340,13 @@ employeeRouter.post(
       return;
     }
 
-    // Present: require all 6 fixed T/F criteria
-    if (!Array.isArray(scores) || scores.length !== EMPLOYEE_EVALUATION_CRITERIA.length) {
-      res.status(400).json({ error: 'يجب استكمال تقييم جميع المعايير الستة للموظف الحاضر' });
+    // Present: require all 6 fixed T/F criteria explicitly (no defaults)
+    const validatedScores = validateEvaluationScoresStrict(scores);
+    if (!validatedScores.ok) {
+      res.status(400).json({ error: validatedScores.error });
       return;
     }
-
-    const scoreMap = new Map<number, { passed: boolean; reason: string }>();
-    for (const item of scores) {
-      if (typeof item?.passed !== 'boolean') {
-        res.status(400).json({ error: 'لكل معيار خياران فقط: صح أو خطأ' });
-        return;
-      }
-      const cleanReason = typeof item.reason === 'string' ? item.reason.trim() : '';
-      if (!item.passed && !cleanReason) {
-        const critDef = EMPLOYEE_EVALUATION_CRITERIA.find((c) => c.id === Number(item.criterionId));
-        res.status(400).json({
-          error: `يرجى كتابة سبب اختيار «خطأ» في معيار: ${critDef?.title || item.criterionId}`,
-        });
-        return;
-      }
-      scoreMap.set(Number(item.criterionId), { passed: item.passed, reason: cleanReason });
-    }
-
-    const orderedScores = EMPLOYEE_EVALUATION_CRITERIA.map((c) => {
-      const entry = scoreMap.get(c.id);
-      if (!entry) {
-        throw new Error(`المعيار المطلوب (${c.title}) مفقود`);
-      }
-      return {
-        criterionId: c.id,
-        criterionTitle: c.title,
-        sortOrder: c.sortOrder,
-        passed: entry.passed,
-        reason: entry.passed ? entry.reason : entry.reason,
-      };
-    });
+    const orderedScores = validatedScores.orderedScores;
 
     const settings = getSystemSettings();
     const metrics = calculateEmployeeEvaluationMetrics(
@@ -1216,6 +1457,299 @@ employeeRouter.post(
 );
 
 employeeRouter.put(
+  '/employee-attendance/:id',
+  requireAuth,
+  requireRole('admin', 'production_manager', 'supervisor'),
+  (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    const attId = Number(req.params.id);
+    const existingAtt = db
+      .prepare(
+        `SELECT a.*, d.name as department_name
+         FROM employee_attendance a
+         JOIN departments d ON d.id = a.department_id
+         WHERE a.id = ?`
+      )
+      .get(attId) as any;
+
+    if (!existingAtt) {
+      res.status(404).json({ error: 'سجل الحضور غير موجود' });
+      return;
+    }
+
+    const emp = db
+      .prepare(
+        `SELECT e.*, d.name as department_name,
+                COALESCE(e.supervisor_id, ds.supervisor_id) as effective_supervisor_id,
+                COALESCE(s_emp.display_name, s_dept.display_name) as effective_supervisor_name
+         FROM employees e
+         JOIN departments d ON d.id = e.department_id
+         LEFT JOIN supervisors s_emp ON s_emp.id = e.supervisor_id
+         LEFT JOIN department_supervisors ds ON ds.department_id = e.department_id
+         LEFT JOIN supervisors s_dept ON s_dept.id = ds.supervisor_id
+         WHERE e.id = ?`
+      )
+      .get(existingAtt.employee_id) as any;
+
+    if (!emp) {
+      res.status(404).json({ error: 'الموظف المرتبط بسجل الحضور غير موجود' });
+      return;
+    }
+
+    if (user.role === 'supervisor') {
+      const resolvedSupId = resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName);
+      const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
+      if (
+        !resolvedSupId ||
+        !assigned.includes(existingAtt.department_id) ||
+        emp.department_id !== existingAtt.department_id ||
+        Number(emp.effective_supervisor_id) !== Number(resolvedSupId)
+      ) {
+        res.status(403).json({ error: 'غير مصرح لك بتعديل سجل حضور لموظف خارج أقسامك أو إشرافك' });
+        return;
+      }
+      if (existingAtt.work_date !== todayDateStr()) {
+        res.status(403).json({
+          error: 'لا يمكن للمشرف تعديل سجل حضور يوم سابق؛ يرجى رفع طلب التصحيح لمدير النظام أو مسؤول الإنتاج',
+        });
+        return;
+      }
+    }
+
+    const {
+      attendanceStatus,
+      absenceReason,
+      editReason,
+      scores,
+      generalNotes,
+      improvementSuggestion,
+    } = req.body as {
+      attendanceStatus?: EmployeeAttendanceStatus;
+      absenceReason?: string;
+      editReason?: string;
+      scores?: Array<{ criterionId: number; passed: boolean; reason?: string }>;
+      generalNotes?: string;
+      improvementSuggestion?: string;
+    };
+
+    if (!editReason?.trim()) {
+      res.status(400).json({ error: 'يرجى كتابة سبب تصحيح سجل الحضور لتوثيقه في سجل التدقيق' });
+      return;
+    }
+
+    if (!attendanceStatus || !VALID_EMPLOYEE_ATTENDANCE_STATUSES.includes(attendanceStatus)) {
+      res.status(400).json({ error: 'حالة الحضور المحددة غير صالحة' });
+      return;
+    }
+
+    const cleanEditReason = editReason.trim();
+    const prevStatus = existingAtt.attendance_status as EmployeeAttendanceStatus;
+
+    // Case 1: Correcting to a non-present status (absent / excused / unexcused / on_leave / permission)
+    if (attendanceStatus !== 'present') {
+      if (REASON_REQUIRED_ATTENDANCE_STATUSES.has(attendanceStatus) && !absenceReason?.trim()) {
+        res.status(400).json({ error: 'يرجى توضيح سبب الغياب بعذر أو الإجازة أو الاستئذان' });
+        return;
+      }
+
+      const linkedEval = db
+        .prepare(
+          `SELECT * FROM employee_evaluations
+           WHERE attendance_id = ? OR (employee_id = ? AND work_date = ?)
+           LIMIT 1`
+        )
+        .get(attId, existingAtt.employee_id, existingAtt.work_date) as any;
+
+      const tx = db.transaction(() => {
+        db.prepare(
+          `UPDATE employee_attendance
+           SET attendance_status = ?, absence_reason = ?, updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(attendanceStatus, absenceReason?.trim() || '', attId);
+
+        if (linkedEval) {
+          db.prepare(`DELETE FROM employee_evaluations WHERE id = ?`).run(linkedEval.id);
+        }
+      });
+      tx();
+
+      const removedEvalNote = linkedEval
+        ? ` (تم إلغاء تقييم ${linkedEval.evaluation_number} بدرجة ${linkedEval.total_points}/6 لضمان عدم بقاء تقييم في يوم غير حاضر)`
+        : '';
+
+      writeAuditLog({
+        userId: user.id,
+        userName: user.fullName,
+        userRole: user.role,
+        action: 'UPDATE_EMPLOYEE_ATTENDANCE',
+        entityType: 'employee_attendance',
+        entityId: attId,
+        details: `تصحيح حضور ${emp.full_name} بتاريخ ${existingAtt.work_date}: من (${prevStatus}) إلى (${attendanceStatus}) — السبب: ${cleanEditReason}${removedEvalNote}`,
+      });
+
+      const updatedAtt = db
+        .prepare(
+          `SELECT a.*, d.name as department_name, s.display_name as supervisor_name
+           FROM employee_attendance a
+           JOIN departments d ON d.id = a.department_id
+           LEFT JOIN supervisors s ON s.id = a.supervisor_id
+           WHERE a.id = ?`
+        )
+        .get(attId) as any;
+
+      res.json({
+        mode: 'attendance_only',
+        attendance: mapAttendanceRow(updatedAtt),
+        evaluation: null,
+      });
+      return;
+    }
+
+    // Case 2: Target status is 'present'
+    const existingEval = db
+      .prepare(
+        `SELECT * FROM employee_evaluations
+         WHERE attendance_id = ? OR (employee_id = ? AND work_date = ?)
+         LIMIT 1`
+      )
+      .get(attId, existingAtt.employee_id, existingAtt.work_date) as any;
+
+    if (prevStatus === 'present' && existingEval) {
+      res.status(400).json({
+        error: 'حالة الحضور مسجلة بالفعل كحاضر؛ لتعديل درجات التقييم استخدم مسار تصحيح التقييم',
+      });
+      return;
+    }
+
+    if (existingEval) {
+      res.status(409).json({
+        error: 'يوجد تقييم مسجل بالفعل لهذا الموظف في نفس التاريخ',
+        code: 'DUPLICATE_EMPLOYEE_EVALUATION',
+      });
+      return;
+    }
+
+    if (emp.status !== 'active') {
+      res.status(400).json({ error: 'لا يمكن تسجيل تقييم جديد لموظف موقوف أو منقول' });
+      return;
+    }
+
+    const validatedScores = validateEvaluationScoresStrict(scores);
+    if (!validatedScores.ok) {
+      res.status(400).json({
+        error: `عند تصحيح الحضور إلى «حاضر وعمل»، ${validatedScores.error}`,
+      });
+      return;
+    }
+    const orderedScores = validatedScores.orderedScores;
+
+    const settings = getSystemSettings();
+    const metrics = calculateEmployeeEvaluationMetrics(
+      orderedScores.map((s) => s.passed),
+      settings.employeeRatingThresholds || DEFAULT_EMPLOYEE_RATING_THRESHOLDS
+    );
+
+    const attDeptName = existingAtt.department_name || emp.department_name;
+    const attSupId = existingAtt.supervisor_id ?? emp.effective_supervisor_id ?? null;
+    const attSupRow = attSupId
+      ? (db.prepare(`SELECT display_name FROM supervisors WHERE id = ?`).get(attSupId) as
+          | { display_name: string }
+          | undefined)
+      : undefined;
+    const attSupName = attSupRow?.display_name || emp.effective_supervisor_name || user.fullName;
+
+    const tx = db.transaction(() => {
+      db.prepare(
+        `UPDATE employee_attendance
+         SET attendance_status = 'present', absence_reason = '', updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(attId);
+
+      const evalNumber = nextEmployeeEvaluationNumber();
+      const evalInfo = db
+        .prepare(
+          `INSERT INTO employee_evaluations (
+            evaluation_number, employee_id, employee_code_snapshot, employee_name_snapshot,
+            fixed_shift_snapshot, department_id, department_name_snapshot,
+            supervisor_id, supervisor_name_snapshot, work_date, attendance_id,
+            total_points, max_points, correct_count, incorrect_count, percentage,
+            rating_label, rating_color, general_notes, improvement_suggestion,
+            evaluated_by_user_id, evaluated_by_name, updated_by_user_id, updated_by_name, revision_count
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+        )
+        .run(
+          evalNumber,
+          emp.id,
+          emp.employee_code,
+          emp.full_name,
+          emp.fixed_shift,
+          existingAtt.department_id,
+          attDeptName,
+          attSupId,
+          attSupName,
+          existingAtt.work_date,
+          attId,
+          metrics.totalPoints,
+          metrics.maxPoints,
+          metrics.correctCount,
+          metrics.incorrectCount,
+          metrics.percentage,
+          metrics.ratingLabel,
+          metrics.ratingColor,
+          generalNotes?.trim() || '',
+          improvementSuggestion?.trim() || '',
+          user.id,
+          user.fullName,
+          user.id,
+          user.fullName
+        );
+
+      const evalId = Number(evalInfo.lastInsertRowid);
+      const insertScore = db.prepare(
+        `INSERT INTO employee_evaluation_scores (
+          evaluation_id, criterion_id, criterion_title, sort_order, passed, reason
+        ) VALUES (?, ?, ?, ?, ?, ?)`
+      );
+      for (const s of orderedScores) {
+        insertScore.run(evalId, s.criterionId, s.criterionTitle, s.sortOrder, s.passed ? 1 : 0, s.reason);
+      }
+
+      return { evalId, evalNumber };
+    });
+
+    const created = tx();
+
+    writeAuditLog({
+      userId: user.id,
+      userName: user.fullName,
+      userRole: user.role,
+      action: 'UPDATE_EMPLOYEE_ATTENDANCE',
+      entityType: 'employee_attendance',
+      entityId: attId,
+      details: `تصحيح حضور ${emp.full_name} بتاريخ ${existingAtt.work_date}: من (${prevStatus}) إلى (present) وإنشاء التقييم ${created.evalNumber} (${metrics.totalPoints}/6) — السبب: ${cleanEditReason}`,
+    });
+
+    const updatedAtt = db
+      .prepare(
+        `SELECT a.*, d.name as department_name, s.display_name as supervisor_name
+         FROM employee_attendance a
+         JOIN departments d ON d.id = a.department_id
+         LEFT JOIN supervisors s ON s.id = a.supervisor_id
+         WHERE a.id = ?`
+      )
+      .get(attId) as any;
+    const savedEval = db.prepare(`SELECT * FROM employee_evaluations WHERE id = ?`).get(created.evalId) as any;
+    const scoresMap = loadEvaluationScoresMap([created.evalId]);
+
+    res.json({
+      mode: 'evaluated',
+      attendance: mapAttendanceRow(updatedAtt),
+      evaluation: mapEvaluationRow(savedEval, scoresMap.get(created.evalId) || []),
+    });
+  }
+);
+
+employeeRouter.put(
   '/employee-evaluations/:id',
   requireAuth,
   requireRole('admin', 'production_manager', 'supervisor'),
@@ -1239,11 +1773,12 @@ employeeRouter.put(
            WHERE e.id = ?`
         )
         .get(existing.employee_id) as { department_id: number; effective_supervisor_id: number | null } | undefined;
-      const effSupId = existing.supervisor_id ?? empOwner?.effective_supervisor_id ?? null;
       if (
         !resolvedSupId ||
-        !assigned.includes(existing.department_id) ||
-        Number(effSupId) !== Number(resolvedSupId)
+        !empOwner ||
+        !assigned.includes(empOwner.department_id) ||
+        empOwner.department_id !== existing.department_id ||
+        Number(empOwner.effective_supervisor_id) !== Number(resolvedSupId)
       ) {
         res.status(403).json({ error: 'غير مصرح لك بتعديل تقييم لموظف خارج أقسامك أو إشرافك' });
         return;
@@ -1268,38 +1803,12 @@ employeeRouter.put(
       return;
     }
 
-    if (!Array.isArray(scores) || scores.length !== EMPLOYEE_EVALUATION_CRITERIA.length) {
-      res.status(400).json({ error: 'يجب استكمال جميع المعايير الستة عند التعديل' });
+    const validatedScores = validateEvaluationScoresStrict(scores);
+    if (!validatedScores.ok) {
+      res.status(400).json({ error: validatedScores.error });
       return;
     }
-
-    const scoreMap = new Map<number, { passed: boolean; reason: string }>();
-    for (const item of scores) {
-      if (typeof item?.passed !== 'boolean') {
-        res.status(400).json({ error: 'لكل معيار خياران فقط: صح أو خطأ' });
-        return;
-      }
-      const cleanReason = typeof item.reason === 'string' ? item.reason.trim() : '';
-      if (!item.passed && !cleanReason) {
-        const critDef = EMPLOYEE_EVALUATION_CRITERIA.find((c) => c.id === Number(item.criterionId));
-        res.status(400).json({
-          error: `يرجى كتابة سبب اختيار «خطأ» في معيار: ${critDef?.title || item.criterionId}`,
-        });
-        return;
-      }
-      scoreMap.set(Number(item.criterionId), { passed: item.passed, reason: cleanReason });
-    }
-
-    const orderedScores = EMPLOYEE_EVALUATION_CRITERIA.map((c) => {
-      const entry = scoreMap.get(c.id)!;
-      return {
-        criterionId: c.id,
-        criterionTitle: c.title,
-        sortOrder: c.sortOrder,
-        passed: entry.passed,
-        reason: entry.reason,
-      };
-    });
+    const orderedScores = validatedScores.orderedScores;
 
     const settings = getSystemSettings();
     const metrics = calculateEmployeeEvaluationMetrics(
@@ -1425,18 +1934,19 @@ employeeRouter.get('/employee-evaluations/:id/revisions', requireAuth, (req: Aut
     const assigned = getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName);
     const empOwner = db
       .prepare(
-        `SELECT COALESCE(e.supervisor_id, ds.supervisor_id) as effective_supervisor_id
+        `SELECT e.department_id, COALESCE(e.supervisor_id, ds.supervisor_id) as effective_supervisor_id
          FROM employees e
          LEFT JOIN department_supervisors ds ON ds.department_id = e.department_id
          WHERE e.id = ?`
       )
-      .get(ev.employee_id) as { effective_supervisor_id: number | null } | undefined;
-    const effSupId = ev.supervisor_id ?? empOwner?.effective_supervisor_id ?? null;
-    if (
-      !resolvedSupId ||
-      !assigned.includes(ev.department_id) ||
-      Number(effSupId) !== Number(resolvedSupId)
-    ) {
+      .get(ev.employee_id) as { department_id: number; effective_supervisor_id: number | null } | undefined;
+    const isCurrentSup =
+      resolvedSupId &&
+      empOwner &&
+      assigned.includes(empOwner.department_id) &&
+      Number(empOwner.effective_supervisor_id) === Number(resolvedSupId);
+    const isHistoricalSup = resolvedSupId && Number(ev.supervisor_id) === Number(resolvedSupId);
+    if (!isCurrentSup && !isHistoricalSup) {
       res.status(403).json({ error: 'غير مصرح لك بعرض سجل تعديلات موظف خارج أقسامك أو إشرافك' });
       return;
     }
@@ -1485,11 +1995,86 @@ employeeRouter.get('/employee-reports', requireAuth, (req: AuthenticatedRequest,
   const targetDate = periods.targetDate;
   const { currentStart: wCurStart, previousStart: wPrevStart, previousEnd: wPrevEnd } = periods.weekly;
   const { currentStart: mCurStart, previousStart: mPrevStart, previousEnd: mPrevEnd } = periods.monthly;
+  const minLookback = mPrevStart < wPrevStart ? mPrevStart : wPrevStart;
 
   const assignedIds =
     user.role === 'supervisor'
       ? getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName)
       : null;
+
+  const requestedDeptId =
+    departmentId && departmentId !== 'all' && Number.isFinite(Number(departmentId)) && Number(departmentId) > 0
+      ? Number(departmentId)
+      : null;
+
+  if (assignedIds !== null) {
+    const resolvedSupId = resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName);
+    if (requestedDeptId !== null && !assignedIds.includes(requestedDeptId)) {
+      res.status(403).json({ error: 'غير مصرح لك بالاطلاع على تقارير موظفي قسم غير مسند إليك' });
+      return;
+    }
+    if (employeeId && employeeId !== 'all') {
+      const reqEmpNum = Number(employeeId);
+      if (Number.isFinite(reqEmpNum) && reqEmpNum > 0) {
+        const targetEmp = db
+          .prepare(
+            `SELECT e.department_id, COALESCE(e.supervisor_id, ds.supervisor_id) as effective_supervisor_id
+             FROM employees e
+             LEFT JOIN department_supervisors ds ON ds.department_id = e.department_id
+             WHERE e.id = ?`
+          )
+          .get(reqEmpNum) as { department_id: number; effective_supervisor_id: number | null } | undefined;
+        const hasCurrentAccess =
+          targetEmp &&
+          resolvedSupId &&
+          assignedIds.includes(targetEmp.department_id) &&
+          Number(targetEmp.effective_supervisor_id) === Number(resolvedSupId);
+        const hasDeptEvalHistory =
+          assignedIds.length > 0 &&
+          Boolean(
+            db
+              .prepare(
+                `SELECT 1 FROM employee_evaluations
+                 WHERE employee_id = ? AND department_id IN (${assignedIds.map(() => '?').join(',')})
+                 LIMIT 1`
+              )
+              .get(reqEmpNum, ...assignedIds) ||
+              db
+                .prepare(
+                  `SELECT 1 FROM employee_attendance
+                   WHERE employee_id = ? AND department_id IN (${assignedIds.map(() => '?').join(',')})
+                   LIMIT 1`
+                )
+                .get(reqEmpNum, ...assignedIds)
+          );
+
+        if (targetEmp && !hasCurrentAccess && !hasDeptEvalHistory) {
+          res.status(403).json({ error: 'غير مصرح لك بالاطلاع على تقارير موظف غير تابع لك' });
+          return;
+        }
+      }
+    }
+    if (assignedIds.length === 0 || !resolvedSupId) {
+      res.json({
+        targetDate,
+        periods,
+        summary: {
+          totalEmployees: 0,
+          dailyEvaluatedCount: 0,
+          dailyPresentCount: 0,
+          dailyAbsentOrLeaveCount: 0,
+          dailyPermissionCount: 0,
+          dailyAveragePercentage: null,
+        },
+        dailyRows: [],
+        weeklyRows: [],
+        monthlyRows: [],
+        departmentSummaries: [],
+        facilitySummary: null,
+      });
+      return;
+    }
+  }
 
   let empSql = `
     SELECT e.*, d.name as department_name,
@@ -1505,63 +2090,58 @@ employeeRouter.get('/employee-reports', requireAuth, (req: AuthenticatedRequest,
   const empParams: unknown[] = [];
 
   if (assignedIds !== null) {
-    const resolvedSupId = resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName);
-    if (departmentId && departmentId !== 'all') {
-      const reqDeptNum = Number(departmentId);
-      if (Number.isFinite(reqDeptNum) && reqDeptNum > 0 && !assignedIds.includes(reqDeptNum)) {
-        res.status(403).json({ error: 'غير مصرح لك بالاطلاع على تقارير موظفي قسم غير مسند إليك' });
-        return;
-      }
-    }
-    if (employeeId && employeeId !== 'all') {
-      const reqEmpNum = Number(employeeId);
-      if (Number.isFinite(reqEmpNum) && reqEmpNum > 0) {
-        const targetEmp = db
-          .prepare(
-            `SELECT e.department_id, COALESCE(e.supervisor_id, ds.supervisor_id) as effective_supervisor_id
-             FROM employees e
-             LEFT JOIN department_supervisors ds ON ds.department_id = e.department_id
-             WHERE e.id = ?`
-          )
-          .get(reqEmpNum) as { department_id: number; effective_supervisor_id: number | null } | undefined;
-        if (
-          targetEmp &&
-          (!resolvedSupId ||
-            !assignedIds.includes(targetEmp.department_id) ||
-            Number(targetEmp.effective_supervisor_id) !== Number(resolvedSupId))
-        ) {
-          res.status(403).json({ error: 'غير مصرح لك بالاطلاع على تقارير موظف غير تابع لك' });
-          return;
-        }
-      }
-    }
-    if (assignedIds.length === 0 || !resolvedSupId) {
-      res.json({
-        targetDate,
-        periods,
-        summary: {
-          totalEmployees: 0,
-          dailyEvaluatedCount: 0,
-          dailyPresentCount: 0,
-          dailyAbsentOrLeaveCount: 0,
-          dailyAveragePercentage: null,
-        },
-        dailyRows: [],
-        weeklyRows: [],
-        monthlyRows: [],
-      });
-      return;
-    }
-    empSql += ` AND e.department_id IN (${assignedIds.map(() => '?').join(',')}) AND COALESCE(e.supervisor_id, ds.supervisor_id) = ?`;
-    empParams.push(...assignedIds, resolvedSupId);
+    const resolvedSupId = resolveSupervisorIdForUser(user.supervisorId, user.id, user.fullName)!;
+    const placeholdersSup = assignedIds.map(() => '?').join(',');
+    empSql += ` AND (
+      (e.department_id IN (${placeholdersSup}) AND COALESCE(e.supervisor_id, ds.supervisor_id) = ?)
+      OR EXISTS (
+        SELECT 1 FROM employee_evaluations ee
+        WHERE ee.employee_id = e.id
+          AND ee.department_id IN (${placeholdersSup})
+          AND ee.work_date >= ? AND ee.work_date <= ?
+      )
+      OR EXISTS (
+        SELECT 1 FROM employee_attendance ea
+        WHERE ea.employee_id = e.id
+          AND ea.department_id IN (${placeholdersSup})
+          AND ea.work_date >= ? AND ea.work_date <= ?
+      )
+    )`;
+    empParams.push(
+      ...assignedIds,
+      resolvedSupId,
+      ...assignedIds,
+      minLookback,
+      targetDate,
+      ...assignedIds,
+      minLookback,
+      targetDate
+    );
   }
 
-  if (departmentId && departmentId !== 'all') {
-    const dNum = Number(departmentId);
-    if (Number.isFinite(dNum) && dNum > 0) {
-      empSql += ` AND e.department_id = ?`;
-      empParams.push(dNum);
-    }
+  if (requestedDeptId !== null) {
+    empSql += ` AND (
+      e.department_id = ?
+      OR EXISTS (
+        SELECT 1 FROM employee_evaluations ee
+        WHERE ee.employee_id = e.id AND ee.department_id = ?
+          AND ee.work_date >= ? AND ee.work_date <= ?
+      )
+      OR EXISTS (
+        SELECT 1 FROM employee_attendance ea
+        WHERE ea.employee_id = e.id AND ea.department_id = ?
+          AND ea.work_date >= ? AND ea.work_date <= ?
+      )
+    )`;
+    empParams.push(
+      requestedDeptId,
+      requestedDeptId,
+      minLookback,
+      targetDate,
+      requestedDeptId,
+      minLookback,
+      targetDate
+    );
   }
 
   if (employeeId && employeeId !== 'all') {
@@ -1585,46 +2165,87 @@ employeeRouter.get('/employee-reports', requireAuth, (req: AuthenticatedRequest,
         dailyEvaluatedCount: 0,
         dailyPresentCount: 0,
         dailyAbsentOrLeaveCount: 0,
+        dailyPermissionCount: 0,
         dailyAveragePercentage: null,
       },
       dailyRows: [],
       weeklyRows: [],
       monthlyRows: [],
+      departmentSummaries: [],
+      facilitySummary: null,
     });
     return;
   }
 
   const placeholders = empIds.map(() => '?').join(',');
-  const minLookback = mPrevStart < wPrevStart ? mPrevStart : wPrevStart;
 
-  const attRows = db
-    .prepare(
-      `SELECT a.*, d.name as department_name, s.display_name as supervisor_name
-       FROM employee_attendance a
-       JOIN departments d ON d.id = a.department_id
-       LEFT JOIN supervisors s ON s.id = a.supervisor_id
-       WHERE a.employee_id IN (${placeholders}) AND a.work_date >= ? AND a.work_date <= ?
-       ORDER BY a.work_date DESC`
-    )
-    .all(...empIds, minLookback, targetDate) as Array<any>;
+  let attSql = `
+    SELECT a.*, d.name as department_name, s.display_name as supervisor_name
+    FROM employee_attendance a
+    JOIN departments d ON d.id = a.department_id
+    LEFT JOIN supervisors s ON s.id = a.supervisor_id
+    WHERE a.employee_id IN (${placeholders}) AND a.work_date >= ? AND a.work_date <= ?
+  `;
+  const attParams: unknown[] = [...empIds, minLookback, targetDate];
+  if (assignedIds !== null) {
+    attSql += ` AND a.department_id IN (${assignedIds.map(() => '?').join(',')})`;
+    attParams.push(...assignedIds);
+  }
+  if (requestedDeptId !== null) {
+    attSql += ` AND a.department_id = ?`;
+    attParams.push(requestedDeptId);
+  }
+  attSql += ` ORDER BY a.work_date DESC`;
+  const attRows = db.prepare(attSql).all(...attParams) as Array<any>;
 
-  const evalRows = db
-    .prepare(
-      `SELECT * FROM employee_evaluations
-       WHERE employee_id IN (${placeholders}) AND work_date >= ? AND work_date <= ?
-       ORDER BY work_date DESC`
-    )
-    .all(...empIds, minLookback, targetDate) as Array<any>;
+  let evalSql = `
+    SELECT * FROM employee_evaluations
+    WHERE employee_id IN (${placeholders}) AND work_date >= ? AND work_date <= ?
+  `;
+  const evalParams: unknown[] = [...empIds, minLookback, targetDate];
+  if (assignedIds !== null) {
+    evalSql += ` AND department_id IN (${assignedIds.map(() => '?').join(',')})`;
+    evalParams.push(...assignedIds);
+  }
+  if (requestedDeptId !== null) {
+    evalSql += ` AND department_id = ?`;
+    evalParams.push(requestedDeptId);
+  }
+  evalSql += ` ORDER BY work_date DESC`;
+  const evalRows = db.prepare(evalSql).all(...evalParams) as Array<any>;
 
   const scoresMap = loadEvaluationScoresMap(evalRows.map((ev) => ev.id));
   const settings = getSystemSettings();
   const thresholds = settings.employeeRatingThresholds || DEFAULT_EMPLOYEE_RATING_THRESHOLDS;
+
+  const toEvalInputs = (rows: Array<any>): EmployeeEvaluationAggregateInput[] =>
+    rows.map((e) => ({
+      employeeId: Number(e.employee_id),
+      departmentId: Number(e.department_id),
+      departmentName: e.department_name_snapshot || '',
+      workDate: String(e.work_date),
+      percentage: Number(e.percentage),
+      totalPoints: Number(e.total_points),
+      maxPoints: Number(e.max_points || 6),
+    }));
+
+  const toAttInputs = (rows: Array<any>): EmployeeAttendanceAggregateInput[] =>
+    rows.map((a) => ({
+      employeeId: Number(a.employee_id),
+      departmentId: Number(a.department_id),
+      departmentName: a.department_name || '',
+      workDate: String(a.work_date),
+      attendanceStatus: a.attendance_status as EmployeeAttendanceStatus,
+    }));
 
   // Daily rows (for targetDate)
   const dailyRows = employees
     .map((emp) => {
       const att = attRows.find((a) => a.employee_id === emp.id && a.work_date === targetDate);
       const ev = evalRows.find((e) => e.employee_id === emp.id && e.work_date === targetDate);
+      if (requestedDeptId !== null && emp.department_id !== requestedDeptId && !att && !ev) {
+        return null;
+      }
       if (!att && !ev && emp.status !== 'active') return null;
       return {
         employee: mapEmployeeRow(emp),
@@ -1634,22 +2255,28 @@ employeeRouter.get('/employee-reports', requireAuth, (req: AuthenticatedRequest,
     })
     .filter(Boolean);
 
-  const dailyEvaluated = dailyRows.filter((r: any) => r.evaluation !== null);
-  const dailyPresentCount = dailyRows.filter(
-    (r: any) => r.attendance?.attendanceStatus === 'present'
-  ).length;
-  const dailyAbsentOrLeaveCount = dailyRows.filter(
-    (r: any) => r.attendance && r.attendance.attendanceStatus !== 'present'
-  ).length;
-  const dailyAveragePercentage =
-    dailyEvaluated.length > 0
-      ? round2(
-          dailyEvaluated.reduce((s: number, r: any) => s + Number(r.evaluation.percentage), 0) /
-            dailyEvaluated.length
-        )
-      : null;
+  const dailyAttInputs = toAttInputs(attRows.filter((a) => a.work_date === targetDate));
+  const dailyEvalInputs = toEvalInputs(evalRows.filter((e) => e.work_date === targetDate));
+  const activeDeptsSql =
+    requestedDeptId !== null
+      ? `SELECT id, name FROM departments WHERE id = ?`
+      : assignedIds !== null
+      ? `SELECT id, name FROM departments WHERE id IN (${assignedIds.map(() => '?').join(',')}) ORDER BY id ASC`
+      : `SELECT id, name FROM departments WHERE is_active = 1 ORDER BY id ASC`;
+  const activeDeptsArgs =
+    requestedDeptId !== null ? [requestedDeptId] : assignedIds !== null ? assignedIds : [];
+  const deptDefs = (db.prepare(activeDeptsSql).all(...activeDeptsArgs) as Array<{ id: number; name: string }>).map(
+    (d) => ({ departmentId: d.id, departmentName: d.name })
+  );
 
-  // Weekly rows (7d vs previous 7d)
+  const dailyFacilityAgg = aggregateFacilityPerformanceFromEmployees({
+    departments: deptDefs,
+    evaluations: dailyEvalInputs,
+    attendanceRecords: dailyAttInputs,
+    thresholds,
+  });
+
+  // Weekly rows (7d vs previous 7d) using shared/calculations.ts
   const weeklyRows = employees
     .map((emp) => {
       const curAtt = attRows.filter(
@@ -1661,96 +2288,134 @@ employeeRouter.get('/employee-reports', requireAuth, (req: AuthenticatedRequest,
       const prevEvals = evalRows.filter(
         (e) => e.employee_id === emp.id && e.work_date >= wPrevStart && e.work_date <= wPrevEnd
       );
+      const prevAtt = attRows.filter(
+        (a) => a.employee_id === emp.id && a.work_date >= wPrevStart && a.work_date <= wPrevEnd
+      );
+      if (requestedDeptId !== null && emp.department_id !== requestedDeptId && curAtt.length === 0 && curEvals.length === 0) {
+        return null;
+      }
       if (curAtt.length === 0 && curEvals.length === 0 && prevEvals.length === 0 && emp.status !== 'active') {
         return null;
       }
 
-      const presentDays = curAtt.filter((a) => a.attendance_status === 'present').length;
-      const leaveDays = curAtt.filter((a) => a.attendance_status === 'on_leave').length;
-      const absentDays = curAtt.filter((a) =>
-        ['absent', 'excused_absence', 'unexcused_absence'].includes(a.attendance_status)
-      ).length;
+      const curAgg = aggregateSingleEmployeePerformance({
+        employeeId: emp.id,
+        evaluations: toEvalInputs(curEvals),
+        attendanceRecords: toAttInputs(curAtt),
+        thresholds,
+      });
+      const prevAgg = aggregateSingleEmployeePerformance({
+        employeeId: emp.id,
+        evaluations: toEvalInputs(prevEvals),
+        attendanceRecords: toAttInputs(prevAtt),
+        thresholds,
+      });
 
+      const curValidSet = new Set(
+        curAtt.filter((a) => a.attendance_status !== 'present').map((a) => String(a.work_date))
+      );
+      const prevValidSet = new Set(
+        prevAtt.filter((a) => a.attendance_status !== 'present').map((a) => String(a.work_date))
+      );
       const cmp = computeEmployeePercentageComparison(
-        curEvals.map((e) => Number(e.percentage)),
-        prevEvals.map((e) => Number(e.percentage))
+        curEvals.filter((e) => !curValidSet.has(String(e.work_date))).map((e) => Number(e.percentage)),
+        prevEvals.filter((e) => !prevValidSet.has(String(e.work_date))).map((e) => Number(e.percentage))
       );
 
-      const avgPoints =
-        curEvals.length > 0
-          ? round2(curEvals.reduce((s, e) => s + Number(e.total_points), 0) / curEvals.length)
-          : null;
       const totalCorrect = curEvals.reduce((s, e) => s + Number(e.correct_count), 0);
       const totalIncorrect = curEvals.reduce((s, e) => s + Number(e.incorrect_count), 0);
-      const rating =
-        cmp.currentAverage !== null ? classifyEmployeePercentage(cmp.currentAverage, thresholds) : null;
+      const excludedDays = curAgg.attendance.absentDaysCount + curAgg.attendance.leaveDaysCount;
+      const excludedParts: string[] = [];
+      if (excludedDays > 0) excludedParts.push(`${excludedDays} غياب/إجازة`);
+      if (curAgg.attendance.permissionDaysCount > 0) {
+        excludedParts.push(`${curAgg.attendance.permissionDaysCount} استئذان`);
+      }
 
       return {
         employee: mapEmployeeRow(emp),
-        evaluatedDaysCount: curEvals.length,
-        previousEvaluatedDaysCount: prevEvals.length,
-        presentDaysCount: presentDays,
-        absentDaysCount: absentDays,
-        leaveDaysCount: leaveDays,
+        evaluatedDaysCount: curAgg.evaluatedDaysCount,
+        previousEvaluatedDaysCount: prevAgg.evaluatedDaysCount,
+        presentDaysCount: curAgg.attendance.presentDaysCount,
+        absentDaysCount: curAgg.attendance.absentDaysCount,
+        leaveDaysCount: curAgg.attendance.leaveDaysCount,
+        permissionDaysCount: curAgg.attendance.permissionDaysCount,
+        attendanceRegularityPct: curAgg.attendance.attendanceRegularityPercentage,
         totalCorrect,
         totalIncorrect,
-        averagePoints: avgPoints,
-        averagePercentage: cmp.currentAverage,
-        previousAveragePercentage: cmp.previousAverage,
+        averagePoints: curAgg.averagePoints,
+        averagePercentage: curAgg.averagePercentage,
+        previousAveragePercentage: prevAgg.averagePercentage,
         deltaPercentage: cmp.deltaPercentage,
         trendStatus: cmp.trendStatus,
         trendLabel: cmp.trendLabel,
-        ratingLabel: rating?.label || null,
-        ratingColor: rating?.color || null,
+        ratingLabel: curAgg.ratingLabel,
+        ratingColor: curAgg.ratingColor,
         fairnessContext:
-          curEvals.length > 0
-            ? `احتُسب المتوسط على ${curEvals.length} يوم تقييم فعلي${absentDays + leaveDays > 0 ? ` (استُبعد ${absentDays + leaveDays} غياب/إجازة)` : ''}`
+          curAgg.evaluatedDaysCount > 0
+            ? `احتُسب المتوسط على ${curAgg.evaluatedDaysCount} يوم تقييم فعلي${excludedParts.length > 0 ? ` (استُبعد ${excludedParts.join(' و ')})` : ''}`
             : 'لا توجد تقييمات في هذا الأسبوع',
       };
     })
     .filter(Boolean);
 
-  // Monthly rows (30d vs previous 30d + criteria strengths/weaknesses)
+  // Monthly rows (30d vs previous 30d + criteria strengths/weaknesses) using shared/calculations.ts
+  const curMonthAttRows = attRows.filter((a) => a.work_date >= mCurStart && a.work_date <= targetDate);
+  const curMonthEvalRows = evalRows.filter((e) => e.work_date >= mCurStart && e.work_date <= targetDate);
+
+  const monthlyFacilityAgg = aggregateFacilityPerformanceFromEmployees({
+    departments: deptDefs,
+    evaluations: toEvalInputs(curMonthEvalRows),
+    attendanceRecords: toAttInputs(curMonthAttRows),
+    thresholds,
+  });
+
   const monthlyRows = employees
     .map((emp) => {
-      const curAtt = attRows.filter(
-        (a) => a.employee_id === emp.id && a.work_date >= mCurStart && a.work_date <= targetDate
-      );
-      const curEvals = evalRows.filter(
-        (e) => e.employee_id === emp.id && e.work_date >= mCurStart && e.work_date <= targetDate
-      );
+      const curAtt = curMonthAttRows.filter((a) => a.employee_id === emp.id);
+      const curEvals = curMonthEvalRows.filter((e) => e.employee_id === emp.id);
       const prevEvals = evalRows.filter(
         (e) => e.employee_id === emp.id && e.work_date >= mPrevStart && e.work_date <= mPrevEnd
       );
+      const prevAtt = attRows.filter(
+        (a) => a.employee_id === emp.id && a.work_date >= mPrevStart && a.work_date <= mPrevEnd
+      );
+      if (requestedDeptId !== null && emp.department_id !== requestedDeptId && curAtt.length === 0 && curEvals.length === 0) {
+        return null;
+      }
       if (curAtt.length === 0 && curEvals.length === 0 && prevEvals.length === 0 && emp.status !== 'active') {
         return null;
       }
 
-      const presentDays = curAtt.filter((a) => a.attendance_status === 'present').length;
-      const leaveDays = curAtt.filter((a) => a.attendance_status === 'on_leave').length;
-      const absentDays = curAtt.filter((a) =>
-        ['absent', 'excused_absence', 'unexcused_absence'].includes(a.attendance_status)
-      ).length;
-      const totalRecordedDays = curAtt.length;
-      const attendanceRegularityPct =
-        totalRecordedDays > 0 ? round2((presentDays / totalRecordedDays) * 100) : null;
+      const curAgg = aggregateSingleEmployeePerformance({
+        employeeId: emp.id,
+        evaluations: toEvalInputs(curEvals),
+        attendanceRecords: toAttInputs(curAtt),
+        thresholds,
+      });
+      const prevAgg = aggregateSingleEmployeePerformance({
+        employeeId: emp.id,
+        evaluations: toEvalInputs(prevEvals),
+        attendanceRecords: toAttInputs(prevAtt),
+        thresholds,
+      });
 
-      const cmp = computeEmployeePercentageComparison(
-        curEvals.map((e) => Number(e.percentage)),
-        prevEvals.map((e) => Number(e.percentage))
+      const curValidSet = new Set(
+        curAtt.filter((a) => a.attendance_status !== 'present').map((a) => String(a.work_date))
       );
-      const avgPoints =
-        curEvals.length > 0
-          ? round2(curEvals.reduce((s, e) => s + Number(e.total_points), 0) / curEvals.length)
-          : null;
-      const rating =
-        cmp.currentAverage !== null ? classifyEmployeePercentage(cmp.currentAverage, thresholds) : null;
+      const prevValidSet = new Set(
+        prevAtt.filter((a) => a.attendance_status !== 'present').map((a) => String(a.work_date))
+      );
+      const validCurEvals = curEvals.filter((e) => !curValidSet.has(String(e.work_date)));
+      const cmp = computeEmployeePercentageComparison(
+        validCurEvals.map((e) => Number(e.percentage)),
+        prevEvals.filter((e) => !prevValidSet.has(String(e.work_date))).map((e) => Number(e.percentage))
+      );
 
       // Aggregate per-criterion pass rates
       const critStats = EMPLOYEE_EVALUATION_CRITERIA.map((c) => {
         let total = 0;
         let passed = 0;
-        for (const ev of curEvals) {
+        for (const ev of validCurEvals) {
           const evScores = scoresMap.get(ev.id) || [];
           const found = evScores.find((s) => Number(s.criterionId) === c.id);
           if (found) {
@@ -1776,20 +2441,21 @@ employeeRouter.get('/employee-reports', requireAuth, (req: AuthenticatedRequest,
 
       return {
         employee: mapEmployeeRow(emp),
-        evaluatedDaysCount: curEvals.length,
-        previousEvaluatedDaysCount: prevEvals.length,
-        presentDaysCount: presentDays,
-        absentDaysCount: absentDays,
-        leaveDaysCount: leaveDays,
-        attendanceRegularityPct,
-        averagePoints: avgPoints,
-        averagePercentage: cmp.currentAverage,
-        previousAveragePercentage: cmp.previousAverage,
+        evaluatedDaysCount: curAgg.evaluatedDaysCount,
+        previousEvaluatedDaysCount: prevAgg.evaluatedDaysCount,
+        presentDaysCount: curAgg.attendance.presentDaysCount,
+        absentDaysCount: curAgg.attendance.absentDaysCount,
+        leaveDaysCount: curAgg.attendance.leaveDaysCount,
+        permissionDaysCount: curAgg.attendance.permissionDaysCount,
+        attendanceRegularityPct: curAgg.attendance.attendanceRegularityPercentage,
+        averagePoints: curAgg.averagePoints,
+        averagePercentage: curAgg.averagePercentage,
+        previousAveragePercentage: prevAgg.averagePercentage,
         deltaPercentage: cmp.deltaPercentage,
         trendStatus: cmp.trendStatus,
         trendLabel: cmp.trendLabel,
-        ratingLabel: rating?.label || null,
-        ratingColor: rating?.color || null,
+        ratingLabel: curAgg.ratingLabel,
+        ratingColor: curAgg.ratingColor,
         strengths,
         improvementAreas,
         criteriaBreakdown: critStats,
@@ -1802,14 +2468,18 @@ employeeRouter.get('/employee-reports', requireAuth, (req: AuthenticatedRequest,
     periods,
     summary: {
       totalEmployees: dailyRows.length,
-      dailyEvaluatedCount: dailyEvaluated.length,
-      dailyPresentCount,
-      dailyAbsentOrLeaveCount,
-      dailyAveragePercentage,
+      dailyEvaluatedCount: dailyFacilityAgg.evaluationsCount,
+      dailyPresentCount: dailyFacilityAgg.attendance.presentDaysCount,
+      dailyAbsentOrLeaveCount:
+        dailyFacilityAgg.attendance.absentDaysCount + dailyFacilityAgg.attendance.leaveDaysCount,
+      dailyPermissionCount: dailyFacilityAgg.attendance.permissionDaysCount,
+      dailyAveragePercentage: dailyFacilityAgg.facilityAveragePercentage,
     },
     dailyRows,
     weeklyRows,
     monthlyRows,
+    departmentSummaries: monthlyFacilityAgg.departmentRows,
+    facilitySummary: monthlyFacilityAgg,
   });
 });
 
@@ -1878,24 +2548,24 @@ employeeRouter.get(
           return null;
         }
 
-        const presentDaysCount = empAtts.filter((a) => a.attendance_status === 'present').length;
-        const leaveDaysCount = empAtts.filter((a) => a.attendance_status === 'on_leave').length;
-        const absentDaysCount = empAtts.filter((a) =>
-          ['absent', 'excused_absence', 'unexcused_absence'].includes(a.attendance_status)
-        ).length;
-
-        const monthlyAveragePercentage =
-          empEvals.length > 0
-            ? round2(empEvals.reduce((s, e) => s + Number(e.percentage), 0) / empEvals.length)
-            : null;
-        const monthlyAveragePoints =
-          empEvals.length > 0
-            ? round2(empEvals.reduce((s, e) => s + Number(e.total_points), 0) / empEvals.length)
-            : null;
-        const rating =
-          monthlyAveragePercentage !== null
-            ? classifyEmployeePercentage(monthlyAveragePercentage, thresholds)
-            : null;
+        const empAgg = aggregateSingleEmployeePerformance({
+          employeeId: emp.id,
+          evaluations: empEvals.map((e) => ({
+            employeeId: Number(e.employee_id),
+            departmentId: Number(e.department_id),
+            workDate: String(e.work_date),
+            percentage: Number(e.percentage),
+            totalPoints: Number(e.total_points),
+            maxPoints: Number(e.max_points || 6),
+          })),
+          attendanceRecords: empAtts.map((a) => ({
+            employeeId: Number(a.employee_id),
+            departmentId: Number(a.department_id),
+            workDate: String(a.work_date),
+            attendanceStatus: a.attendance_status as EmployeeAttendanceStatus,
+          })),
+          thresholds,
+        });
 
         const notesList = empEvals
           .map((e) => e.general_notes || e.improvement_suggestion)
@@ -1913,13 +2583,14 @@ employeeRouter.get(
           supervisorName: emp.effective_supervisor_name || 'غير معيّن',
           fixedShift: emp.fixed_shift,
           employeeStatus: emp.status as EmployeeStatus,
-          evaluatedDaysCount: empEvals.length,
-          presentDaysCount,
-          absentDaysCount,
-          leaveDaysCount,
-          monthlyAveragePercentage,
-          monthlyAveragePoints,
-          ratingLabel: rating?.label || null,
+          evaluatedDaysCount: empAgg.evaluatedDaysCount,
+          presentDaysCount: empAgg.attendance.presentDaysCount,
+          absentDaysCount: empAgg.attendance.absentDaysCount,
+          leaveDaysCount: empAgg.attendance.leaveDaysCount,
+          permissionDaysCount: empAgg.attendance.permissionDaysCount,
+          monthlyAveragePercentage: empAgg.averagePercentage,
+          monthlyAveragePoints: empAgg.averagePoints,
+          ratingLabel: empAgg.ratingLabel,
           supervisorNotesSummary: notesList.join(' | '),
           workflowStatus: (inc?.workflow_status || 'pending_nomination') as IncentiveWorkflowStatus,
           productionRecommendation: inc?.production_recommendation || '',
@@ -2068,6 +2739,14 @@ employeeRouter.post(
 
     if (existing.workflow_status === 'final_approved') {
       res.status(409).json({ error: 'تم اعتماد هذا الترشيح نهائيًا بالفعل' });
+      return;
+    }
+
+    if (
+      existing.workflow_status !== 'nominated_by_production' &&
+      existing.workflow_status !== 'hr_returned'
+    ) {
+      res.status(400).json({ error: 'لا يمكن مراجعة هذا السجل من الموارد البشرية قبل ترشيحه من مسؤول الإنتاج' });
       return;
     }
 

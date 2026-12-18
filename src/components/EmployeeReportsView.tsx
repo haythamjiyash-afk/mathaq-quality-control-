@@ -7,6 +7,7 @@ import {
   Minus,
   TrendingDown,
   TrendingUp,
+  Wrench,
   X,
 } from 'lucide-react';
 import type {
@@ -17,10 +18,12 @@ import type {
   EmployeeEvaluation,
   EmployeeEvaluationRevision,
 } from '../../shared/types';
+import type { EmployeeEvaluationActionPrefill } from '../App';
 import { apiRequest } from '../lib/api';
 
 interface EmployeeReportsViewProps {
   user: AuthUser;
+  onCreateCorrectiveAction?: (prefill: EmployeeEvaluationActionPrefill) => void;
 }
 
 type ReportPeriodTab = 'daily' | 'weekly' | 'monthly';
@@ -47,6 +50,7 @@ interface EmployeeReportsResponse {
     dailyEvaluatedCount: number;
     dailyPresentCount: number;
     dailyAbsentOrLeaveCount: number;
+    dailyPermissionCount?: number;
     dailyAveragePercentage: number | null;
   };
   dailyRows: Array<{
@@ -61,6 +65,7 @@ interface EmployeeReportsResponse {
     presentDaysCount: number;
     absentDaysCount: number;
     leaveDaysCount: number;
+    permissionDaysCount?: number;
     totalCorrect: number;
     totalIncorrect: number;
     averagePoints: number | null;
@@ -80,6 +85,7 @@ interface EmployeeReportsResponse {
     presentDaysCount: number;
     absentDaysCount: number;
     leaveDaysCount: number;
+    permissionDaysCount?: number;
     attendanceRegularityPct: number | null;
     averagePoints: number | null;
     averagePercentage: number | null;
@@ -91,7 +97,13 @@ interface EmployeeReportsResponse {
     ratingColor: string | null;
     strengths: Array<{ criterionId: number; title: string; passRate: number | null }>;
     improvementAreas: Array<{ criterionId: number; title: string; passRate: number | null }>;
-    criteriaBreakdown: Array<{ criterionId: number; title: string; total: number; passed: number; passRate: number | null }>;
+    criteriaBreakdown: Array<{
+      criterionId: number;
+      title: string;
+      total: number;
+      passed: number;
+      passRate: number | null;
+    }>;
   }>;
 }
 
@@ -101,6 +113,7 @@ const ATTENDANCE_LABELS: Record<string, string> = {
   on_leave: 'إجازة',
   excused_absence: 'غياب بعذر',
   unexcused_absence: 'غياب دون عذر',
+  permission: 'استئذان',
 };
 
 function renderTrendBadge(
@@ -139,7 +152,11 @@ function renderTrendBadge(
   return <span className="text-[11px] text-[#6B4B3A]">{label}</span>;
 }
 
-export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }) => {
+export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({
+  user,
+  onCreateCorrectiveAction,
+}) => {
+  const isExecutive = user.role === 'admin' || user.role === 'production_manager';
   const [periodTab, setPeriodTab] = useState<ReportPeriodTab>('daily');
   const [targetDate, setTargetDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [departmentId, setDepartmentId] = useState('all');
@@ -217,7 +234,7 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
           </h1>
           <p className="text-xs sm:text-sm text-[#6B4B3A] mt-0.5">
             متابعة الأداء اليومي والأسبوعي والشهري، الانتظام في الحضور، ومقارنة التطور دون احتساب
-            أيام الغياب والإجازات كصفر
+            أيام الغياب والإجازات والاستئذان كصفر
           </p>
         </div>
 
@@ -267,7 +284,7 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
 
       {/* Summary KPIs */}
       {data?.summary && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
           <div className="bg-[#FFFDF7] rounded-xl border border-[#E6C78B] p-3.5 shadow-xs">
             <div className="text-[11px] font-semibold text-[#6B4B3A]">الموظفون ضمن النطاق</div>
             <div className="text-2xl font-extrabold font-mono-num text-[#3A1214] mt-1">
@@ -286,10 +303,17 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
               {data.summary.dailyAbsentOrLeaveCount}
             </div>
           </div>
-          <div className="bg-[#FFFDF7] rounded-xl border border-[#E6C78B] p-3.5 shadow-xs">
+          <div className="bg-[#FFFDF7] rounded-xl border border-purple-200 p-3.5 shadow-xs">
+            <div className="text-[11px] font-semibold text-purple-700">استئذان اليوم</div>
+            <div className="text-2xl font-extrabold font-mono-num text-purple-800 mt-1">
+              {data.summary.dailyPermissionCount ?? 0}
+            </div>
+          </div>
+          <div className="bg-[#FFFDF7] rounded-xl border border-[#E6C78B] p-3.5 shadow-xs col-span-2 sm:col-span-1">
             <div className="text-[11px] font-semibold text-[#6B4B3A]">متوسط أداء اليوم</div>
             <div className="text-2xl font-extrabold font-mono-num text-[#8E1422] mt-1">
-              {data.summary.dailyAveragePercentage !== null
+              {data.summary.dailyAveragePercentage !== null &&
+              data.summary.dailyAveragePercentage !== undefined
                 ? `${data.summary.dailyAveragePercentage}%`
                 : '—'}
             </div>
@@ -380,7 +404,7 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
                             </div>
                           </td>
                           <td className="py-3 px-3.5 font-semibold text-[#4A200D]">
-                            {row.employee.departmentName}
+                            {row.evaluation?.departmentName || row.employee.departmentName}
                           </td>
                           <td className="py-3 px-3.5 text-[#5E3A24]">
                             {row.evaluation?.supervisorName || row.employee.supervisorName}
@@ -391,7 +415,9 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
                                 className={`inline-block rounded-full px-2.5 py-0.5 text-[11px] font-bold border ${
                                   row.attendance.attendanceStatus === 'present'
                                     ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : row.attendance.attendanceStatus === 'permission'
+                                      ? 'bg-purple-50 text-purple-800 border-purple-200'
+                                      : 'bg-amber-50 text-amber-800 border-amber-200'
                                 }`}
                               >
                                 {ATTENDANCE_LABELS[row.attendance.attendanceStatus] ||
@@ -481,7 +507,7 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
                     <tr>
                       <th className="py-3 px-3.5">الموظف والقسم</th>
                       <th className="py-3 px-3.5">أيام التقييم</th>
-                      <th className="py-3 px-3.5">الحضور / الغياب / الإجازة</th>
+                      <th className="py-3 px-3.5">حضور / غياب / إجازة / استئذان</th>
                       <th className="py-3 px-3.5">إجمالي (صح / خطأ)</th>
                       <th className="py-3 px-3.5">متوسط الأسبوع الحالي</th>
                       <th className="py-3 px-3.5">الأسبوع السابق</th>
@@ -516,6 +542,10 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
                             <span className="text-red-800">{row.absentDaysCount} غياب</span>
                             {' / '}
                             <span className="text-blue-800">{row.leaveDaysCount} إجازة</span>
+                            {' / '}
+                            <span className="text-purple-800">
+                              {row.permissionDaysCount ?? 0} استئذان
+                            </span>
                           </td>
                           <td className="py-3 px-3.5 font-mono-num text-[11px]">
                             <span className="text-emerald-800 font-bold">{row.totalCorrect} صح</span>
@@ -523,7 +553,8 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
                             <span className="text-rose-800">{row.totalIncorrect} خطأ</span>
                           </td>
                           <td className="py-3 px-3.5 font-mono-num">
-                            {row.averagePercentage !== null ? (
+                            {row.averagePercentage !== null &&
+                            row.averagePercentage !== undefined ? (
                               <div>
                                 <span className="font-extrabold text-[#8E1422]">
                                   {row.averagePercentage}%
@@ -542,7 +573,8 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
                             )}
                           </td>
                           <td className="py-3 px-3.5 font-mono-num text-[#6B4B3A]">
-                            {row.previousAveragePercentage !== null
+                            {row.previousAveragePercentage !== null &&
+                            row.previousAveragePercentage !== undefined
                               ? `${row.previousAveragePercentage}% (${row.previousEvaluatedDaysCount} يوم)`
                               : '—'}
                           </td>
@@ -604,7 +636,10 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
 
                         <div className="text-left">
                           <div className="text-lg font-extrabold font-mono-num text-[#8E1422]">
-                            {row.averagePercentage !== null ? `${row.averagePercentage}%` : '—'}
+                            {row.averagePercentage !== null &&
+                            row.averagePercentage !== undefined
+                              ? `${row.averagePercentage}%`
+                              : '—'}
                           </div>
                           {row.ratingLabel && (
                             <div className="text-[11px] font-bold text-[#4A200D]">
@@ -614,7 +649,7 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
+                      <div className="grid grid-cols-4 gap-2 text-center text-[11px]">
                         <div className="rounded-lg bg-[#FAF7F0] border border-[#E6DCC8] p-2">
                           <div className="text-[#6B4B3A]">أيام التقييم</div>
                           <div className="font-mono-num font-extrabold text-[#3A1214] mt-0.5">
@@ -622,17 +657,25 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
                           </div>
                         </div>
                         <div className="rounded-lg bg-[#FAF7F0] border border-[#E6DCC8] p-2">
-                          <div className="text-[#6B4B3A]">الانتظام بالحضور</div>
+                          <div className="text-[#6B4B3A]">الانتظام</div>
                           <div className="font-mono-num font-extrabold text-emerald-800 mt-0.5">
-                            {row.attendanceRegularityPct !== null
+                            {row.attendanceRegularityPct !== null &&
+                            row.attendanceRegularityPct !== undefined
                               ? `${row.attendanceRegularityPct}%`
                               : '—'}
                           </div>
                         </div>
                         <div className="rounded-lg bg-[#FAF7F0] border border-[#E6DCC8] p-2">
+                          <div className="text-[#6B4B3A]">استئذان</div>
+                          <div className="font-mono-num font-extrabold text-purple-800 mt-0.5">
+                            {row.permissionDaysCount ?? 0} يوم
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-[#FAF7F0] border border-[#E6DCC8] p-2">
                           <div className="text-[#6B4B3A]">الشهر السابق</div>
                           <div className="font-mono-num font-extrabold text-[#3A1214] mt-0.5">
-                            {row.previousAveragePercentage !== null
+                            {row.previousAveragePercentage !== null &&
+                            row.previousAveragePercentage !== undefined
                               ? `${row.previousAveragePercentage}%`
                               : '—'}
                           </div>
@@ -640,9 +683,7 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
                       </div>
 
                       <div className="flex items-center justify-between text-xs pt-0.5">
-                        <span className="text-[#6B4B3A]">
-                          التحسن مقارنة بالشهر السابق:
-                        </span>
+                        <span className="text-[#6B4B3A]">التحسن مقارنة بالشهر السابق:</span>
                         {renderTrendBadge(row.trendStatus, row.deltaPercentage, row.trendLabel)}
                       </div>
 
@@ -667,9 +708,7 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
                         </div>
 
                         <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-2.5 space-y-1">
-                          <div className="font-extrabold text-amber-900">
-                            جوانب تحتاج إلى تطوير
-                          </div>
+                          <div className="font-extrabold text-amber-900">جوانب تحتاج إلى تطوير</div>
                           {row.improvementAreas.length === 0 ? (
                             <div className="text-emerald-800 font-semibold">
                               جميع المعايير بمستوى مرتفع
@@ -721,6 +760,10 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
             </div>
 
             <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              <div className="rounded-lg border border-[#E6C78B] bg-[#FAF3E3] px-3 py-2 text-[11px] font-semibold text-[#4A200D]">
+                حالة السجل: تقييم موظف مسجل مباشرة في النظام — لا يتطلب مسار اعتماد منفصل.
+              </div>
+
               <div className="rounded-xl bg-[#FAF3E3] border border-[#E6C78B] p-3 grid grid-cols-3 gap-2 text-center">
                 <div>
                   <div className="text-[11px] text-[#6B4B3A]">النقاط</div>
@@ -778,6 +821,35 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({ user }
                       <strong>إجراء تحسين مقترح:</strong> {detailEval.improvementSuggestion}
                     </div>
                   )}
+                </div>
+              )}
+
+              {isExecutive && onCreateCorrectiveAction && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ev = detailEval;
+                      setDetailEval(null);
+                      onCreateCorrectiveAction({
+                        employeeEvaluationId: ev.id,
+                        evaluationNumber: ev.evaluationNumber,
+                        employeeName: ev.employeeName,
+                        employeeCode: ev.employeeCode,
+                        departmentId: ev.departmentId,
+                        supervisorName: ev.supervisorName,
+                        workDate: ev.workDate,
+                        problemDescription:
+                          ev.generalNotes ||
+                          ev.improvementSuggestion ||
+                          `إجراء تصحيحي لتقييم ${ev.employeeName} (${ev.evaluationNumber})`,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#C88A1E] bg-[#FDF6E7] px-3.5 py-2 text-xs font-bold text-[#4A200D] hover:bg-[#F9EBD0]"
+                  >
+                    <Wrench className="w-4 h-4 text-[#8E1422]" />
+                    <span>إنشاء إجراء تصحيحي مرتبط بهذا التقييم</span>
+                  </button>
                 </div>
               )}
 

@@ -1,15 +1,23 @@
 import express from 'express';
 import {
+  aggregateDepartmentPerformanceFromEmployees,
+  aggregateFacilityPerformanceFromEmployees,
   calculateEvaluationMetrics,
+  computeEmployeePercentageComparison,
   computePeriodComparison,
+  DEFAULT_EMPLOYEE_RATING_THRESHOLDS,
   evaluateAutoApproval,
   getComparisonPeriods,
   round2,
+  summarizeEmployeeAttendance,
   SYSTEM_AUTO_APPROVAL_LABEL,
 } from '../shared/calculations.js';
 import type {
   ApprovalMethod,
   CorrectiveActionStatus,
+  EmployeeAttendanceAggregateInput,
+  EmployeeAttendanceStatus,
+  EmployeeEvaluationAggregateInput,
   ReportStatus,
   ShiftType,
   SystemSettings,
@@ -484,9 +492,109 @@ apiRouter.post('/auth/change-password', requireAuth, (req: AuthenticatedRequest,
 // Dashboard Route
 // ============================================================================
 
+function buildDepartmentFilterSql(
+  columnName: string,
+  assignedIds: number[] | null,
+  params: unknown[],
+  explicitDepartmentId?: number | null
+): string {
+  let clause = '';
+  if (assignedIds !== null) {
+    if (assignedIds.length === 0) {
+      clause += ` AND 1 = 0`;
+    } else {
+      clause += ` AND ${columnName} IN (${assignedIds.map(() => '?').join(',')})`;
+      params.push(...assignedIds);
+    }
+  }
+  if (explicitDepartmentId && Number.isFinite(explicitDepartmentId) && explicitDepartmentId > 0) {
+    clause += ` AND ${columnName} = ?`;
+    params.push(explicitDepartmentId);
+  }
+  return clause;
+}
+
+function loadEmployeeEvaluationRowsForScope(params: {
+  assignedIds: number[] | null;
+  fromDate?: string;
+  toDate?: string;
+  departmentId?: number | null;
+}): Array<any> {
+  const sqlParams: unknown[] = [];
+  let sql = `
+    SELECT id, evaluation_number, employee_id, employee_name_snapshot,
+           department_id, department_name_snapshot,
+           supervisor_id, supervisor_name_snapshot,
+           work_date, total_points, max_points, percentage,
+           rating_label, rating_color, general_notes, improvement_suggestion,
+           evaluated_by_user_id, evaluated_by_name, created_at
+    FROM employee_evaluations
+    WHERE 1 = 1
+  `;
+  sql += buildDepartmentFilterSql('department_id', params.assignedIds, sqlParams, params.departmentId);
+  if (params.fromDate) {
+    sql += ` AND work_date >= ?`;
+    sqlParams.push(params.fromDate);
+  }
+  if (params.toDate) {
+    sql += ` AND work_date <= ?`;
+    sqlParams.push(params.toDate);
+  }
+  sql += ` ORDER BY work_date DESC, id DESC`;
+  return db.prepare(sql).all(...sqlParams) as Array<any>;
+}
+
+function loadEmployeeAttendanceRowsForScope(params: {
+  assignedIds: number[] | null;
+  fromDate?: string;
+  toDate?: string;
+  departmentId?: number | null;
+}): Array<any> {
+  const sqlParams: unknown[] = [];
+  let sql = `
+    SELECT a.id, a.employee_id, a.department_id, COALESCE(d.name, '') as department_name,
+           a.supervisor_id, a.recorded_by_user_id, a.work_date, a.attendance_status
+    FROM employee_attendance a
+    LEFT JOIN departments d ON d.id = a.department_id
+    WHERE 1 = 1
+  `;
+  sql += buildDepartmentFilterSql('a.department_id', params.assignedIds, sqlParams, params.departmentId);
+  if (params.fromDate) {
+    sql += ` AND a.work_date >= ?`;
+    sqlParams.push(params.fromDate);
+  }
+  if (params.toDate) {
+    sql += ` AND a.work_date <= ?`;
+    sqlParams.push(params.toDate);
+  }
+  sql += ` ORDER BY a.work_date DESC, a.id DESC`;
+  return db.prepare(sql).all(...sqlParams) as Array<any>;
+}
+
+function toEmployeeEvaluationInputs(rows: Array<any>): EmployeeEvaluationAggregateInput[] {
+  return rows.map((r) => ({
+    employeeId: Number(r.employee_id),
+    departmentId: Number(r.department_id),
+    departmentName: r.department_name_snapshot || '',
+    workDate: String(r.work_date),
+    percentage: Number(r.percentage),
+    totalPoints: Number(r.total_points),
+    maxPoints: Number(r.max_points || 6),
+  }));
+}
+
+function toEmployeeAttendanceInputs(rows: Array<any>): EmployeeAttendanceAggregateInput[] {
+  return rows.map((r) => ({
+    employeeId: Number(r.employee_id),
+    departmentId: Number(r.department_id),
+    departmentName: r.department_name || '',
+    workDate: String(r.work_date),
+    attendanceStatus: r.attendance_status as EmployeeAttendanceStatus,
+  }));
+}
+
 apiRouter.get('/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
   const user = req.user!;
-  const scope = req.query.scope === 'approved_only' ? 'approved_only' : 'all_submitted';
   const today = todayDateStr();
 
   const weekAgoDate = new Date();
@@ -530,112 +638,66 @@ apiRouter.get('/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
     supervisor_name: string | null;
   }>;
 
-  const statusFilter =
-    scope === 'approved_only'
-      ? `status = 'approved'`
-      : `status IN ('submitted', 'under_review', 'approved', 'needs_corrective_action', 'rejected')`;
+  // Source of truth: employee_evaluations + employee_attendance (never mixing legacy reports)
+  const evalRows = loadEmployeeEvaluationRowsForScope({ assignedIds });
+  const attRows = loadEmployeeAttendanceRowsForScope({ assignedIds });
+  const evalInputs = toEmployeeEvaluationInputs(evalRows);
+  const attInputs = toEmployeeAttendanceInputs(attRows);
 
-  let reportsWhere = `WHERE ${statusFilter}`;
-  let scopeAllWhere = `WHERE status != 'draft'`;
-  const reportParams: unknown[] = [];
-  if (assignedIds !== null) {
-    if (assignedIds.length === 0) {
-      reportsWhere += ` AND 1 = 0`;
-      scopeAllWhere += ` AND 1 = 0`;
-    } else {
-      reportsWhere += ` AND department_id IN (${assignedIds.map(() => '?').join(',')})`;
-      scopeAllWhere += ` AND department_id IN (${assignedIds.map(() => '?').join(',')})`;
-      reportParams.push(...assignedIds);
-    }
-  }
+  const settings = getSystemSettings();
+  const employeeThresholds = settings.employeeRatingThresholds || DEFAULT_EMPLOYEE_RATING_THRESHOLDS;
 
-  const submittedReports = db
-    .prepare(
-      `SELECT id, department_id, overall_score, overall_percentage, rating_label, rating_color,
-              evaluation_date, notes, status, approval_method
-       FROM reports ${reportsWhere}
-       ORDER BY evaluation_date DESC, id DESC`
-    )
-    .all(...reportParams) as Array<{
-    id: number;
-    department_id: number;
-    overall_score: number | null;
-    overall_percentage: number | null;
-    rating_label: string;
-    rating_color: string;
-    evaluation_date: string;
-    notes: string;
-    status: ReportStatus;
-    approval_method: ApprovalMethod | null;
-  }>;
+  const facilitySummary = aggregateFacilityPerformanceFromEmployees({
+    departments: activeDepts.map((d) => ({ departmentId: d.id, departmentName: d.name })),
+    evaluations: evalInputs,
+    attendanceRecords: attInputs,
+    thresholds: employeeThresholds,
+  });
 
-  const statusTotalsRow = db
-    .prepare(
-      `SELECT
-         SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) as approved_cnt,
-         SUM(CASE WHEN status = 'approved' AND approval_method = 'auto' THEN 1 ELSE 0 END) as auto_approved_cnt,
-         SUM(CASE WHEN status IN ('under_review', 'needs_corrective_action') THEN 1 ELSE 0 END) as under_review_cnt,
-         SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) as rejected_cnt
-       FROM reports ${scopeAllWhere}`
-    )
-    .get(...reportParams) as {
-    approved_cnt: number | null;
-    auto_approved_cnt: number | null;
-    under_review_cnt: number | null;
-    rejected_cnt: number | null;
-  };
+  const nonPresentSet = new Set(
+    attInputs
+      .filter((a) => a.attendanceStatus !== 'present')
+      .map((a) => `${a.employeeId}:${a.workDate}`)
+  );
+  const validEvalRows = evalRows.filter(
+    (r) => !nonPresentSet.has(`${Number(r.employee_id)}:${String(r.work_date)}`)
+  );
 
-  const recentApprovedRaw = db
-    .prepare(
-      `SELECT id, report_number, department_id, department_name_snapshot, supervisor_name_snapshot,
-              overall_score, overall_percentage, rating_label, approval_method,
-              approved_by_name, approved_at, evaluation_date
-       FROM reports ${scopeAllWhere} AND status = 'approved'
-       ORDER BY COALESCE(approved_at, updated_at) DESC, id DESC
-       LIMIT 8`
-    )
-    .all(...reportParams) as Array<any>;
+  const submittedReportsCount = facilitySummary.evaluationsCount;
+  const approvedReportsCount = facilitySummary.evaluationsCount;
+  const autoApprovedReportsCount = 0;
+  const underReviewReportsCount = 0;
+  const rejectedReportsCount = 0;
+  const dailyReportsCount = validEvalRows.filter((r) => r.work_date === today).length;
+  const weeklyReportsCount = validEvalRows.filter((r) => r.work_date >= weekAgo).length;
+  const monthlyReportsCount = validEvalRows.filter((r) => r.work_date >= monthAgo).length;
 
-  const recentApprovedReports = recentApprovedRaw.map((r) => ({
+  const facilityAveragePercentage = facilitySummary.facilityAveragePercentage;
+  const facilityAverageScore =
+    facilityAveragePercentage !== null ? round2(facilityAveragePercentage / 10) : null;
+
+  const recentApprovedReports = validEvalRows.slice(0, 8).map((r) => ({
     id: r.id,
-    reportNumber: r.report_number,
+    reportNumber: r.evaluation_number,
     departmentId: r.department_id,
     departmentName: r.department_name_snapshot,
-    supervisorName: r.supervisor_name_snapshot,
-    overallScore: r.overall_score,
-    overallPercentage: r.overall_percentage,
+    supervisorName: r.supervisor_name_snapshot || 'غير معين',
+    overallScore: round2(Number(r.percentage) / 10),
+    overallPercentage: Number(r.percentage),
     ratingLabel: r.rating_label,
-    approvalMethod: (r.approval_method || null) as ApprovalMethod | null,
-    approvedByName: r.approved_by_name || null,
-    approvedAt: r.approved_at || null,
-    evaluationDate: r.evaluation_date,
+    approvalMethod: null as ApprovalMethod | null,
+    approvedByName: r.evaluated_by_name || null,
+    approvedAt: r.created_at || null,
+    evaluationDate: r.work_date,
   }));
 
-  const submittedReportsCount = submittedReports.length;
-  const approvedReportsCount = Number(statusTotalsRow?.approved_cnt || 0);
-  const autoApprovedReportsCount = Number(statusTotalsRow?.auto_approved_cnt || 0);
-  const underReviewReportsCount = Number(statusTotalsRow?.under_review_cnt || 0);
-  const rejectedReportsCount = Number(statusTotalsRow?.rejected_cnt || 0);
-  const dailyReportsCount = submittedReports.filter((r) => r.evaluation_date === today).length;
-  const weeklyReportsCount = submittedReports.filter((r) => r.evaluation_date >= weekAgo).length;
-  const monthlyReportsCount = submittedReports.filter((r) => r.evaluation_date >= monthAgo).length;
-
-  let facilityAverageScore: number | null = null;
-  let facilityAveragePercentage: number | null = null;
-  const scoredSubmitted = submittedReports.filter(
-    (r) => typeof r.overall_score === 'number' && Number.isFinite(r.overall_score)
-  );
-  if (scoredSubmitted.length > 0) {
-    const sumScore = scoredSubmitted.reduce((a, r) => a + (r.overall_score ?? 0), 0);
-    facilityAverageScore = round2(sumScore / scoredSubmitted.length);
-    facilityAveragePercentage = round2((facilityAverageScore / 10) * 100);
-  }
-
   let actionsQuery = `
-    SELECT ca.*, d.name as department_name, r.report_number
+    SELECT ca.*, d.name as department_name, r.report_number,
+           ee.evaluation_number as employee_evaluation_number
     FROM corrective_actions ca
     JOIN departments d ON d.id = ca.department_id
     LEFT JOIN reports r ON r.id = ca.report_id
+    LEFT JOIN employee_evaluations ee ON ee.id = ca.employee_evaluation_id
     WHERE 1=1
   `;
   const actionParams: unknown[] = [];
@@ -655,6 +717,8 @@ apiRouter.get('/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
     actionCode: a.action_code,
     reportId: a.report_id,
     reportNumber: a.report_number,
+    employeeEvaluationId: a.employee_evaluation_id ?? null,
+    employeeEvaluationNumber: a.employee_evaluation_number ?? null,
     departmentId: a.department_id,
     departmentName: a.department_name,
     problemDescription: a.problem_description,
@@ -675,47 +739,35 @@ apiRouter.get('/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
   const openActionsCount = allActions.filter((a) => a.status !== 'completed').length;
   const overdueActions = allActions.filter((a) => a.isOverdue);
 
-  const settings = getSystemSettings();
+  const deptSummaryMap = new Map(
+    facilitySummary.departmentRows.map((row) => [row.departmentId, row])
+  );
 
   const departmentRows = activeDepts.map((dept) => {
-    const deptReports = submittedReports.filter((r) => r.department_id === dept.id);
+    const deptSummary = deptSummaryMap.get(dept.id);
+    const deptEvals = validEvalRows.filter((r) => Number(r.department_id) === dept.id);
     const deptActions = allActions.filter((a) => a.departmentId === dept.id);
-    const evaluationsCount = deptReports.length;
-    const approvedCount = deptReports.filter((r) => r.status === 'approved').length;
+    const latestWithNote = deptEvals.find((r) => r.general_notes && r.general_notes.trim().length > 0);
 
-    let averageScore: number | null = null;
-    let averagePercentage: number | null = null;
-    let ratingLabel: string | null = null;
-    let ratingColor: string | null = null;
-
-    if (evaluationsCount > 0) {
-      averageScore = round2(
-        deptReports.reduce((acc, r) => acc + (r.overall_score ?? 0), 0) / evaluationsCount
-      );
-      averagePercentage = round2((averageScore / 10) * 100);
-      const sorted = [...settings.ratingThresholds].sort((a, b) => b.minScore - a.minScore);
-      const matched = sorted.find((t) => averageScore! >= t.minScore) || sorted[sorted.length - 1];
-      ratingLabel = matched?.label ?? null;
-      ratingColor = matched?.color ?? null;
-    }
-
-    const latestReport = deptReports[0] ?? null;
-    const latestWithNote = deptReports.find((r) => r.notes && r.notes.trim().length > 0);
+    const averagePercentage = deptSummary?.averagePercentage ?? null;
+    const averageScore = averagePercentage !== null ? round2(averagePercentage / 10) : null;
 
     return {
       departmentId: dept.id,
       departmentName: dept.name,
       supervisorName: dept.supervisor_name || 'غير معين',
-      evaluationsCount,
-      approvedCount,
+      evaluationsCount: deptSummary?.evaluationsCount ?? 0,
+      approvedCount: deptSummary?.evaluationsCount ?? 0,
       averageScore,
       averagePercentage,
-      ratingLabel,
-      ratingColor,
-      lastEvaluationDate: latestReport ? latestReport.evaluation_date : null,
-      topHighlightNote: latestWithNote ? latestWithNote.notes : null,
+      ratingLabel: deptSummary?.ratingLabel ?? null,
+      ratingColor: deptSummary?.ratingColor ?? null,
+      lastEvaluationDate: deptSummary?.lastEvaluationDate ?? null,
+      topHighlightNote: latestWithNote ? latestWithNote.general_notes : null,
       openCorrectiveActions: deptActions.filter((a) => a.status !== 'completed').length,
       overdueCorrectiveActions: deptActions.filter((a) => a.isOverdue).length,
+      evaluatedEmployeesCount: deptSummary?.evaluatedEmployeesCount ?? 0,
+      attendance: deptSummary?.attendance,
     };
   });
 
@@ -730,29 +782,37 @@ apiRouter.get('/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
     }));
 
   const topDepartments = [...evaluatedDepts]
-    .sort((a, b) => b.averageScore - a.averageScore)
+    .sort((a, b) => b.averagePercentage - a.averagePercentage)
     .slice(0, 5);
 
   const needsImprovementDepartments = evaluatedDepts
-    .filter((d) => d.averageScore < 7)
-    .sort((a, b) => a.averageScore - b.averageScore)
+    .filter((d) => d.averagePercentage < 70)
+    .sort((a, b) => a.averagePercentage - b.averagePercentage)
     .slice(0, 5);
 
-  const dateMap = new Map<string, { sum: number; count: number }>();
-  for (const r of submittedReports) {
-    const existing = dateMap.get(r.evaluation_date) || { sum: 0, count: 0 };
-    existing.sum += r.overall_score ?? 0;
-    existing.count += 1;
-    dateMap.set(r.evaluation_date, existing);
-  }
-  const trendSeries = Array.from(dateMap.entries())
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .slice(-14)
-    .map(([date, stats]) => ({
-      date,
-      averageScore: round2(stats.sum / stats.count),
-      reportsCount: stats.count,
-    }));
+  const distinctDates = Array.from(new Set(validEvalRows.map((r) => String(r.work_date))))
+    .sort((a, b) => a.localeCompare(b))
+    .slice(-14);
+
+  const trendSeries = distinctDates
+    .map((date) => {
+      const dayEvalInputs = evalInputs.filter((e) => e.workDate === date);
+      const dayAttInputs = attInputs.filter((a) => a.workDate === date);
+      const daySummary = aggregateFacilityPerformanceFromEmployees({
+        departments: [],
+        evaluations: dayEvalInputs,
+        attendanceRecords: dayAttInputs,
+        thresholds: employeeThresholds,
+      });
+      if (daySummary.facilityAveragePercentage === null) return null;
+      return {
+        date,
+        averageScore: round2(daySummary.facilityAveragePercentage / 10),
+        averagePercentage: daySummary.facilityAveragePercentage,
+        reportsCount: daySummary.evaluationsCount,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
 
   res.json({
     kpis: {
@@ -769,6 +829,9 @@ apiRouter.get('/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
       monthlyReportsCount,
       overdueActionsCount: overdueActions.length,
       openActionsCount,
+      evaluatedEmployeesCount: facilitySummary.evaluatedEmployeesCount,
+      evaluatedDepartmentsCount: facilitySummary.evaluatedDepartmentsCount,
+      attendance: facilitySummary.attendance,
     },
     topDepartments,
     needsImprovementDepartments,
@@ -840,6 +903,22 @@ apiRouter.post('/departments', requireAuth, requireRole('admin'), (req: Authenti
     res.status(400).json({ error: 'يرجى إدخال اسم القسم' });
     return;
   }
+
+  let resolvedSupervisorId: number | null = null;
+  if (supervisorId !== undefined && supervisorId !== null) {
+    const supNum = Number(supervisorId);
+    if (!Number.isInteger(supNum) || supNum <= 0) {
+      res.status(400).json({ error: 'معرّف المشرف غير صالح' });
+      return;
+    }
+    const supExists = db.prepare(`SELECT id FROM supervisors WHERE id = ?`).get(supNum);
+    if (!supExists) {
+      res.status(400).json({ error: 'المشرف المحدد غير موجود' });
+      return;
+    }
+    resolvedSupervisorId = supNum;
+  }
+
   const cleanName = name.trim();
   const cleanCode = code?.trim() || `DEPT-${Date.now().toString().slice(-4)}`;
   const targetCount = Math.max(1, Math.min(30, Number(targetCriteriaCount) || 9));
@@ -852,10 +931,10 @@ apiRouter.post('/departments', requireAuth, requireRole('admin'), (req: Authenti
         )
         .run(cleanName, cleanCode, targetCount);
       const deptId = Number(info.lastInsertRowid);
-      if (supervisorId) {
+      if (resolvedSupervisorId) {
         db.prepare(
           `INSERT INTO department_supervisors (department_id, supervisor_id) VALUES (?, ?)`
-        ).run(deptId, supervisorId);
+        ).run(deptId, resolvedSupervisorId);
       }
       return deptId;
     });
@@ -890,6 +969,36 @@ apiRouter.put('/departments/:id', requireAuth, requireRole('admin'), (req: Authe
     return;
   }
 
+  let validatedSupId: number | null | undefined = undefined;
+  let nextSupName: string | null = null;
+  if (supervisorId !== undefined) {
+    if (supervisorId === null) {
+      validatedSupId = null;
+    } else {
+      const supNum = Number(supervisorId);
+      if (!Number.isInteger(supNum) || supNum <= 0) {
+        res.status(400).json({ error: 'معرّف المشرف غير صالح' });
+        return;
+      }
+      const supRow = db
+        .prepare(`SELECT id, display_name FROM supervisors WHERE id = ?`)
+        .get(supNum) as { id: number; display_name: string } | undefined;
+      if (!supRow) {
+        res.status(400).json({ error: 'المشرف المحدد غير موجود' });
+        return;
+      }
+      validatedSupId = supRow.id;
+      nextSupName = supRow.display_name;
+    }
+  }
+
+  const prevDeptSup = db
+    .prepare(`SELECT supervisor_id FROM department_supervisors WHERE department_id = ?`)
+    .get(deptId) as { supervisor_id: number } | undefined;
+  const prevSupId = prevDeptSup?.supervisor_id ?? null;
+
+  let updatedEmployeesCount = 0;
+
   try {
     const tx = db.transaction(() => {
       db.prepare(
@@ -903,16 +1012,43 @@ apiRouter.put('/departments/:id', requireAuth, requireRole('admin'), (req: Authe
         deptId
       );
 
-      if (supervisorId !== undefined) {
+      if (validatedSupId !== undefined) {
         db.prepare(`DELETE FROM department_supervisors WHERE department_id = ?`).run(deptId);
-        if (supervisorId) {
+        if (validatedSupId !== null) {
           db.prepare(
             `INSERT INTO department_supervisors (department_id, supervisor_id) VALUES (?, ?)`
-          ).run(deptId, supervisorId);
+          ).run(deptId, validatedSupId);
+        }
+
+        // Reconcile current employees linked to the department's previous supervisor (or inherited NULL)
+        // while keeping all historical evaluation/attendance/transfer snapshots untouched.
+        if (prevSupId !== validatedSupId) {
+          const updResult =
+            prevSupId !== null
+              ? db
+                  .prepare(
+                    `UPDATE employees
+                     SET supervisor_id = ?, updated_at = datetime('now')
+                     WHERE department_id = ? AND (supervisor_id IS NULL OR supervisor_id = ?)`
+                  )
+                  .run(validatedSupId, deptId, prevSupId)
+              : db
+                  .prepare(
+                    `UPDATE employees
+                     SET supervisor_id = ?, updated_at = datetime('now')
+                     WHERE department_id = ? AND supervisor_id IS NULL`
+                  )
+                  .run(validatedSupId, deptId);
+          updatedEmployeesCount = Number(updResult.changes || 0);
         }
       }
     });
     tx();
+
+    const supDetail =
+      validatedSupId !== undefined && prevSupId !== validatedSupId
+        ? ` — تغيير المشرف إلى: ${nextSupName || 'غير معيّن'} (تحديث ${updatedEmployeesCount} موظف حالي مع حفظ اللقطات التاريخية)`
+        : '';
 
     writeAuditLog({
       userId: req.user!.id,
@@ -921,9 +1057,9 @@ apiRouter.put('/departments/:id', requireAuth, requireRole('admin'), (req: Authe
       action: 'UPDATE_DEPARTMENT',
       entityType: 'department',
       entityId: deptId,
-      details: `تحديث بيانات القسم: ${name?.trim() || existing.name}`,
+      details: `تحديث بيانات القسم: ${name?.trim() || existing.name}${supDetail}`,
     });
-    res.json({ ok: true });
+    res.json({ ok: true, updatedEmployeesCount });
   } catch {
     res.status(400).json({ error: 'تعذر تحديث القسم، قد يكون الاسم مستخدمًا مسبقًا' });
   }
@@ -2158,6 +2294,9 @@ apiRouter.get('/approval-logs', requireAuth, (req: AuthenticatedRequest, res) =>
 apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res) => {
   const user = req.user!;
   const rawDate = (req.query.date as string) || todayDateStr();
+  const rawDeptId = req.query.departmentId ? Number(req.query.departmentId) : null;
+  const filterDepartmentId =
+    rawDeptId && Number.isFinite(rawDeptId) && rawDeptId > 0 ? rawDeptId : null;
   const periods = getComparisonPeriods(rawDate);
   const targetDate = periods.targetDate;
   const assignedIds =
@@ -2165,61 +2304,10 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
       ? getAssignedDepartmentIdsForSupervisor(user.supervisorId, user.id, user.fullName)
       : null;
 
-  let whereBase = `WHERE status IN ('submitted', 'under_review', 'approved', 'needs_corrective_action', 'rejected')`;
-  const params: unknown[] = [];
-  if (assignedIds !== null) {
-    if (assignedIds.length === 0) {
-      whereBase += ` AND 1=0`;
-    } else {
-      whereBase += ` AND department_id IN (${assignedIds.map(() => '?').join(',')})`;
-      params.push(...assignedIds);
-    }
+  if (assignedIds !== null && filterDepartmentId !== null && !assignedIds.includes(filterDepartmentId)) {
+    res.status(403).json({ error: 'غير مصرح لك بالاطلاع على تحليلات قسم غير مسند إليك' });
+    return;
   }
-
-  const allReports = db
-    .prepare(`SELECT * FROM reports ${whereBase} ORDER BY evaluation_date DESC, id DESC`)
-    .all(...params) as Array<any>;
-
-  // التقييمات المعتمدة فقط لأغراض المقارنة وحساب متوسطات الفترات
-  let whereApproved = `WHERE status = 'approved' AND overall_score IS NOT NULL`;
-  const approvedParams: unknown[] = [];
-  if (assignedIds !== null) {
-    if (assignedIds.length === 0) {
-      whereApproved += ` AND 1=0`;
-    } else {
-      whereApproved += ` AND department_id IN (${assignedIds.map(() => '?').join(',')})`;
-      approvedParams.push(...assignedIds);
-    }
-  }
-
-  const allApprovedReports = db
-    .prepare(
-      `SELECT id, department_id, overall_score, discipline_score, evaluation_date
-       FROM reports ${whereApproved}
-       ORDER BY evaluation_date DESC, id DESC`
-    )
-    .all(...approvedParams) as Array<{
-    id: number;
-    department_id: number;
-    overall_score: number;
-    discipline_score: number | null;
-    evaluation_date: string;
-  }>;
-
-  const rawDailyReports = allReports
-    .filter((r) => r.evaluation_date === targetDate)
-    .map(mapReportRow);
-
-  const dailyByDeptMap = new Map<number, ReturnType<typeof mapReportRow>>();
-  for (const r of rawDailyReports) {
-    const existing = dailyByDeptMap.get(r.departmentId);
-    if (!existing) {
-      dailyByDeptMap.set(r.departmentId, r);
-    } else if (existing.status !== 'approved' && r.status === 'approved') {
-      dailyByDeptMap.set(r.departmentId, r);
-    }
-  }
-  const dailyReports = Array.from(dailyByDeptMap.values());
 
   const {
     currentStart: wStartStr,
@@ -2232,93 +2320,278 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
     previousEnd: mPrevEndStr,
   } = periods.monthly;
 
-  const currentWeekAll = allReports.filter(
-    (r) => r.evaluation_date >= wStartStr && r.evaluation_date <= targetDate
+  const minLookback = mPrevStartStr < wPrevStartStr ? mPrevStartStr : wPrevStartStr;
+
+  // Source of truth: employee_evaluations + employee_attendance (strictly using recorded department_id at eval time)
+  const allEvalRows = loadEmployeeEvaluationRowsForScope({
+    assignedIds,
+    fromDate: minLookback,
+    toDate: targetDate,
+    departmentId: filterDepartmentId,
+  });
+  const allAttRows = loadEmployeeAttendanceRowsForScope({
+    assignedIds,
+    fromDate: minLookback,
+    toDate: targetDate,
+    departmentId: filterDepartmentId,
+  });
+
+  const nonPresentSet = new Set(
+    allAttRows
+      .filter((a) => a.attendance_status !== 'present')
+      .map((a) => `${Number(a.employee_id)}:${String(a.work_date)}`)
   );
-  const currentWeekApproved = allApprovedReports.filter(
-    (r) => r.evaluation_date >= wStartStr && r.evaluation_date <= targetDate
-  );
-  const prevWeekApproved = allApprovedReports.filter(
-    (r) => r.evaluation_date >= wPrevStartStr && r.evaluation_date <= wPrevEndStr
+  const validEvalRows = allEvalRows.filter(
+    (r) => !nonPresentSet.has(`${Number(r.employee_id)}:${String(r.work_date)}`)
   );
 
-  const currentMonthAll = allReports.filter(
-    (r) => r.evaluation_date >= mStartStr && r.evaluation_date <= targetDate
-  );
-  const currentMonthApproved = allApprovedReports.filter(
-    (r) => r.evaluation_date >= mStartStr && r.evaluation_date <= targetDate
-  );
-  const prevMonthApproved = allApprovedReports.filter(
-    (r) => r.evaluation_date >= mPrevStartStr && r.evaluation_date <= mPrevEndStr
-  );
+  const settings = getSystemSettings();
+  const employeeThresholds = settings.employeeRatingThresholds || DEFAULT_EMPLOYEE_RATING_THRESHOLDS;
 
-  const depts = db
-    .prepare(`SELECT id, name FROM departments WHERE is_active = 1`)
-    .all() as Array<{ id: number; name: string }>;
+  const deptsRaw = db
+    .prepare(
+      `SELECT d.id, d.name, s.id as supervisor_id, s.display_name as supervisor_name
+       FROM departments d
+       LEFT JOIN department_supervisors ds ON ds.department_id = d.id
+       LEFT JOIN supervisors s ON s.id = ds.supervisor_id
+       WHERE d.is_active = 1
+       ORDER BY d.id ASC`
+    )
+    .all() as Array<{
+    id: number;
+    name: string;
+    supervisor_id: number | null;
+    supervisor_name: string | null;
+  }>;
 
-  const weeklyDepartmentComparison = depts
-    .filter((d) => assignedIds === null || assignedIds.includes(d.id))
+  const scopedDepts = deptsRaw.filter((d) => {
+    if (assignedIds !== null && !assignedIds.includes(d.id)) return false;
+    if (filterDepartmentId !== null && d.id !== filterDepartmentId) return false;
+    return true;
+  });
+
+  // Preserve historical departmentIds referenced in evaluations/attendance even if inactive
+  const scopedDeptMap = new Map(scopedDepts.map((d) => [d.id, d]));
+  for (const ev of validEvalRows) {
+    const depId = Number(ev.department_id);
+    if (!scopedDeptMap.has(depId)) {
+      scopedDeptMap.set(depId, {
+        id: depId,
+        name: ev.department_name_snapshot || `قسم #${depId}`,
+        supervisor_id: ev.supervisor_id ?? null,
+        supervisor_name: ev.supervisor_name_snapshot || null,
+      });
+    }
+  }
+  const activeScopedDepts = Array.from(scopedDeptMap.values());
+  const activeDeptDefs = activeScopedDepts.map((d) => ({
+    departmentId: d.id,
+    departmentName: d.name,
+  }));
+
+  const evalRowsInRange = (from: string, to: string) =>
+    validEvalRows.filter((r) => r.work_date >= from && r.work_date <= to);
+  const attRowsInRange = (from: string, to: string) =>
+    allAttRows.filter((r) => r.work_date >= from && r.work_date <= to);
+
+  // 1. Daily summary derived from employees
+  const dailyEvalRows = evalRowsInRange(targetDate, targetDate);
+  const dailyAttRows = attRowsInRange(targetDate, targetDate);
+  const dailyEvalInputs = toEmployeeEvaluationInputs(dailyEvalRows);
+  const dailyAttInputs = toEmployeeAttendanceInputs(dailyAttRows);
+
+  const dailyFacilitySummary = aggregateFacilityPerformanceFromEmployees({
+    departments: activeDeptDefs,
+    evaluations: dailyEvalInputs,
+    attendanceRecords: dailyAttInputs,
+    thresholds: employeeThresholds,
+  });
+
+  const dailyReports = activeScopedDepts
     .map((dept) => {
-      const curScores = currentWeekApproved
-        .filter((r) => r.department_id === dept.id)
-        .map((r) => r.overall_score);
-      const prevScores = prevWeekApproved
-        .filter((r) => r.department_id === dept.id)
-        .map((r) => r.overall_score);
-
-      const comparison = computePeriodComparison(curScores, prevScores);
-      return {
+      const deptSummary = aggregateDepartmentPerformanceFromEmployees({
         departmentId: dept.id,
         departmentName: dept.name,
-        currentAverage: comparison.currentAverage,
-        previousAverage: comparison.previousAverage,
-        delta: comparison.delta,
-        deltaPercentage: comparison.deltaPercentage,
-        trendStatus: comparison.trendStatus,
-        trendLabel: comparison.trendLabel,
-        evaluationsCount: curScores.length,
-        previousEvaluationsCount: prevScores.length,
-      };
-    });
+        evaluations: dailyEvalInputs,
+        attendanceRecords: dailyAttInputs,
+        thresholds: employeeThresholds,
+      });
+      if (deptSummary.evaluationsCount === 0) return null;
 
-  const monthlyDepartmentSummary = depts
-    .filter((d) => assignedIds === null || assignedIds.includes(d.id))
-    .map((dept) => {
-      const allInMonth = currentMonthAll.filter((r) => r.department_id === dept.id);
-      const curApproved = currentMonthApproved.filter((r) => r.department_id === dept.id);
-      const prevApproved = prevMonthApproved.filter((r) => r.department_id === dept.id);
+      const deptDayEvals = dailyEvalRows.filter((r) => Number(r.department_id) === dept.id);
+      const combinedNotes = deptDayEvals
+        .map((r) => (r.general_notes ? `${r.employee_name_snapshot}: ${r.general_notes}` : ''))
+        .filter(Boolean)
+        .join(' | ');
+      const combinedSuggestions = deptDayEvals
+        .map((r) =>
+          r.improvement_suggestion
+            ? `${r.employee_name_snapshot}: ${r.improvement_suggestion}`
+            : ''
+        )
+        .filter(Boolean)
+        .join(' | ');
 
-      const curScores = curApproved.map((r) => r.overall_score);
-      const prevScores = prevApproved.map((r) => r.overall_score);
-      const comparison = computePeriodComparison(curScores, prevScores);
-
-      const validDisciplines = curApproved
-        .map((r) => r.discipline_score)
-        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-      const discAvg =
-        validDisciplines.length > 0
-          ? round2(validDisciplines.reduce((s, v) => s + v, 0) / validDisciplines.length)
-          : null;
+      const avgScore =
+        deptSummary.averagePercentage !== null ? round2(deptSummary.averagePercentage / 10) : null;
 
       return {
+        id: deptDayEvals[0].id,
+        reportNumber: `EMP-DEPT-${dept.id}-${targetDate}`,
+        evaluationDate: targetDate,
+        evaluationTime: deptDayEvals[0].created_at?.slice(11, 16) || '—',
+        shift: 'single' as ShiftType,
         departmentId: dept.id,
         departmentName: dept.name,
-        evaluationsCount: allInMonth.length,
-        approvedCount: curApproved.length,
-        previousEvaluationsCount: prevApproved.length,
-        averageScore: comparison.currentAverage,
-        averagePercentage:
-          comparison.currentAverage !== null ? round2((comparison.currentAverage / 10) * 100) : null,
-        disciplineAverage: discAvg,
-        currentAverage: comparison.currentAverage,
-        previousAverage: comparison.previousAverage,
-        delta: comparison.delta,
-        deltaPercentage: comparison.deltaPercentage,
-        trendStatus: comparison.trendStatus,
-        trendLabel: comparison.trendLabel,
+        supervisorId: dept.supervisor_id,
+        supervisorName: dept.supervisor_name || deptDayEvals[0].supervisor_name_snapshot || 'غير معين',
+        createdByUserId: deptDayEvals[0].evaluated_by_user_id,
+        createdByName: deptDayEvals[0].evaluated_by_name,
+        updatedByUserId: deptDayEvals[0].evaluated_by_user_id,
+        updatedByName: deptDayEvals[0].evaluated_by_name,
+        criteriaAverage: avgScore,
+        disciplineScore: null,
+        overallScore: avgScore,
+        overallPercentage: deptSummary.averagePercentage,
+        averagePoints: deptSummary.averagePoints,
+        evaluatedEmployeesCount: deptSummary.evaluatedEmployeesCount,
+        evaluationsCount: deptSummary.evaluationsCount,
+        ratingLabel: deptSummary.ratingLabel,
+        ratingColor: deptSummary.ratingColor,
+        notes: combinedNotes,
+        improvementSuggestions: combinedSuggestions,
+        status: 'approved' as ReportStatus,
+        attendance: deptSummary.attendance,
+        createdAt: deptDayEvals[0].created_at,
+        updatedAt: deptDayEvals[0].created_at,
       };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+
+  // 2. Weekly comparison derived from employees
+  const curWeekEvalRows = evalRowsInRange(wStartStr, targetDate);
+  const prevWeekEvalRows = evalRowsInRange(wPrevStartStr, wPrevEndStr);
+  const curWeekAttRows = attRowsInRange(wStartStr, targetDate);
+  const prevWeekAttRows = attRowsInRange(wPrevStartStr, wPrevEndStr);
+
+  const curWeekEvalInputs = toEmployeeEvaluationInputs(curWeekEvalRows);
+  const prevWeekEvalInputs = toEmployeeEvaluationInputs(prevWeekEvalRows);
+  const curWeekAttInputs = toEmployeeAttendanceInputs(curWeekAttRows);
+  const prevWeekAttInputs = toEmployeeAttendanceInputs(prevWeekAttRows);
+
+  const weeklyDepartmentComparison = activeScopedDepts.map((dept) => {
+    const curAgg = aggregateDepartmentPerformanceFromEmployees({
+      departmentId: dept.id,
+      departmentName: dept.name,
+      evaluations: curWeekEvalInputs,
+      attendanceRecords: curWeekAttInputs,
+      thresholds: employeeThresholds,
+    });
+    const prevAgg = aggregateDepartmentPerformanceFromEmployees({
+      departmentId: dept.id,
+      departmentName: dept.name,
+      evaluations: prevWeekEvalInputs,
+      attendanceRecords: prevWeekAttInputs,
+      thresholds: employeeThresholds,
     });
 
+    const curDeptPcts = curWeekEvalInputs
+      .filter((e) => e.departmentId === dept.id)
+      .map((e) => e.percentage);
+    const prevDeptPcts = prevWeekEvalInputs
+      .filter((e) => e.departmentId === dept.id)
+      .map((e) => e.percentage);
+    const cmp = computeEmployeePercentageComparison(curDeptPcts, prevDeptPcts);
+
+    const currentAverage =
+      curAgg.averagePercentage !== null ? round2(curAgg.averagePercentage / 10) : null;
+    const previousAverage =
+      prevAgg.averagePercentage !== null ? round2(prevAgg.averagePercentage / 10) : null;
+    const delta =
+      cmp.deltaPercentage !== null ? round2(cmp.deltaPercentage / 10) : null;
+
+    return {
+      departmentId: dept.id,
+      departmentName: dept.name,
+      currentAverage,
+      previousAverage,
+      currentAveragePercentage: curAgg.averagePercentage,
+      previousAveragePercentage: prevAgg.averagePercentage,
+      delta,
+      deltaPercentage: cmp.deltaPercentage,
+      trendStatus: cmp.trendStatus,
+      trendLabel: cmp.trendLabel,
+      evaluationsCount: curAgg.evaluationsCount,
+      evaluatedEmployeesCount: curAgg.evaluatedEmployeesCount,
+      previousEvaluationsCount: prevAgg.evaluationsCount,
+      attendance: curAgg.attendance,
+    };
+  });
+
+  // 3. Monthly summary derived from employees
+  const curMonthEvalRows = evalRowsInRange(mStartStr, targetDate);
+  const prevMonthEvalRows = evalRowsInRange(mPrevStartStr, mPrevEndStr);
+  const curMonthAttRows = attRowsInRange(mStartStr, targetDate);
+  const prevMonthAttRows = attRowsInRange(mPrevStartStr, mPrevEndStr);
+
+  const curMonthEvalInputs = toEmployeeEvaluationInputs(curMonthEvalRows);
+  const prevMonthEvalInputs = toEmployeeEvaluationInputs(prevMonthEvalRows);
+  const curMonthAttInputs = toEmployeeAttendanceInputs(curMonthAttRows);
+  const prevMonthAttInputs = toEmployeeAttendanceInputs(prevMonthAttRows);
+
+  const monthlyDepartmentSummary = activeScopedDepts.map((dept) => {
+    const curAgg = aggregateDepartmentPerformanceFromEmployees({
+      departmentId: dept.id,
+      departmentName: dept.name,
+      evaluations: curMonthEvalInputs,
+      attendanceRecords: curMonthAttInputs,
+      thresholds: employeeThresholds,
+    });
+    const prevAgg = aggregateDepartmentPerformanceFromEmployees({
+      departmentId: dept.id,
+      departmentName: dept.name,
+      evaluations: prevMonthEvalInputs,
+      attendanceRecords: prevMonthAttInputs,
+      thresholds: employeeThresholds,
+    });
+
+    const curDeptPcts = curMonthEvalInputs
+      .filter((e) => e.departmentId === dept.id)
+      .map((e) => e.percentage);
+    const prevDeptPcts = prevMonthEvalInputs
+      .filter((e) => e.departmentId === dept.id)
+      .map((e) => e.percentage);
+    const cmp = computeEmployeePercentageComparison(curDeptPcts, prevDeptPcts);
+
+    const currentAverage =
+      curAgg.averagePercentage !== null ? round2(curAgg.averagePercentage / 10) : null;
+    const previousAverage =
+      prevAgg.averagePercentage !== null ? round2(prevAgg.averagePercentage / 10) : null;
+    const delta =
+      cmp.deltaPercentage !== null ? round2(cmp.deltaPercentage / 10) : null;
+
+    return {
+      departmentId: dept.id,
+      departmentName: dept.name,
+      evaluationsCount: curAgg.evaluationsCount,
+      evaluatedEmployeesCount: curAgg.evaluatedEmployeesCount,
+      approvedCount: curAgg.evaluationsCount,
+      previousEvaluationsCount: prevAgg.evaluationsCount,
+      averageScore: currentAverage,
+      averagePercentage: curAgg.averagePercentage,
+      averagePoints: curAgg.averagePoints,
+      disciplineAverage: null,
+      currentAverage,
+      previousAverage,
+      delta,
+      deltaPercentage: cmp.deltaPercentage,
+      trendStatus: cmp.trendStatus,
+      trendLabel: cmp.trendLabel,
+      attendance: curAgg.attendance,
+    };
+  });
+
+  // 4. Supervisor metrics aggregated strictly from employee_evaluations & employee_attendance
   let supSql = `
     SELECT s.id, s.display_name, u.id as user_id
     FROM supervisors s
@@ -2350,32 +2623,39 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
       )
       .all(sup.id) as Array<{ id: number; name: string }>;
 
-    const supReports = allReports.filter(
-      (r) => r.supervisor_id === sup.id || r.created_by_user_id === sup.user_id
+    const supEvalRows = curMonthEvalRows.filter(
+      (r) => Number(r.supervisor_id) === sup.id || Number(r.evaluated_by_user_id) === sup.user_id
     );
-    const activeDates = new Set(supReports.map((r) => r.evaluation_date));
-    const deptIds = assignedDepts.map((d) => d.id);
-    const deptReports = allReports.filter((r) => deptIds.includes(r.department_id));
+    const supAttRows = curMonthAttRows.filter(
+      (a) => Number(a.supervisor_id) === sup.id || Number(a.recorded_by_user_id) === sup.user_id
+    );
+    const supEvalInputs = toEmployeeEvaluationInputs(supEvalRows);
+    const supAttInputs = toEmployeeAttendanceInputs(supAttRows);
 
-    const departmentsAverageScore =
-      deptReports.length > 0
-        ? round2(
-            deptReports.reduce((s, r) => s + (r.overall_score ?? 0), 0) / deptReports.length
-          )
-        : null;
+    const supFacilitySummary = aggregateFacilityPerformanceFromEmployees({
+      departments: assignedDepts.map((d) => ({ departmentId: d.id, departmentName: d.name })),
+      evaluations: supEvalInputs,
+      attendanceRecords: supAttInputs,
+      thresholds: employeeThresholds,
+    });
+
+    const activeDates = new Set(supEvalRows.map((r) => String(r.work_date)));
+    const avgPercentage = supFacilitySummary.facilityAveragePercentage;
+    const avgScore = avgPercentage !== null ? round2(avgPercentage / 10) : null;
 
     return {
       supervisorId: sup.id,
       supervisorName: sup.display_name,
       assignedDepartmentsCount: assignedDepts.length,
       assignedDepartmentNames: assignedDepts.map((d) => d.name),
-      evaluationsSubmittedCount: supReports.length,
+      evaluationsSubmittedCount: supFacilitySummary.evaluationsCount,
+      evaluatedEmployeesCount: supFacilitySummary.evaluatedEmployeesCount,
       activeMonitoringDaysCount: activeDates.size,
-      approvedReportsCount: supReports.filter((r) => r.status === 'approved').length,
-      departmentsAverageScore,
-      departmentsAveragePercentage:
-        departmentsAverageScore !== null ? round2((departmentsAverageScore / 10) * 100) : null,
-      lastSubmissionDate: supReports[0]?.evaluation_date ?? null,
+      approvedReportsCount: supFacilitySummary.evaluationsCount,
+      departmentsAverageScore: avgScore,
+      departmentsAveragePercentage: avgPercentage,
+      attendance: summarizeEmployeeAttendance(supAttInputs),
+      lastSubmissionDate: supEvalRows[0]?.work_date ?? null,
     };
   });
 
@@ -2385,26 +2665,30 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
       date: targetDate,
       reports: dailyReports,
       averageScore:
-        dailyReports.length > 0
-          ? round2(dailyReports.reduce((s, r) => s + (r.overallScore ?? 0), 0) / dailyReports.length)
+        dailyFacilitySummary.facilityAveragePercentage !== null
+          ? round2(dailyFacilitySummary.facilityAveragePercentage / 10)
           : null,
+      averagePercentage: dailyFacilitySummary.facilityAveragePercentage,
+      attendance: dailyFacilitySummary.attendance,
     },
     weekly: {
       startDate: wStartStr,
       endDate: targetDate,
       previousStartDate: wPrevStartStr,
       previousEndDate: wPrevEndStr,
-      totalEvaluations: currentWeekApproved.length,
-      previousTotalEvaluations: prevWeekApproved.length,
+      totalEvaluations: curWeekEvalInputs.length,
+      previousTotalEvaluations: prevWeekEvalInputs.length,
+      attendance: summarizeEmployeeAttendance(curWeekAttInputs),
       departments: weeklyDepartmentComparison,
-      recurringIssues: currentWeekAll
-        .filter((r) => r.notes && r.notes.trim())
+      recurringIssues: curWeekEvalRows
+        .filter((r) => r.general_notes && r.general_notes.trim())
         .slice(0, 15)
         .map((r) => ({
-          reportNumber: r.report_number,
+          reportNumber: r.evaluation_number,
           departmentName: r.department_name_snapshot,
-          date: r.evaluation_date,
-          note: r.notes,
+          employeeName: r.employee_name_snapshot,
+          date: r.work_date,
+          note: r.general_notes,
         })),
     },
     monthly: {
@@ -2412,18 +2696,20 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
       endDate: targetDate,
       previousStartDate: mPrevStartStr,
       previousEndDate: mPrevEndStr,
-      totalEvaluations: currentMonthAll.length,
-      approvedTotalEvaluations: currentMonthApproved.length,
-      previousTotalEvaluations: prevMonthApproved.length,
+      totalEvaluations: curMonthEvalInputs.length,
+      approvedTotalEvaluations: curMonthEvalInputs.length,
+      previousTotalEvaluations: prevMonthEvalInputs.length,
+      attendance: summarizeEmployeeAttendance(curMonthAttInputs),
       departments: monthlyDepartmentSummary,
-      recommendations: currentMonthAll
-        .filter((r) => r.improvement_suggestions && r.improvement_suggestions.trim())
+      recommendations: curMonthEvalRows
+        .filter((r) => r.improvement_suggestion && r.improvement_suggestion.trim())
         .slice(0, 20)
         .map((r) => ({
-          reportNumber: r.report_number,
+          reportNumber: r.evaluation_number,
           departmentName: r.department_name_snapshot,
-          date: r.evaluation_date,
-          suggestion: r.improvement_suggestions,
+          employeeName: r.employee_name_snapshot,
+          date: r.work_date,
+          suggestion: r.improvement_suggestion,
         })),
     },
     supervisors: supervisorMetrics,
@@ -2436,7 +2722,10 @@ apiRouter.get('/analytics/summary', requireAuth, (req: AuthenticatedRequest, res
 
 apiRouter.get('/corrective-actions', requireAuth, (req: AuthenticatedRequest, res) => {
   const user = req.user!;
-  const { departmentId, status, overdueOnly } = req.query as Record<string, string | undefined>;
+  const { departmentId, employeeEvaluationId, status, overdueOnly } = req.query as Record<
+    string,
+    string | undefined
+  >;
   const today = todayDateStr();
   const assignedIds =
     user.role === 'supervisor'
@@ -2449,10 +2738,12 @@ apiRouter.get('/corrective-actions', requireAuth, (req: AuthenticatedRequest, re
   }
 
   let sql = `
-    SELECT ca.*, d.name as department_name, r.report_number
+    SELECT ca.*, d.name as department_name, r.report_number,
+           ee.evaluation_number as employee_evaluation_number
     FROM corrective_actions ca
     JOIN departments d ON d.id = ca.department_id
     LEFT JOIN reports r ON r.id = ca.report_id
+    LEFT JOIN employee_evaluations ee ON ee.id = ca.employee_evaluation_id
     WHERE 1=1
   `;
   const params: unknown[] = [];
@@ -2469,6 +2760,10 @@ apiRouter.get('/corrective-actions', requireAuth, (req: AuthenticatedRequest, re
     sql += ` AND ca.department_id = ?`;
     params.push(Number(departmentId));
   }
+  if (employeeEvaluationId) {
+    sql += ` AND ca.employee_evaluation_id = ?`;
+    params.push(Number(employeeEvaluationId));
+  }
   if (status) {
     sql += ` AND ca.status = ?`;
     params.push(status);
@@ -2482,6 +2777,8 @@ apiRouter.get('/corrective-actions', requireAuth, (req: AuthenticatedRequest, re
     actionCode: a.action_code,
     reportId: a.report_id,
     reportNumber: a.report_number,
+    employeeEvaluationId: a.employee_evaluation_id ?? null,
+    employeeEvaluationNumber: a.employee_evaluation_number ?? null,
     departmentId: a.department_id,
     departmentName: a.department_name,
     problemDescription: a.problem_description,
@@ -2514,6 +2811,7 @@ apiRouter.post(
     const user = req.user!;
     const {
       reportId,
+      employeeEvaluationId,
       departmentId,
       problemDescription,
       rootCause,
@@ -2523,6 +2821,7 @@ apiRouter.post(
       targetDate,
     } = req.body as {
       reportId?: number | null;
+      employeeEvaluationId?: number | null;
       departmentId?: number;
       problemDescription?: string;
       rootCause?: string;
@@ -2532,9 +2831,34 @@ apiRouter.post(
       targetDate?: string;
     };
 
-    if (!departmentId || !problemDescription?.trim() || !requiredAction?.trim() || !responsiblePerson?.trim() || !targetDate) {
+    const normalizedReportId =
+      reportId !== undefined && reportId !== null && Number(reportId) > 0 ? Number(reportId) : null;
+    const normalizedEmpEvalId =
+      employeeEvaluationId !== undefined &&
+      employeeEvaluationId !== null &&
+      Number(employeeEvaluationId) > 0
+        ? Number(employeeEvaluationId)
+        : null;
+
+    if (
+      !departmentId ||
+      !problemDescription?.trim() ||
+      !requiredAction?.trim() ||
+      !responsiblePerson?.trim() ||
+      !targetDate
+    ) {
       res.status(400).json({ error: 'يرجى استكمال جميع الحقول المطلوبة للإجراء التصحيحي' });
       return;
+    }
+
+    if (normalizedEmpEvalId !== null) {
+      const empEvalExists = db
+        .prepare(`SELECT id, department_id FROM employee_evaluations WHERE id = ? LIMIT 1`)
+        .get(normalizedEmpEvalId) as { id: number; department_id: number } | undefined;
+      if (!empEvalExists) {
+        res.status(404).json({ error: 'تقييم الموظف المرتبط غير موجود' });
+        return;
+      }
     }
 
     const tx = db.transaction(() => {
@@ -2542,14 +2866,15 @@ apiRouter.post(
       const info = db
         .prepare(
           `INSERT INTO corrective_actions (
-            action_code, report_id, department_id, problem_description, root_cause,
+            action_code, report_id, employee_evaluation_id, department_id, problem_description, root_cause,
             required_action, responsible_person, recorded_date, target_date,
             status, created_by_user_id, created_by_name
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)`
         )
         .run(
           actionCode,
-          reportId || null,
+          normalizedReportId,
+          normalizedEmpEvalId,
           departmentId,
           problemDescription.trim(),
           rootCause?.trim() || '',
@@ -2560,7 +2885,12 @@ apiRouter.post(
           user.id,
           user.fullName
         );
-      return { id: Number(info.lastInsertRowid), actionCode };
+      return {
+        id: Number(info.lastInsertRowid),
+        actionCode,
+        reportId: normalizedReportId,
+        employeeEvaluationId: normalizedEmpEvalId,
+      };
     });
 
     const created = tx();

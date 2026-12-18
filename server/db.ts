@@ -242,6 +242,7 @@ export function initDatabase(): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       action_code TEXT NOT NULL UNIQUE,
       report_id INTEGER,
+      employee_evaluation_id INTEGER,
       department_id INTEGER NOT NULL,
       problem_description TEXT NOT NULL,
       root_cause TEXT NOT NULL DEFAULT '',
@@ -259,6 +260,7 @@ export function initDatabase(): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (report_id) REFERENCES reports(id) ON DELETE SET NULL,
+      FOREIGN KEY (employee_evaluation_id) REFERENCES employee_evaluations(id) ON DELETE SET NULL,
       FOREIGN KEY (department_id) REFERENCES departments(id),
       FOREIGN KEY (created_by_user_id) REFERENCES users(id)
     );
@@ -361,7 +363,7 @@ export function initDatabase(): void {
       supervisor_id INTEGER,
       work_date TEXT NOT NULL,
       attendance_status TEXT NOT NULL CHECK (
-        attendance_status IN ('present', 'absent', 'on_leave', 'excused_absence', 'unexcused_absence')
+        attendance_status IN ('present', 'absent', 'on_leave', 'excused_absence', 'unexcused_absence', 'permission')
       ),
       absence_reason TEXT NOT NULL DEFAULT '',
       recorded_by_user_id INTEGER NOT NULL,
@@ -483,8 +485,13 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_employees_dept ON employees(department_id, status);
     CREATE INDEX IF NOT EXISTS idx_employees_sup ON employees(supervisor_id, status);
     CREATE INDEX IF NOT EXISTS idx_emp_attendance_date ON employee_attendance(work_date, department_id);
+    CREATE INDEX IF NOT EXISTS idx_emp_attendance_dept_date ON employee_attendance(department_id, work_date DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_emp_attendance_emp_date ON employee_attendance(employee_id, work_date DESC);
     CREATE INDEX IF NOT EXISTS idx_emp_eval_date ON employee_evaluations(work_date, department_id);
+    CREATE INDEX IF NOT EXISTS idx_emp_eval_dept_date ON employee_evaluations(department_id, work_date DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_emp_eval_sup_date ON employee_evaluations(supervisor_id, work_date DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_emp_eval_emp ON employee_evaluations(employee_id, work_date);
+    CREATE INDEX IF NOT EXISTS idx_emp_eval_scores_eval ON employee_evaluation_scores(evaluation_id, sort_order);
     CREATE INDEX IF NOT EXISTS idx_emp_incentives_month ON employee_incentives(month_key, workflow_status);
 
     CREATE TABLE IF NOT EXISTS products (
@@ -739,7 +746,104 @@ export function initDatabase(): void {
 
   migrateUsersTableIfNeeded();
   migrateReportsTableIfNeeded();
+  migrateCorrectiveActionsTableIfNeeded();
+  migrateEmployeeAttendanceTableIfNeeded();
+  ensureEmployeeCodeCaseInsensitiveIndex();
   seedInitialCatalog();
+}
+
+function ensureEmployeeCodeCaseInsensitiveIndex(): void {
+  const dup = db
+    .prepare(
+      `SELECT lower(trim(employee_code)) as norm_code, COUNT(*) as cnt
+       FROM employees
+       GROUP BY lower(trim(employee_code))
+       HAVING cnt > 1
+       LIMIT 1`
+    )
+    .get() as { norm_code: string; cnt: number } | undefined;
+  if (!dup) {
+    db.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_employees_code_ci ON employees(lower(trim(employee_code)));`
+    );
+  }
+}
+
+function migrateEmployeeAttendanceTableIfNeeded(): void {
+  const tableDef = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'employee_attendance'`)
+    .get() as { sql?: string } | undefined;
+
+  if (!tableDef?.sql || tableDef.sql.includes("'permission'")) {
+    return;
+  }
+
+  db.pragma('foreign_keys = OFF');
+  try {
+    const migrateTx = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE employee_attendance_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          employee_id INTEGER NOT NULL,
+          department_id INTEGER NOT NULL,
+          supervisor_id INTEGER,
+          work_date TEXT NOT NULL,
+          attendance_status TEXT NOT NULL CHECK (
+            attendance_status IN ('present', 'absent', 'on_leave', 'excused_absence', 'unexcused_absence', 'permission')
+          ),
+          absence_reason TEXT NOT NULL DEFAULT '',
+          recorded_by_user_id INTEGER NOT NULL,
+          recorded_by_name TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(employee_id, work_date),
+          FOREIGN KEY (employee_id) REFERENCES employees(id),
+          FOREIGN KEY (department_id) REFERENCES departments(id),
+          FOREIGN KEY (supervisor_id) REFERENCES supervisors(id),
+          FOREIGN KEY (recorded_by_user_id) REFERENCES users(id)
+        );
+
+        INSERT INTO employee_attendance_migrated (
+          id, employee_id, department_id, supervisor_id, work_date, attendance_status,
+          absence_reason, recorded_by_user_id, recorded_by_name, created_at, updated_at
+        )
+        SELECT
+          id, employee_id, department_id, supervisor_id, work_date, attendance_status,
+          absence_reason, recorded_by_user_id, recorded_by_name, created_at, updated_at
+        FROM employee_attendance;
+
+        DROP TABLE employee_attendance;
+        ALTER TABLE employee_attendance_migrated RENAME TO employee_attendance;
+        CREATE INDEX IF NOT EXISTS idx_emp_attendance_date ON employee_attendance(work_date, department_id);
+        CREATE INDEX IF NOT EXISTS idx_emp_attendance_dept_date ON employee_attendance(department_id, work_date DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_emp_attendance_emp_date ON employee_attendance(employee_id, work_date DESC);
+      `);
+    });
+    migrateTx();
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
+}
+
+function migrateCorrectiveActionsTableIfNeeded(): void {
+  const cols = db
+    .prepare(`PRAGMA table_info(corrective_actions)`)
+    .all() as Array<{ name: string }>;
+
+  if (cols.length === 0) {
+    return;
+  }
+
+  const colNames = new Set(cols.map((c) => c.name));
+  if (!colNames.has('employee_evaluation_id')) {
+    db.exec(
+      `ALTER TABLE corrective_actions ADD COLUMN employee_evaluation_id INTEGER REFERENCES employee_evaluations(id) ON DELETE SET NULL;`
+    );
+  }
+
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_actions_emp_eval ON corrective_actions(employee_evaluation_id);`
+  );
 }
 
 function migrateUsersTableIfNeeded(): void {

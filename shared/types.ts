@@ -9,7 +9,8 @@ export type EmployeeAttendanceStatus =
   | 'absent'
   | 'on_leave'
   | 'excused_absence'
-  | 'unexcused_absence';
+  | 'unexcused_absence'
+  | 'permission';
 
 export type IncentiveWorkflowStatus =
   | 'pending_nomination'
@@ -168,6 +169,8 @@ export interface CorrectiveAction {
   actionCode: string;
   reportId: number | null;
   reportNumber?: string | null;
+  employeeEvaluationId?: number | null;
+  employeeEvaluationNumber?: string | null;
   departmentId: number;
   departmentName: string;
   problemDescription: string;
@@ -224,6 +227,9 @@ export interface DashboardData {
     monthlyReportsCount: number;
     overdueActionsCount: number;
     openActionsCount: number;
+    evaluatedEmployeesCount?: number;
+    evaluatedDepartmentsCount?: number;
+    attendance?: EmployeeAttendanceSummary;
   };
   topDepartments: Array<{
     departmentId: number;
@@ -267,10 +273,13 @@ export interface DashboardData {
     topHighlightNote: string | null;
     openCorrectiveActions: number;
     overdueCorrectiveActions: number;
+    evaluatedEmployeesCount?: number;
+    attendance?: EmployeeAttendanceSummary;
   }>;
   trendSeries: Array<{
     date: string;
     averageScore: number;
+    averagePercentage?: number | null;
     reportsCount: number;
   }>;
   overdueActions: CorrectiveAction[];
@@ -369,6 +378,9 @@ export interface EmployeeEvaluation {
   updatedByUserId: number;
   updatedByName: string;
   revisionCount: number;
+  evaluationStatus?: 'evaluated';
+  isApproved?: boolean;
+  approvalWorkflow?: 'none';
   createdAt: string;
   updatedAt: string;
   scores: EmployeeScoreItem[];
@@ -413,6 +425,7 @@ export interface EmployeeIncentiveRecord {
   presentDaysCount: number;
   absentDaysCount: number;
   leaveDaysCount: number;
+  permissionDaysCount?: number;
   monthlyAveragePercentage: number | null;
   monthlyAveragePoints: number | null;
   ratingLabel: string | null;
@@ -766,6 +779,73 @@ export interface FoodSafetyDashboardSummary {
   recentOutOfRangeTemps: TemperatureLog[];
   openViolations: FoodSafetyViolation[];
 }
+
+export interface EmployeeAttendanceSummary {
+  presentDaysCount: number;
+  absentDaysCount: number;
+  excusedAbsenceDaysCount: number;
+  unexcusedAbsenceDaysCount: number;
+  leaveDaysCount: number;
+  permissionDaysCount: number;
+  totalRecordedAttendanceDays: number;
+  attendanceRegularityPercentage: number | null;
+}
+
+export interface EmployeeEvaluationAggregateInput {
+  employeeId: number;
+  departmentId: number;
+  departmentName?: string;
+  workDate: string;
+  percentage: number;
+  totalPoints?: number;
+  maxPoints?: number;
+}
+
+export interface EmployeeAttendanceAggregateInput {
+  employeeId: number;
+  departmentId: number;
+  departmentName?: string;
+  workDate: string;
+  attendanceStatus: EmployeeAttendanceStatus;
+}
+
+export interface EmployeeAggregatedMetrics {
+  employeeId: number;
+  evaluatedDaysCount: number;
+  averagePercentage: number | null;
+  averagePoints: number | null;
+  ratingLabel: string | null;
+  ratingColor: EmployeeRatingThreshold['color'] | null;
+  lastEvaluationDate: string | null;
+  attendance: EmployeeAttendanceSummary;
+}
+
+export interface DepartmentPerformanceFromEmployees {
+  departmentId: number;
+  departmentName: string;
+  evaluatedEmployeesCount: number;
+  evaluationsCount: number;
+  averagePercentage: number | null;
+  averagePoints: number | null;
+  ratingLabel: string | null;
+  ratingColor: EmployeeRatingThreshold['color'] | null;
+  lastEvaluationDate: string | null;
+  attendance: EmployeeAttendanceSummary;
+}
+
+export interface FacilityPerformanceFromEmployees {
+  evaluatedDepartmentsCount: number;
+  totalDepartmentsCount: number;
+  evaluatedEmployeesCount: number;
+  evaluationsCount: number;
+  facilityAveragePercentage: number | null;
+  facilityAveragePoints: number | null;
+  ratingLabel: string | null;
+  ratingColor: EmployeeRatingThreshold['color'] | null;
+  attendance: EmployeeAttendanceSummary;
+  departmentRows: DepartmentPerformanceFromEmployees[];
+}
+
 
 
 

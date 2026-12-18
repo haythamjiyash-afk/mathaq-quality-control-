@@ -12,6 +12,7 @@ import {
   Info,
   ShieldCheck,
   User,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -28,10 +29,13 @@ import type {
   EmployeeRatingThreshold,
   SystemSettings,
 } from '../../shared/types';
+import type { EmployeeEvaluationActionPrefill } from '../App';
 import { apiRequest } from '../lib/api';
 
 interface EmployeeEvaluationViewProps {
   user: AuthUser;
+  initialDepartmentId?: number;
+  onCreateCorrectiveAction?: (prefill: EmployeeEvaluationActionPrefill) => void;
 }
 
 interface DailyBoardResponse {
@@ -59,6 +63,7 @@ interface DailyBoardResponse {
     totalEmployees: number;
     presentCount: number;
     absentOrLeaveCount: number;
+    permissionCount?: number;
     evaluatedCount: number;
     pendingCount: number;
   };
@@ -100,6 +105,12 @@ const ATTENDANCE_OPTIONS: Array<{
     shortLabel: 'دون عذر',
     tone: 'border-rose-300 bg-rose-50 text-rose-900',
   },
+  {
+    value: 'permission',
+    label: 'استئذان',
+    shortLabel: 'استئذان',
+    tone: 'border-purple-300 bg-purple-50 text-purple-900',
+  },
 ];
 
 const RATING_BADGE_COLORS: Record<string, string> = {
@@ -114,9 +125,23 @@ function getTodayStr(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ user }) => {
+function buildEmptyAnswers(): Record<number, { passed: boolean | null; reason: string }> {
+  const init: Record<number, { passed: boolean | null; reason: string }> = {};
+  for (const c of EMPLOYEE_EVALUATION_CRITERIA) {
+    init[c.id] = { passed: null, reason: '' };
+  }
+  return init;
+}
+
+export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({
+  user,
+  initialDepartmentId,
+  onCreateCorrectiveAction,
+}) => {
   const [workDate, setWorkDate] = useState<string>(getTodayStr);
-  const [selectedDeptId, setSelectedDeptId] = useState<number | null>(null);
+  const [selectedDeptId, setSelectedDeptId] = useState<number | null>(
+    initialDepartmentId ?? null
+  );
   const [board, setBoard] = useState<DailyBoardResponse | null>(null);
   const [thresholds, setThresholds] = useState<EmployeeRatingThreshold[]>(
     DEFAULT_EMPLOYEE_RATING_THRESHOLDS
@@ -127,21 +152,24 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
   const [attendanceStatus, setAttendanceStatus] = useState<EmployeeAttendanceStatus>('present');
   const [absenceReason, setAbsenceReason] = useState('');
 
-  // T/F answers for the 6 fixed criteria (null = unselected until user picks)
+  // T/F answers for the 6 fixed criteria (null = unselected until user explicitly picks)
   const [answers, setAnswers] = useState<
     Record<number, { passed: boolean | null; reason: string }>
-  >({});
+  >(buildEmptyAnswers);
   const [generalNotes, setGeneralNotes] = useState('');
   const [improvementSuggestion, setImprovementSuggestion] = useState('');
 
   // Correction / edit state
   const [isEditingExisting, setIsEditingExisting] = useState(false);
+  const [isCorrectingAttendance, setIsCorrectingAttendance] = useState(false);
   const [editReason, setEditReason] = useState('');
   const [revisions, setRevisions] = useState<EmployeeEvaluationRevision[] | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const isExecutive = user.role === 'admin' || user.role === 'production_manager';
 
   const loadSettings = async () => {
     try {
@@ -154,6 +182,50 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
       }
     } catch {
       // keep defaults
+    }
+  };
+
+  const resetFormState = () => {
+    setAttendanceStatus('present');
+    setAbsenceReason('');
+    setAnswers(buildEmptyAnswers());
+    setGeneralNotes('');
+    setImprovementSuggestion('');
+    setIsEditingExisting(false);
+    setIsCorrectingAttendance(false);
+    setEditReason('');
+  };
+
+  const selectEmployeeRow = (row: EmployeeDailyBoardRow) => {
+    setSelectedEmployeeId(row.employee.id);
+    setError(null);
+    setMessage(null);
+    setIsEditingExisting(false);
+    setIsCorrectingAttendance(false);
+    setEditReason('');
+
+    if (row.evaluation) {
+      setAttendanceStatus('present');
+      setAbsenceReason('');
+      const populated: Record<number, { passed: boolean | null; reason: string }> = {};
+      for (const c of EMPLOYEE_EVALUATION_CRITERIA) {
+        const found = row.evaluation.scores.find((s) => s.criterionId === c.id);
+        populated[c.id] = {
+          passed: found && typeof found.passed === 'boolean' ? found.passed : null,
+          reason: found?.reason || '',
+        };
+      }
+      setAnswers(populated);
+      setGeneralNotes(row.evaluation.generalNotes || '');
+      setImprovementSuggestion(row.evaluation.improvementSuggestion || '');
+    } else if (row.attendance) {
+      setAttendanceStatus(row.attendance.attendanceStatus);
+      setAbsenceReason(row.attendance.absenceReason || '');
+      setAnswers(buildEmptyAnswers());
+      setGeneralNotes('');
+      setImprovementSuggestion('');
+    } else {
+      resetFormState();
     }
   };
 
@@ -193,58 +265,13 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
   }, []);
 
   useEffect(() => {
+    if (initialDepartmentId !== undefined && initialDepartmentId !== selectedDeptId) {
+      setSelectedDeptId(initialDepartmentId);
+      loadBoard(initialDepartmentId, workDate);
+      return;
+    }
     loadBoard(selectedDeptId, workDate);
-  }, [workDate]);
-
-  const resetFormState = () => {
-    setAttendanceStatus('present');
-    setAbsenceReason('');
-    const init: Record<number, { passed: boolean | null; reason: string }> = {};
-    for (const c of EMPLOYEE_EVALUATION_CRITERIA) {
-      init[c.id] = { passed: null, reason: '' };
-    }
-    setAnswers(init);
-    setGeneralNotes('');
-    setImprovementSuggestion('');
-    setIsEditingExisting(false);
-    setEditReason('');
-  };
-
-  const selectEmployeeRow = (row: EmployeeDailyBoardRow) => {
-    setSelectedEmployeeId(row.employee.id);
-    setError(null);
-    setMessage(null);
-    setIsEditingExisting(false);
-    setEditReason('');
-
-    if (row.evaluation) {
-      setAttendanceStatus('present');
-      setAbsenceReason('');
-      const populated: Record<number, { passed: boolean | null; reason: string }> = {};
-      for (const c of EMPLOYEE_EVALUATION_CRITERIA) {
-        const found = row.evaluation.scores.find((s) => s.criterionId === c.id);
-        populated[c.id] = {
-          passed: found ? found.passed : true,
-          reason: found?.reason || '',
-        };
-      }
-      setAnswers(populated);
-      setGeneralNotes(row.evaluation.generalNotes || '');
-      setImprovementSuggestion(row.evaluation.improvementSuggestion || '');
-    } else if (row.attendance) {
-      setAttendanceStatus(row.attendance.attendanceStatus);
-      setAbsenceReason(row.attendance.absenceReason || '');
-      const init: Record<number, { passed: boolean | null; reason: string }> = {};
-      for (const c of EMPLOYEE_EVALUATION_CRITERIA) {
-        init[c.id] = { passed: null, reason: '' };
-      }
-      setAnswers(init);
-      setGeneralNotes('');
-      setImprovementSuggestion('');
-    } else {
-      resetFormState();
-    }
-  };
+  }, [workDate, initialDepartmentId]);
 
   const rows = board?.rows || [];
   const currentRowIndex = rows.findIndex((r) => r.employee.id === selectedEmployeeId);
@@ -252,14 +279,23 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
 
   const canCorrectExisting = useMemo(() => {
     if (!currentRow?.evaluation) return false;
-    if (user.role === 'admin' || user.role === 'production_manager') return true;
+    if (isExecutive) return true;
     if (user.role === 'supervisor') {
       return workDate === getTodayStr();
     }
     return false;
-  }, [currentRow, user.role, workDate]);
+  }, [currentRow, isExecutive, user.role, workDate]);
 
-  // Live metrics calculation as soon as all 6 criteria are answered
+  const canCorrectAttendance = useMemo(() => {
+    if (!currentRow?.attendance) return false;
+    if (isExecutive) return true;
+    if (user.role === 'supervisor') {
+      return currentRow.attendance.workDate === getTodayStr();
+    }
+    return false;
+  }, [currentRow, isExecutive, user.role]);
+
+  // Live metrics calculation as soon as all 6 criteria are explicitly answered
   const liveMetrics = useMemo(() => {
     if (attendanceStatus !== 'present') return null;
     const flags: boolean[] = [];
@@ -296,6 +332,32 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
     setAnswers(next);
   };
 
+  const validatePresentCriteria = (): boolean => {
+    for (const c of EMPLOYEE_EVALUATION_CRITERIA) {
+      const entry = answers[c.id];
+      if (typeof entry?.passed !== 'boolean') {
+        setError(`يرجى اختيار «صح» أو «خطأ» لمعيار: ${c.title}`);
+        return false;
+      }
+      if (entry.passed === false && !entry.reason.trim()) {
+        setError(`يرجى كتابة سبب اختيار «خطأ» في معيار: ${c.title}`);
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const validateAbsenceReason = (status: EmployeeAttendanceStatus): boolean => {
+    if (
+      (status === 'excused_absence' || status === 'on_leave' || status === 'permission') &&
+      !absenceReason.trim()
+    ) {
+      setError('يرجى كتابة سبب الغياب بعذر أو الإجازة أو الاستئذان');
+      return false;
+    }
+    return true;
+  };
+
   const handleSubmitNew = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentRow) return;
@@ -303,22 +365,8 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
     setMessage(null);
 
     if (attendanceStatus === 'present') {
-      for (const c of EMPLOYEE_EVALUATION_CRITERIA) {
-        const entry = answers[c.id];
-        if (entry?.passed === null || entry?.passed === undefined) {
-          setError(`يرجى اختيار «صح» أو «خطأ» لمعيار: ${c.title}`);
-          return;
-        }
-        if (entry.passed === false && !entry.reason.trim()) {
-          setError(`يرجى كتابة سبب اختيار «خطأ» في معيار: ${c.title}`);
-          return;
-        }
-      }
-    } else if (
-      (attendanceStatus === 'excused_absence' || attendanceStatus === 'on_leave') &&
-      !absenceReason.trim()
-    ) {
-      setError('يرجى كتابة سبب الغياب بعذر أو الإجازة');
+      if (!validatePresentCriteria()) return;
+    } else if (!validateAbsenceReason(attendanceStatus)) {
       return;
     }
 
@@ -328,7 +376,7 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
         attendanceStatus === 'present'
           ? EMPLOYEE_EVALUATION_CRITERIA.map((c) => ({
               criterionId: c.id,
-              passed: Boolean(answers[c.id]?.passed),
+              passed: answers[c.id]?.passed as boolean,
               reason: answers[c.id]?.reason?.trim() || '',
             }))
           : undefined;
@@ -370,13 +418,7 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
       return;
     }
 
-    for (const c of EMPLOYEE_EVALUATION_CRITERIA) {
-      const entry = answers[c.id];
-      if (entry?.passed === false && !entry.reason.trim()) {
-        setError(`يرجى كتابة سبب اختيار «خطأ» في معيار: ${c.title}`);
-        return;
-      }
-    }
+    if (!validatePresentCriteria()) return;
 
     setSubmitting(true);
     try {
@@ -385,7 +427,7 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
         body: JSON.stringify({
           scores: EMPLOYEE_EVALUATION_CRITERIA.map((c) => ({
             criterionId: c.id,
-            passed: Boolean(answers[c.id]?.passed),
+            passed: answers[c.id]?.passed as boolean,
             reason: answers[c.id]?.reason?.trim() || '',
           })),
           generalNotes: generalNotes.trim(),
@@ -405,6 +447,69 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
     }
   };
 
+  const handleSaveAttendanceCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentRow?.attendance) return;
+    setError(null);
+    setMessage(null);
+
+    if (!editReason.trim()) {
+      setError('يرجى كتابة سبب تصحيح سجل الحضور لتوثيقه في سجل التدقيق');
+      return;
+    }
+
+    const prevStatus = currentRow.attendance.attendanceStatus;
+    if (prevStatus === 'present' && attendanceStatus === 'present' && currentRow.evaluation) {
+      setError('لتعديل درجات موظف حاضر، استخدم زر «تصحيح التقييم» وليس تصحيح الحضور.');
+      return;
+    }
+
+    if (attendanceStatus === 'present') {
+      if (!validatePresentCriteria()) return;
+    } else if (!validateAbsenceReason(attendanceStatus)) {
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const payload: any = {
+        attendanceStatus,
+        absenceReason: absenceReason.trim(),
+        editReason: editReason.trim(),
+      };
+      if (attendanceStatus === 'present') {
+        payload.scores = EMPLOYEE_EVALUATION_CRITERIA.map((c) => ({
+          criterionId: c.id,
+          passed: answers[c.id]?.passed as boolean,
+          reason: answers[c.id]?.reason?.trim() || '',
+        }));
+        payload.generalNotes = generalNotes.trim();
+        payload.improvementSuggestion = improvementSuggestion.trim();
+      }
+
+      const res = await apiRequest<{ mode: string }>(
+        `/api/employee-attendance/${currentRow.attendance.id}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        }
+      );
+
+      setIsCorrectingAttendance(false);
+      setEditReason('');
+      await loadBoard(selectedDeptId, workDate);
+      setMessage(
+        res.mode === 'evaluated'
+          ? `تم تصحيح الحضور إلى «حاضر وعمل» وحفظ تقييم الموظف ${currentRow.employee.fullName}.`
+          : `تم تصحيح سجل الحضور للموظف ${currentRow.employee.fullName} وحفظ السبب في سجل التدقيق.`
+      );
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تصحيح سجل الحضور');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleViewRevisions = async (evalId: number) => {
     try {
       const res = await apiRequest<{ revisions: EmployeeEvaluationRevision[] }>(
@@ -416,7 +521,11 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
     }
   };
 
-  const isLocked = Boolean(currentRow?.attendance || currentRow?.evaluation) && !isEditingExisting;
+  const isFormUnlocked =
+    !currentRow?.attendance && !currentRow?.evaluation
+      ? true
+      : isEditingExisting || isCorrectingAttendance;
+  const isLocked = !isFormUnlocked;
 
   return (
     <div className="space-y-5">
@@ -432,7 +541,8 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
               تقييم الموظفين اليومي
             </h1>
             <p className="text-xs text-[#6B4B3A] mt-0.5">
-              تحديد الحضور والغياب أولاً، ثم التقييم وفق 6 معايير ثابتة (صح / خطأ) لكل موظف بشكل مستقل
+              تحديد الحضور والغياب والاستئذان أولاً، ثم التقييم وفق 6 معايير ثابتة (صح / خطأ) لكل
+              موظف بشكل مستقل
             </p>
           </div>
 
@@ -449,7 +559,7 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
             </div>
 
             {board?.summary && (
-              <div className="rounded-xl bg-[#3A1214] text-[#FAF3E3] px-3.5 py-2 text-xs font-bold flex items-center gap-3">
+              <div className="rounded-xl bg-[#3A1214] text-[#FAF3E3] px-3.5 py-2 text-xs font-bold flex flex-wrap items-center gap-2.5">
                 <span>
                   المقيّمون:{' '}
                   <strong className="text-[#F7D070] font-mono-num">
@@ -461,6 +571,13 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
                   غائب/إجازة:{' '}
                   <strong className="text-amber-300 font-mono-num">
                     {board.summary.absentOrLeaveCount}
+                  </strong>
+                </span>
+                <span className="text-[#D8A33E]/40">|</span>
+                <span>
+                  استئذان:{' '}
+                  <strong className="text-purple-200 font-mono-num">
+                    {board.summary.permissionCount ?? 0}
                   </strong>
                 </span>
                 <span className="text-[#D8A33E]/40">|</span>
@@ -482,14 +599,9 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
             {board?.departmentContext && (
               <span className="text-[11px] font-semibold text-[#6B4B3A] inline-flex items-center gap-1.5">
                 <Info className="w-3.5 h-3.5 text-[#C88A1E]" />
-                {board.departmentContext.hasDepartmentReport ? (
-                  <span className="text-emerald-800">
-                    تم تقييم القسم العام اليوم ({board.departmentContext.departmentReportNumber}) — مستقل
-                    عن تقييم الأفراد
-                  </span>
-                ) : (
-                  <span>لم يُرفع تقييم القسم العام لهذا التاريخ بعد</span>
-                )}
+                <span>
+                  تقييمات الموظفين اليومية تُحسب مباشرة ضمن مؤشرات القسم والمنشأة دون حاجة لاعتماد
+                </span>
               </span>
             )}
           </div>
@@ -561,7 +673,7 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
               {rows.map((row) => {
                 const isSelected = row.employee.id === selectedEmployeeId;
                 const hasEval = Boolean(row.evaluation);
-                const hasAbsence = Boolean(
+                const hasNonPresent = Boolean(
                   row.attendance && row.attendance.attendanceStatus !== 'present'
                 );
 
@@ -593,8 +705,14 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
                           <CheckCircle2 className="w-3 h-3" />
                           {row.evaluation!.totalPoints}/6
                         </span>
-                      ) : hasAbsence ? (
-                        <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                      ) : hasNonPresent ? (
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-bold ${
+                            row.attendance!.attendanceStatus === 'permission'
+                              ? 'bg-purple-50 border-purple-200 text-purple-800'
+                              : 'bg-amber-50 border-amber-200 text-amber-800'
+                          }`}
+                        >
                           {
                             ATTENDANCE_OPTIONS.find(
                               (o) => o.value === row.attendance!.attendanceStatus
@@ -618,7 +736,13 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
           <div className="lg:col-span-8">
             {currentRow && (
               <form
-                onSubmit={isEditingExisting ? handleSaveCorrection : handleSubmitNew}
+                onSubmit={
+                  isCorrectingAttendance
+                    ? handleSaveAttendanceCorrection
+                    : isEditingExisting
+                      ? handleSaveCorrection
+                      : handleSubmitNew
+                }
                 className="bg-[#FFFDF7] rounded-2xl border border-[#E6C78B] p-4 sm:p-6 space-y-5 shadow-xs"
               >
                 {/* Selected Employee Strip & Quick Navigation */}
@@ -661,19 +785,20 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
                   </div>
                 </div>
 
-                {/* Existing Evaluation / Attendance Banner */}
+                {/* Existing Evaluation Banner */}
                 {currentRow.evaluation && (
                   <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-3.5 flex flex-wrap items-center justify-between gap-3">
                     <div className="space-y-0.5 text-xs">
                       <div className="font-extrabold text-emerald-900 flex items-center gap-1.5">
                         <CheckCircle2 className="w-4 h-4" />
                         <span>
-                          تم اعتماد تقييم هذا الموظف ليوم{' '}
-                          <span className="font-mono-num">{workDate}</span> (رقم:{' '}
+                          {currentRow.evaluation.isApproved === true
+                            ? `تم اعتماد تقييم هذا الموظف ليوم ${workDate}`
+                            : `تم تسجيل تقييم هذا الموظف ليوم ${workDate} (مسجل مباشرة — لا يتطلب اعتمادًا)`}{' '}
+                          — رقم:{' '}
                           <span className="font-mono-num">
                             {currentRow.evaluation.evaluationNumber}
                           </span>
-                          )
                         </span>
                       </div>
                       <div className="text-[11px] text-emerald-800">
@@ -684,7 +809,7 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {currentRow.evaluation.revisionCount > 0 && (
                         <button
                           type="button"
@@ -695,14 +820,54 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
                           <span>سجل التصحيحات</span>
                         </button>
                       )}
-                      {canCorrectExisting && !isEditingExisting && (
+                      {canCorrectExisting && !isEditingExisting && !isCorrectingAttendance && (
                         <button
                           type="button"
-                          onClick={() => setIsEditingExisting(true)}
+                          onClick={() => {
+                            setIsCorrectingAttendance(false);
+                            setIsEditingExisting(true);
+                          }}
                           className="inline-flex items-center gap-1 rounded-lg bg-[#8E1422] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#6E0D18]"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                           <span>تصحيح التقييم</span>
+                        </button>
+                      )}
+                      {canCorrectAttendance && !isEditingExisting && !isCorrectingAttendance && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsEditingExisting(false);
+                            setIsCorrectingAttendance(true);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-[11px] font-bold text-amber-900 hover:bg-amber-50"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>تصحيح حالة الحضور</span>
+                        </button>
+                      )}
+                      {isExecutive && onCreateCorrectiveAction && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onCreateCorrectiveAction({
+                              employeeEvaluationId: currentRow.evaluation!.id,
+                              evaluationNumber: currentRow.evaluation!.evaluationNumber,
+                              employeeName: currentRow.employee.fullName,
+                              employeeCode: currentRow.employee.employeeCode,
+                              departmentId: currentRow.evaluation!.departmentId,
+                              supervisorName: currentRow.evaluation!.supervisorName,
+                              workDate: currentRow.evaluation!.workDate,
+                              problemDescription:
+                                currentRow.evaluation!.generalNotes ||
+                                currentRow.evaluation!.improvementSuggestion ||
+                                `إجراء تصحيحي لتقييم ${currentRow.employee.fullName} (${currentRow.evaluation!.evaluationNumber})`,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#C88A1E] bg-[#FDF6E7] px-3 py-1.5 text-[11px] font-bold text-[#4A200D] hover:bg-[#F9EBD0]"
+                        >
+                          <Wrench className="w-3.5 h-3.5 text-[#8E1422]" />
+                          <span>إنشاء إجراء تصحيحي</span>
                         </button>
                       )}
                     </div>
@@ -710,37 +875,68 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
                 )}
 
                 {currentRow.attendance && !currentRow.evaluation && (
-                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 space-y-1">
-                    <div className="font-extrabold">
-                      تم تسجيل حالة الحضور ليوم {workDate}:{' '}
-                      {
-                        ATTENDANCE_OPTIONS.find(
-                          (o) => o.value === currentRow.attendance!.attendanceStatus
-                        )?.label
-                      }
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="font-extrabold">
+                        تم تسجيل حالة الحضور ليوم {workDate}:{' '}
+                        {
+                          ATTENDANCE_OPTIONS.find(
+                            (o) => o.value === currentRow.attendance!.attendanceStatus
+                          )?.label
+                        }
+                      </div>
+                      {currentRow.attendance.absenceReason && (
+                        <div>السبب: {currentRow.attendance.absenceReason}</div>
+                      )}
+                      <div className="text-[11px] text-amber-800">
+                        محفوظ في سجل الحضور المستقل — لا يُنشأ تقييم أداء ولا يُحتسب صفرًا في المتوسطات.
+                      </div>
                     </div>
-                    {currentRow.attendance.absenceReason && (
-                      <div>السبب: {currentRow.attendance.absenceReason}</div>
-                    )}
-                    <div className="text-[11px] text-amber-800">
-                      محفوظ في سجل الحضور المستقل — لا يُنشأ تقييم أداء ولا يُحتسب صفرًا في المتوسطات.
-                    </div>
+
+                    {canCorrectAttendance && !isCorrectingAttendance ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsEditingExisting(false);
+                          setIsCorrectingAttendance(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#8E1422] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#6E0D18]"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>تصحيح حالة الحضور</span>
+                      </button>
+                    ) : !canCorrectAttendance && user.role === 'supervisor' ? (
+                      <span className="text-[11px] font-semibold text-amber-900">
+                        تعديل سجل يوم سابق يتم عبر مدير النظام أو مسؤول الإنتاج.
+                      </span>
+                    ) : null}
+                  </div>
+                )}
+
+                {isCorrectingAttendance && currentRow.attendance && (
+                  <div className="rounded-xl border border-[#C88A1E] bg-[#FDF6E7] p-3 text-xs text-[#4A200D]">
+                    <strong>وضع تصحيح سجل الحضور:</strong>{' '}
+                    {currentRow.attendance.attendanceStatus === 'present' && currentRow.evaluation
+                      ? 'عند تغيير الحالة من «حاضر وعمل» إلى غياب أو إجازة أو استئذان، سيتم حذف التقييم المرتبط تلقائيًا حتى لا يؤثر على المتوسطات.'
+                      : 'يمكنك تعديل حالة الحضور أو تحويلها إلى «حاضر وعمل» مع استيفاء معايير التقييم الستة.'}
                   </div>
                 )}
 
                 {/* Step 1: Daily Attendance Status */}
                 <div className="space-y-2.5">
                   <label className="block text-xs font-extrabold text-[#3A1214]">
-                    أولاً: تحديد حالة الحضور والغياب اليومية
+                    أولاً: تحديد حالة الحضور والغياب والاستئذان اليومية
                   </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
                     {ATTENDANCE_OPTIONS.map((opt) => {
                       const active = attendanceStatus === opt.value;
+                      const disableAttendanceBtn =
+                        isEditingExisting || (isLocked && !isCorrectingAttendance);
                       return (
                         <button
                           key={opt.value}
                           type="button"
-                          disabled={isLocked || isEditingExisting}
+                          disabled={disableAttendanceBtn}
                           onClick={() => setAttendanceStatus(opt.value)}
                           className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition text-center ${
                             active
@@ -755,22 +951,23 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
                   </div>
                 </div>
 
-                {/* Branch A: Absent / Leave Reason */}
+                {/* Branch A: Absent / Leave / Permission Reason */}
                 {attendanceStatus !== 'present' ? (
                   <div className="rounded-2xl border border-amber-200 bg-[#FAF7F0] p-4 space-y-3 text-xs">
                     <div className="font-bold text-[#4A200D] flex items-start gap-2">
                       <Info className="w-4 h-4 text-[#C88A1E] shrink-0 mt-0.5" />
                       <span>
-                        عند اختيار الغياب أو الإجازة لا يتم إنشاء تقييم أداء للموظف ولا يُحتسب صفرًا،
-                        بل يُوثّق اليوم في سجل الحضور المستقل فقط.
+                        عند اختيار الغياب أو الإجازة أو الاستئذان لا يتم إنشاء تقييم أداء للموظف ولا
+                        يُحتسب صفرًا، بل يُوثّق اليوم في سجل الحضور المستقل فقط.
                       </span>
                     </div>
 
                     <div>
                       <label className="block font-bold text-[#4A200D] mb-1">
-                        سبب الغياب أو الإجازة{' '}
+                        سبب الغياب أو الإجازة أو الاستئذان{' '}
                         {(attendanceStatus === 'excused_absence' ||
-                          attendanceStatus === 'on_leave') &&
+                          attendanceStatus === 'on_leave' ||
+                          attendanceStatus === 'permission') &&
                           '*'}
                       </label>
                       <input
@@ -778,7 +975,7 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
                         disabled={isLocked}
                         value={absenceReason}
                         onChange={(e) => setAbsenceReason(e.target.value)}
-                        placeholder="أدخل سبب الإجازة أو العذر إن وجد..."
+                        placeholder="أدخل سبب الإجازة أو العذر أو الاستئذان..."
                         className="w-full rounded-xl border border-[#D8CBB3] bg-white px-3.5 py-2.5 focus:border-[#8E1422] focus:outline-none disabled:bg-[#FAF3E3]"
                       />
                     </div>
@@ -976,17 +1173,19 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
                   </div>
                 )}
 
-                {isEditingExisting && (
+                {(isEditingExisting || isCorrectingAttendance) && (
                   <div className="rounded-xl border-2 border-[#C88A1E] bg-[#FDF6E7] p-3.5 text-xs space-y-2">
                     <label className="block font-extrabold text-[#3A1214]">
-                      سبب تصحيح التقييم (مطلوب للتوثيق في سجل التدقيق) *
+                      {isCorrectingAttendance
+                        ? 'سبب تصحيح حالة الحضور (مطلوب للتوثيق في سجل التدقيق) *'
+                        : 'سبب تصحيح التقييم (مطلوب للتوثيق في سجل التدقيق) *'}
                     </label>
                     <input
                       type="text"
                       required
                       value={editReason}
                       onChange={(e) => setEditReason(e.target.value)}
-                      placeholder="اذكر سبب تعديل الدرجة أو الملاحظة..."
+                      placeholder="اذكر سبب التصحيح بوضوح..."
                       className="w-full rounded-lg border border-[#D8CBB3] bg-white px-3 py-2"
                     />
                   </div>
@@ -995,11 +1194,12 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
                 {/* Action Buttons */}
                 {!isLocked && (
                   <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#EFE0C0]">
-                    {isEditingExisting && (
+                    {(isEditingExisting || isCorrectingAttendance) && (
                       <button
                         type="button"
                         onClick={() => {
                           setIsEditingExisting(false);
+                          setIsCorrectingAttendance(false);
                           selectEmployeeRow(currentRow);
                         }}
                         className="rounded-xl border border-[#D8CBB3] px-4 py-2.5 text-xs font-bold text-[#4A200D]"
@@ -1014,11 +1214,13 @@ export const EmployeeEvaluationView: React.FC<EmployeeEvaluationViewProps> = ({ 
                     >
                       {submitting
                         ? 'جاري الحفظ...'
-                        : isEditingExisting
-                          ? 'حفظ التصحيح وتوثيق المراجعة'
-                          : attendanceStatus === 'present'
-                            ? 'حفظ التقييم اليومي للموظف'
-                            : 'حفظ حالة الحضور في السجل المستقل'}
+                        : isCorrectingAttendance
+                          ? 'حفظ تصحيح الحضور وتوثيقه'
+                          : isEditingExisting
+                            ? 'حفظ التصحيح وتوثيق المراجعة'
+                            : attendanceStatus === 'present'
+                              ? 'حفظ التقييم اليومي للموظف'
+                              : 'حفظ حالة الحضور في السجل المستقل'}
                     </button>
                   </div>
                 )}

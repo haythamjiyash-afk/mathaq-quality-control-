@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Plus, Save, Wrench } from 'lucide-react';
+import { AlertTriangle, Plus, Save, UserCheck, Wrench } from 'lucide-react';
 import type {
   AuthUser,
   CorrectiveAction,
   CorrectiveActionStatus,
   Department,
+  EmployeeEvaluation,
   EvaluationReport,
 } from '../../shared/types';
+import type { EmployeeEvaluationActionPrefill } from '../App';
 import { apiRequest } from '../lib/api';
 import { ActionStatusLabel } from './ScoreBadge';
 
@@ -17,6 +19,7 @@ interface ScopedActionsUser extends AuthUser {
 interface CorrectiveActionsViewProps {
   user: ScopedActionsUser;
   prefillFromReport?: EvaluationReport | null;
+  prefillFromEmployeeEvaluation?: EmployeeEvaluationActionPrefill | null;
   onClearPrefill?: () => void;
 }
 
@@ -53,13 +56,19 @@ function isDepartmentAllowed(
   });
 }
 
+function todayStr(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
 export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
   user,
   prefillFromReport,
+  prefillFromEmployeeEvaluation,
   onClearPrefill,
 }) => {
   const [actions, setActions] = useState<CorrectiveAction[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
+  const [recentEmployeeEvaluations, setRecentEmployeeEvaluations] = useState<EmployeeEvaluation[]>([]);
   const [filterMode, setFilterMode] = useState<'all' | 'overdue' | 'open' | 'completed'>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -67,16 +76,27 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
   const canCreateOrClose = user.role === 'admin' || user.role === 'production_manager';
 
   // Create form (Admin / Production Manager Only)
-  const [showCreate, setShowCreate] = useState(Boolean(prefillFromReport && canCreateOrClose));
+  const [showCreate, setShowCreate] = useState(
+    Boolean((prefillFromReport || prefillFromEmployeeEvaluation) && canCreateOrClose)
+  );
   const [departmentId, setDepartmentId] = useState<string>(
-    prefillFromReport ? String(prefillFromReport.departmentId) : ''
+    prefillFromEmployeeEvaluation
+      ? String(prefillFromEmployeeEvaluation.departmentId)
+      : prefillFromReport
+        ? String(prefillFromReport.departmentId)
+        : ''
   );
   const [reportId, setReportId] = useState<number | null>(prefillFromReport?.id ?? null);
-  const [problemDescription, setProblemDescription] = useState(prefillFromReport?.notes || '');
+  const [employeeEvaluationId, setEmployeeEvaluationId] = useState<number | null>(
+    prefillFromEmployeeEvaluation?.employeeEvaluationId ?? null
+  );
+  const [problemDescription, setProblemDescription] = useState(
+    prefillFromEmployeeEvaluation?.problemDescription || prefillFromReport?.notes || ''
+  );
   const [rootCause, setRootCause] = useState('');
   const [requiredAction, setRequiredAction] = useState('');
   const [responsiblePerson, setResponsiblePerson] = useState(
-    prefillFromReport?.supervisorName || ''
+    prefillFromEmployeeEvaluation?.supervisorName || prefillFromReport?.supervisorName || ''
   );
   const [targetDate, setTargetDate] = useState(() => {
     const d = new Date();
@@ -111,6 +131,20 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
       ]);
       setActions(Array.isArray(actRes?.actions) ? actRes.actions : []);
       setDepartments(Array.isArray(deptRes?.departments) ? deptRes.departments : []);
+
+      if (canCreateOrClose) {
+        try {
+          const empRepRes = await apiRequest<{
+            dailyRows?: Array<{ evaluation: EmployeeEvaluation | null }>;
+          }>(`/api/employee-reports?date=${todayStr()}&departmentId=all&employeeId=all`);
+          const evals = (empRepRes?.dailyRows || [])
+            .map((r) => r.evaluation)
+            .filter((ev): ev is EmployeeEvaluation => Boolean(ev));
+          setRecentEmployeeEvaluations(evals);
+        } catch {
+          setRecentEmployeeEvaluations([]);
+        }
+      }
     } catch (err: any) {
       setError(err.message || 'تعذر تحميل الإجراءات التصحيحية');
     } finally {
@@ -123,16 +157,74 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
   }, []);
 
   useEffect(() => {
+    if (prefillFromEmployeeEvaluation && canCreateOrClose) {
+      setShowCreate(true);
+      setDepartmentId(String(prefillFromEmployeeEvaluation.departmentId));
+      setEmployeeEvaluationId(prefillFromEmployeeEvaluation.employeeEvaluationId);
+      setReportId(null);
+      setProblemDescription(prefillFromEmployeeEvaluation.problemDescription || '');
+      setResponsiblePerson(prefillFromEmployeeEvaluation.supervisorName || '');
+      return;
+    }
+
     if (prefillFromReport && canCreateOrClose) {
       setShowCreate(true);
       setDepartmentId(String(prefillFromReport.departmentId));
       setReportId(prefillFromReport.id);
+      setEmployeeEvaluationId(null);
       setProblemDescription(
         prefillFromReport.notes || `ملاحظة من التقرير ${prefillFromReport.reportNumber}`
       );
       setResponsiblePerson(prefillFromReport.supervisorName || '');
     }
-  }, [prefillFromReport, canCreateOrClose]);
+  }, [prefillFromEmployeeEvaluation, prefillFromReport, canCreateOrClose]);
+
+  const employeeEvaluationOptions = useMemo(() => {
+    const map = new Map<
+      number,
+      {
+        id: number;
+        evaluationNumber: string;
+        employeeName: string;
+        departmentId: number;
+        supervisorName: string;
+        workDate: string;
+        summaryNote: string;
+      }
+    >();
+
+    for (const ev of recentEmployeeEvaluations) {
+      map.set(ev.id, {
+        id: ev.id,
+        evaluationNumber: ev.evaluationNumber,
+        employeeName: ev.employeeName,
+        departmentId: ev.departmentId,
+        supervisorName: ev.supervisorName,
+        workDate: ev.workDate,
+        summaryNote:
+          ev.generalNotes ||
+          ev.improvementSuggestion ||
+          `متابعة أداء الموظف ${ev.employeeName} (${ev.evaluationNumber})`,
+      });
+    }
+
+    if (
+      prefillFromEmployeeEvaluation &&
+      !map.has(prefillFromEmployeeEvaluation.employeeEvaluationId)
+    ) {
+      map.set(prefillFromEmployeeEvaluation.employeeEvaluationId, {
+        id: prefillFromEmployeeEvaluation.employeeEvaluationId,
+        evaluationNumber: prefillFromEmployeeEvaluation.evaluationNumber,
+        employeeName: prefillFromEmployeeEvaluation.employeeName,
+        departmentId: prefillFromEmployeeEvaluation.departmentId,
+        supervisorName: prefillFromEmployeeEvaluation.supervisorName,
+        workDate: prefillFromEmployeeEvaluation.workDate,
+        summaryNote: prefillFromEmployeeEvaluation.problemDescription,
+      });
+    }
+
+    return Array.from(map.values());
+  }, [recentEmployeeEvaluations, prefillFromEmployeeEvaluation]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,7 +235,8 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
       await apiRequest('/api/corrective-actions', {
         method: 'POST',
         body: JSON.stringify({
-          reportId,
+          reportId: reportId ?? null,
+          employeeEvaluationId: employeeEvaluationId ?? null,
           departmentId: Number(departmentId),
           problemDescription,
           rootCause,
@@ -157,6 +250,7 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
       setRootCause('');
       setRequiredAction('');
       setReportId(null);
+      setEmployeeEvaluationId(null);
       onClearPrefill?.();
       await loadData();
     } catch (err: any) {
@@ -218,8 +312,8 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
             إدارة الملاحظات والإجراءات التصحيحية
           </h1>
           <p className="text-xs sm:text-sm text-[#6B4B3A] mt-0.5">
-            {user.role === 'admin'
-              ? 'توثيق المشكلات التشغيلية، تحليل الأسباب الجذرية، ومتابعة التنفيذ والتحقق من المعالجة'
+            {canCreateOrClose
+              ? 'توثيق المشكلات التشغيلية، ربطها بتقييمات الموظفين أو السجلات السابقة، ومتابعة التنفيذ والتحقق'
               : 'متابعة الإجراءات التصحيحية الخاصة بالأقسام المسندة إلى حسابك فقط'}
           </p>
         </div>
@@ -249,7 +343,7 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
         </div>
       )}
 
-      {/* Create Corrective Action Form (Admin Only) */}
+      {/* Create Corrective Action Form (Admin / Production Manager) */}
       {showCreate && canCreateOrClose && (
         <form
           onSubmit={handleCreate}
@@ -261,6 +355,8 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
               type="button"
               onClick={() => {
                 setShowCreate(false);
+                setReportId(null);
+                setEmployeeEvaluationId(null);
                 onClearPrefill?.();
               }}
               className="text-xs text-[#6B4B3A] hover:text-[#3B1E10]"
@@ -269,7 +365,34 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {prefillFromEmployeeEvaluation && employeeEvaluationId === prefillFromEmployeeEvaluation.employeeEvaluationId && (
+            <div className="rounded-xl border border-[#C88A1E]/45 bg-[#FDF6E7] px-3.5 py-2.5 text-xs text-[#4A200D] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <UserCheck className="w-4 h-4 text-[#8E1422]" />
+                <span>
+                  مرتبط بتقييم الموظف:{' '}
+                  <strong>{prefillFromEmployeeEvaluation.employeeName}</strong> (
+                  <span className="font-mono-num">
+                    {prefillFromEmployeeEvaluation.evaluationNumber}
+                  </span>
+                  ) · بتاريخ{' '}
+                  <span className="font-mono-num">{prefillFromEmployeeEvaluation.workDate}</span>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEmployeeEvaluationId(null);
+                  onClearPrefill?.();
+                }}
+                className="text-[11px] font-bold text-[#9E1B2B] hover:underline"
+              >
+                فك الارتباط
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-semibold text-[#4A200D] mb-1">القسم المعني *</label>
               <select
@@ -286,6 +409,41 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
                 ))}
               </select>
             </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#4A200D] mb-1">
+                ربط بتقييم موظف (اختياري)
+              </label>
+              <select
+                value={employeeEvaluationId ? String(employeeEvaluationId) : ''}
+                onChange={(e) => {
+                  const val = e.target.value ? Number(e.target.value) : null;
+                  setEmployeeEvaluationId(val);
+                  if (val) {
+                    setReportId(null);
+                    const picked = employeeEvaluationOptions.find((o) => o.id === val);
+                    if (picked) {
+                      setDepartmentId(String(picked.departmentId));
+                      if (!responsiblePerson.trim()) {
+                        setResponsiblePerson(picked.supervisorName);
+                      }
+                      if (!problemDescription.trim()) {
+                        setProblemDescription(picked.summaryNote);
+                      }
+                    }
+                  }
+                }}
+                className="w-full rounded-lg border border-[#D8CBB3] bg-white px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
+              >
+                <option value="">-- بدون ربط بتقييم موظف --</option>
+                {employeeEvaluationOptions.map((ev) => (
+                  <option key={ev.id} value={ev.id}>
+                    {ev.employeeName} ({ev.evaluationNumber} · {ev.workDate})
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div>
               <label className="block text-xs font-semibold text-[#4A200D] mb-1">
                 الشخص المسؤول عن التنفيذ *
@@ -299,6 +457,7 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
                 className="w-full rounded-lg border border-[#D8CBB3] px-3 py-2 text-xs focus:border-[#9E1B2B] focus:outline-none"
               />
             </div>
+
             <div>
               <label className="block text-xs font-semibold text-[#4A200D] mb-1">
                 الموعد المستهدف للإنجاز *
@@ -396,8 +555,8 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
             <Wrench className="w-7 h-7 text-[#C88A1E]/60 mx-auto" />
             <p className="text-sm font-semibold text-[#3B1E10]">لا توجد إجراءات تصحيحية مسجلة</p>
             <p className="text-xs text-[#6B4B3A]">
-              {user.role === 'admin'
-                ? 'يمكن لمدير النظام تسجيل إجراء تصحيحي عند رصد أي ملاحظة تشغيلية'
+              {canCreateOrClose
+                ? 'يمكن لمدير النظام أو مسؤول الإنتاج تسجيل إجراء تصحيحي وربطه بتقييم موظف عند الحاجة'
                 : 'لا توجد إجراءات تصحيحية مسجلة لقسمك حالياً'}
             </p>
           </div>
@@ -411,8 +570,16 @@ export const CorrectiveActionsView: React.FC<CorrectiveActionsViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="font-mono-num font-bold text-[#9E1B2B]">{act.actionCode}</span>
                   <span className="font-bold text-[#3B1E10]">{act.departmentName}</span>
+                  {act.employeeEvaluationNumber && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-[#FAF3E3] border border-[#E6C78B] px-2 py-0.5 text-[11px] font-semibold font-mono-num text-[#4A200D]">
+                      <UserCheck className="w-3 h-3 text-[#8E1422]" />
+                      تقييم موظف {act.employeeEvaluationNumber}
+                    </span>
+                  )}
                   {act.reportNumber && (
-                    <span className="font-mono-num text-[#6B4B3A]">· تقرير {act.reportNumber}</span>
+                    <span className="font-mono-num text-[#6B4B3A]">
+                      · تقرير أرشيف {act.reportNumber}
+                    </span>
                   )}
                 </div>
                 <div className="flex items-center gap-2">

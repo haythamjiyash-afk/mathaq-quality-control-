@@ -1,6 +1,13 @@
 import type {
+  DepartmentPerformanceFromEmployees,
+  EmployeeAggregatedMetrics,
+  EmployeeAttendanceAggregateInput,
+  EmployeeAttendanceStatus,
+  EmployeeAttendanceSummary,
   EmployeeCriterionDefinition,
+  EmployeeEvaluationAggregateInput,
   EmployeeRatingThreshold,
+  FacilityPerformanceFromEmployees,
   RatingThreshold,
 } from './types.js';
 
@@ -417,6 +424,9 @@ export function calculateEmployeeEvaluationMetrics(
   if (passedFlags.length !== expectedCount) {
     throw new Error(`يجب تقييم جميع المعايير الستة (${expectedCount} معايير)`);
   }
+  if (passedFlags.some((flag) => typeof flag !== 'boolean')) {
+    throw new Error('لكل معيار قيمة صريحة واحدة فقط: صح أو خطأ');
+  }
   const correctCount = passedFlags.filter(Boolean).length;
   const incorrectCount = expectedCount - correctCount;
   const totalPoints = correctCount;
@@ -556,6 +566,308 @@ export function calculateProductionPlanTotals(
     totalRemaining,
     totalVariance,
     completionPercentage,
+  };
+}
+
+const NON_PRESENT_ATTENDANCE_STATUSES: ReadonlySet<EmployeeAttendanceStatus> = new Set([
+  'absent',
+  'on_leave',
+  'excused_absence',
+  'unexcused_absence',
+  'permission',
+]);
+
+export function isNonPresentAttendanceStatus(status: EmployeeAttendanceStatus): boolean {
+  return NON_PRESENT_ATTENDANCE_STATUSES.has(status);
+}
+
+/**
+ * Summarizes attendance records independently from performance scores.
+ * Deduplicates by (employeeId, workDate) so an employee is never counted twice on the same date.
+ */
+export function summarizeEmployeeAttendance(
+  attendanceRecords: Array<Pick<EmployeeAttendanceAggregateInput, 'employeeId' | 'workDate' | 'attendanceStatus'>>
+): EmployeeAttendanceSummary {
+  const uniqueByDay = new Map<string, EmployeeAttendanceStatus>();
+  for (const record of attendanceRecords) {
+    const key = `${record.employeeId}:${record.workDate}`;
+    uniqueByDay.set(key, record.attendanceStatus);
+  }
+
+  let presentDaysCount = 0;
+  let excusedAbsenceDaysCount = 0;
+  let unexcusedAbsenceDaysCount = 0;
+  let plainAbsentDaysCount = 0;
+  let leaveDaysCount = 0;
+  let permissionDaysCount = 0;
+
+  for (const status of uniqueByDay.values()) {
+    if (status === 'present') {
+      presentDaysCount += 1;
+    } else if (status === 'excused_absence') {
+      excusedAbsenceDaysCount += 1;
+    } else if (status === 'unexcused_absence') {
+      unexcusedAbsenceDaysCount += 1;
+    } else if (status === 'absent') {
+      plainAbsentDaysCount += 1;
+    } else if (status === 'on_leave') {
+      leaveDaysCount += 1;
+    } else if (status === 'permission') {
+      permissionDaysCount += 1;
+    }
+  }
+
+  const absentDaysCount = plainAbsentDaysCount + excusedAbsenceDaysCount + unexcusedAbsenceDaysCount;
+  const totalRecordedAttendanceDays =
+    presentDaysCount + absentDaysCount + leaveDaysCount + permissionDaysCount;
+  const attendanceRegularityPercentage =
+    totalRecordedAttendanceDays > 0
+      ? round2((presentDaysCount / totalRecordedAttendanceDays) * 100)
+      : null;
+
+  return {
+    presentDaysCount,
+    absentDaysCount,
+    excusedAbsenceDaysCount,
+    unexcusedAbsenceDaysCount,
+    leaveDaysCount,
+    permissionDaysCount,
+    totalRecordedAttendanceDays,
+    attendanceRegularityPercentage,
+  };
+}
+
+function filterValidEvaluationsExcludingNonPresentDays(
+  evaluations: EmployeeEvaluationAggregateInput[],
+  attendanceRecords: EmployeeAttendanceAggregateInput[] = []
+): EmployeeEvaluationAggregateInput[] {
+  const nonPresentKeys = new Set<string>();
+  for (const att of attendanceRecords) {
+    if (isNonPresentAttendanceStatus(att.attendanceStatus)) {
+      nonPresentKeys.add(`${att.employeeId}:${att.workDate}`);
+    }
+  }
+
+  const seenEvalKeys = new Set<string>();
+  const validEvaluations: EmployeeEvaluationAggregateInput[] = [];
+
+  for (const ev of evaluations) {
+    const key = `${ev.employeeId}:${ev.workDate}`;
+    if (seenEvalKeys.has(key)) {
+      throw new Error(`تكرار غير مسموح في تقييم الموظف (${ev.employeeId}) بتاريخ ${ev.workDate}`);
+    }
+    seenEvalKeys.add(key);
+
+    if (!Number.isFinite(ev.percentage) || ev.percentage < 0 || ev.percentage > 100) {
+      throw new Error(`نسبة التقييم غير صالحة للموظف (${ev.employeeId}) بتاريخ ${ev.workDate}`);
+    }
+    if (ev.totalPoints !== undefined && (!Number.isFinite(ev.totalPoints) || ev.totalPoints < 0)) {
+      throw new Error(`نقاط التقييم غير صالحة للموظف (${ev.employeeId}) بتاريخ ${ev.workDate}`);
+    }
+
+    // Enforce invariant: absence/leave days are never part of performance averages
+    if (nonPresentKeys.has(key)) {
+      continue;
+    }
+
+    validEvaluations.push(ev);
+  }
+
+  return validEvaluations;
+}
+
+function computeEvaluationsAverages(
+  evaluations: EmployeeEvaluationAggregateInput[],
+  thresholds: EmployeeRatingThreshold[] = DEFAULT_EMPLOYEE_RATING_THRESHOLDS
+): {
+  evaluationsCount: number;
+  averagePercentage: number | null;
+  averagePoints: number | null;
+  ratingLabel: string | null;
+  ratingColor: EmployeeRatingThreshold['color'] | null;
+  lastEvaluationDate: string | null;
+} {
+  if (evaluations.length === 0) {
+    return {
+      evaluationsCount: 0,
+      averagePercentage: null,
+      averagePoints: null,
+      ratingLabel: null,
+      ratingColor: null,
+      lastEvaluationDate: null,
+    };
+  }
+
+  const percentageSum = evaluations.reduce((sum, item) => sum + item.percentage, 0);
+  const averagePercentage = round2(percentageSum / evaluations.length);
+
+  const pointValues = evaluations
+    .map((item) => item.totalPoints)
+    .filter((pts): pts is number => typeof pts === 'number' && Number.isFinite(pts));
+  const averagePoints =
+    pointValues.length > 0
+      ? round2(pointValues.reduce((sum, pts) => sum + pts, 0) / pointValues.length)
+      : null;
+
+  const { label, color } = classifyEmployeePercentage(averagePercentage, thresholds);
+
+  let lastEvaluationDate: string | null = null;
+  for (const item of evaluations) {
+    if (!lastEvaluationDate || item.workDate > lastEvaluationDate) {
+      lastEvaluationDate = item.workDate;
+    }
+  }
+
+  return {
+    evaluationsCount: evaluations.length,
+    averagePercentage,
+    averagePoints,
+    ratingLabel: label,
+    ratingColor: color,
+    lastEvaluationDate,
+  };
+}
+
+/**
+ * Aggregates performance & attendance for a single employee.
+ * Absences & leaves are excluded from score averages and exposed strictly in `attendance`.
+ * Returns `null` (never `0`) when no valid evaluations exist.
+ */
+export function aggregateSingleEmployeePerformance(params: {
+  employeeId: number;
+  evaluations: EmployeeEvaluationAggregateInput[];
+  attendanceRecords?: EmployeeAttendanceAggregateInput[];
+  thresholds?: EmployeeRatingThreshold[];
+}): EmployeeAggregatedMetrics {
+  const empEvaluations = params.evaluations.filter((e) => e.employeeId === params.employeeId);
+  const empAttendance = (params.attendanceRecords ?? []).filter(
+    (a) => a.employeeId === params.employeeId
+  );
+
+  const validEvaluations = filterValidEvaluationsExcludingNonPresentDays(
+    empEvaluations,
+    empAttendance
+  );
+  const metrics = computeEvaluationsAverages(validEvaluations, params.thresholds);
+  const attendance = summarizeEmployeeAttendance(empAttendance);
+
+  return {
+    employeeId: params.employeeId,
+    evaluatedDaysCount: metrics.evaluationsCount,
+    averagePercentage: metrics.averagePercentage,
+    averagePoints: metrics.averagePoints,
+    ratingLabel: metrics.ratingLabel,
+    ratingColor: metrics.ratingColor,
+    lastEvaluationDate: metrics.lastEvaluationDate,
+    attendance,
+  };
+}
+
+/**
+ * Aggregates department performance strictly using `departmentId` recorded on each
+ * evaluation/attendance record at evaluation time (ignoring subsequent employee transfers).
+ */
+export function aggregateDepartmentPerformanceFromEmployees(params: {
+  departmentId: number;
+  departmentName: string;
+  evaluations: EmployeeEvaluationAggregateInput[];
+  attendanceRecords?: EmployeeAttendanceAggregateInput[];
+  thresholds?: EmployeeRatingThreshold[];
+}): DepartmentPerformanceFromEmployees {
+  const validFacilityEvals = filterValidEvaluationsExcludingNonPresentDays(
+    params.evaluations,
+    params.attendanceRecords ?? []
+  );
+  const deptEvaluations = validFacilityEvals.filter((e) => e.departmentId === params.departmentId);
+  const deptAttendance = (params.attendanceRecords ?? []).filter(
+    (a) => a.departmentId === params.departmentId
+  );
+
+  const metrics = computeEvaluationsAverages(deptEvaluations, params.thresholds);
+  const attendance = summarizeEmployeeAttendance(deptAttendance);
+  const evaluatedEmployeesCount = new Set(deptEvaluations.map((e) => e.employeeId)).size;
+
+  return {
+    departmentId: params.departmentId,
+    departmentName: params.departmentName,
+    evaluatedEmployeesCount,
+    evaluationsCount: metrics.evaluationsCount,
+    averagePercentage: metrics.averagePercentage,
+    averagePoints: metrics.averagePoints,
+    ratingLabel: metrics.ratingLabel,
+    ratingColor: metrics.ratingColor,
+    lastEvaluationDate: metrics.lastEvaluationDate,
+    attendance,
+  };
+}
+
+/**
+ * Aggregates facility-wide performance from Employee -> Department -> Facility.
+ * Preserves historical department attribution (`evaluation.departmentId`), excludes
+ * absences/leaves from score averages, and returns `null` when no evaluations exist.
+ */
+export function aggregateFacilityPerformanceFromEmployees(params: {
+  departments: Array<{ departmentId: number; departmentName: string }>;
+  evaluations: EmployeeEvaluationAggregateInput[];
+  attendanceRecords?: EmployeeAttendanceAggregateInput[];
+  thresholds?: EmployeeRatingThreshold[];
+}): FacilityPerformanceFromEmployees {
+  const attendanceRecords = params.attendanceRecords ?? [];
+  const validEvaluations = filterValidEvaluationsExcludingNonPresentDays(
+    params.evaluations,
+    attendanceRecords
+  );
+
+  const departmentMap = new Map<number, string>();
+  for (const dept of params.departments) {
+    departmentMap.set(dept.departmentId, dept.departmentName);
+  }
+  for (const ev of validEvaluations) {
+    if (!departmentMap.has(ev.departmentId)) {
+      departmentMap.set(ev.departmentId, ev.departmentName || `قسم #${ev.departmentId}`);
+    }
+  }
+  for (const att of attendanceRecords) {
+    if (!departmentMap.has(att.departmentId)) {
+      departmentMap.set(att.departmentId, att.departmentName || `قسم #${att.departmentId}`);
+    }
+  }
+
+  const departmentRows: DepartmentPerformanceFromEmployees[] = [];
+  for (const [departmentId, departmentName] of departmentMap.entries()) {
+    const deptEvals = validEvaluations.filter((e) => e.departmentId === departmentId);
+    const deptAtt = attendanceRecords.filter((a) => a.departmentId === departmentId);
+    const deptMetrics = computeEvaluationsAverages(deptEvals, params.thresholds);
+    const deptAttendance = summarizeEmployeeAttendance(deptAtt);
+
+    departmentRows.push({
+      departmentId,
+      departmentName,
+      evaluatedEmployeesCount: new Set(deptEvals.map((e) => e.employeeId)).size,
+      evaluationsCount: deptMetrics.evaluationsCount,
+      averagePercentage: deptMetrics.averagePercentage,
+      averagePoints: deptMetrics.averagePoints,
+      ratingLabel: deptMetrics.ratingLabel,
+      ratingColor: deptMetrics.ratingColor,
+      lastEvaluationDate: deptMetrics.lastEvaluationDate,
+      attendance: deptAttendance,
+    });
+  }
+
+  const facilityMetrics = computeEvaluationsAverages(validEvaluations, params.thresholds);
+  const facilityAttendance = summarizeEmployeeAttendance(attendanceRecords);
+
+  return {
+    evaluatedDepartmentsCount: departmentRows.filter((d) => d.evaluationsCount > 0).length,
+    totalDepartmentsCount: departmentRows.length,
+    evaluatedEmployeesCount: new Set(validEvaluations.map((e) => e.employeeId)).size,
+    evaluationsCount: facilityMetrics.evaluationsCount,
+    facilityAveragePercentage: facilityMetrics.averagePercentage,
+    facilityAveragePoints: facilityMetrics.averagePoints,
+    ratingLabel: facilityMetrics.ratingLabel,
+    ratingColor: facilityMetrics.ratingColor,
+    attendance: facilityAttendance,
+    departmentRows,
   };
 }
 

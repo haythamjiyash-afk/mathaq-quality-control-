@@ -20,7 +20,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { AuthUser, EvaluationReport, UserRole } from '../shared/types';
+import type { AuthUser, DashboardData, EvaluationReport, UserRole } from '../shared/types';
 import { AdminSettingsView, type AdminTab } from './components/AdminSettingsView';
 import { BrandLogo } from './components/BrandLogo';
 import { CorrectiveActionsView } from './components/CorrectiveActionsView';
@@ -44,6 +44,17 @@ import {
   subscribeToEvaluations,
   type SupervisorEvaluationRecord,
 } from './services/evaluationSync';
+
+export interface EmployeeEvaluationActionPrefill {
+  employeeEvaluationId: number;
+  evaluationNumber: string;
+  employeeName: string;
+  employeeCode: string;
+  departmentId: number;
+  supervisorName: string;
+  workDate: string;
+  problemDescription: string;
+}
 
 type NavView =
   | 'home'
@@ -541,6 +552,9 @@ export default function App() {
   const [evalDeptId, setEvalDeptId] = useState<number | undefined>(undefined);
   const [editingReportId, setEditingReportId] = useState<number | null>(null);
   const [prefillActionReport, setPrefillActionReport] = useState<EvaluationReport | null>(null);
+  const [prefillEmployeeAction, setPrefillEmployeeAction] =
+    useState<EmployeeEvaluationActionPrefill | null>(null);
+  const [homeDashboard, setHomeDashboard] = useState<DashboardData | null>(null);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showMobileSidebar, setShowMobileSidebar] = useState(false);
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
@@ -582,6 +596,25 @@ export default function App() {
   useEffect(() => {
     checkSession();
   }, []);
+
+  useEffect(() => {
+    if (!user || activeView !== 'home') return;
+    let cancelled = false;
+    apiRequest<DashboardData>('/api/dashboard')
+      .then((res) => {
+        if (!cancelled) {
+          setHomeDashboard(res);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setHomeDashboard(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, activeView]);
 
   useEffect(() => {
     if (!canViewNotifications) {
@@ -667,6 +700,9 @@ export default function App() {
     } finally {
       setAuthToken(null);
       setUser(null);
+      setHomeDashboard(null);
+      setPrefillActionReport(null);
+      setPrefillEmployeeAction(null);
       setShowMoreMenu(false);
       setShowNotificationsDrawer(false);
       setShowChangePasswordModal(false);
@@ -721,7 +757,6 @@ export default function App() {
           { id: 'dashboard', label: 'لوحة التحكم', icon: <LayoutDashboard className="w-5 h-5" /> },
           { id: 'production_planning', label: 'تخطيط الإنتاج اليومي', icon: <Factory className="w-5 h-5" /> },
           { id: 'food_safety', label: 'سلامة الغذاء والجودة', icon: <ShieldCheck className="w-5 h-5" /> },
-          { id: 'evaluate', label: 'تقييم الأقسام', icon: <ClipboardCheck className="w-5 h-5" /> },
           { id: 'emp_evaluate', label: 'تقييم الموظفين اليومي', icon: <UserCheck className="w-5 h-5" /> },
           {
             id: 'employees',
@@ -734,6 +769,7 @@ export default function App() {
             ? [{ id: 'emp_incentives' as NavView, label: 'ترشيح الموظفين للحوافز', icon: <Award className="w-5 h-5" /> }]
             : []),
           { id: 'actions', label: 'الإجراءات التصحيحية', icon: <Wrench className="w-5 h-5" /> },
+          { id: 'evaluate', label: 'تقييم الأقسام (أرشيف قديم)', icon: <ClipboardCheck className="w-5 h-5" /> },
         ];
 
   if (user?.role === 'admin') {
@@ -769,7 +805,7 @@ export default function App() {
             setUser(scopedUser);
             setActiveView(
               scopedUser.role === 'supervisor'
-                ? 'evaluate'
+                ? 'emp_evaluate'
                 : scopedUser.role === 'hr'
                   ? 'emp_incentives'
                   : 'home'
@@ -1077,6 +1113,25 @@ export default function App() {
                       <>
                         <button
                           type="button"
+                          onClick={() => navigateTo('emp_evaluate')}
+                          className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
+                        >
+                          <UserCheck className="w-7 h-7 text-[#8E1422]" />
+                          <div className="space-y-0.5">
+                            <div className="text-xs font-extrabold text-[#3A1214] leading-tight">
+                              تقييم الموظفين اليومي
+                            </div>
+                            <div className="text-[10px] text-[#6E4B35] leading-tight">
+                              الحضور والتقييم الأساسي
+                            </div>
+                          </div>
+                          <span className="w-6 h-6 rounded-full bg-[#6E0D18] text-[#F7D070] text-xs font-bold flex items-center justify-center">
+                            ‹
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => navigateTo('reports')}
                           className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
                         >
@@ -1086,7 +1141,7 @@ export default function App() {
                               التقارير والتحليلات
                             </div>
                             <div className="text-[10px] text-[#6E4B35] leading-tight">
-                              تقارير الأقسام والرسوم
+                              أداء الموظفين والأقسام والمنشأة
                             </div>
                           </div>
                           <span className="w-6 h-6 rounded-full bg-[#6E0D18] text-[#F7D070] text-xs font-bold flex items-center justify-center">
@@ -1097,34 +1152,15 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => navigateTo('evaluate')}
-                          className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
+                          className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B]/80 p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
                         >
-                          <ClipboardCheck className="w-7 h-7 text-[#8E1422]" />
+                          <ClipboardCheck className="w-7 h-7 text-[#8E1422]/80" />
                           <div className="space-y-0.5">
                             <div className="text-xs font-extrabold text-[#3A1214] leading-tight">
-                              تقييم الأقسام
+                              تقييم الأقسام (أرشيف)
                             </div>
                             <div className="text-[10px] text-[#6E4B35] leading-tight">
-                              تقييم القسم اليومي
-                            </div>
-                          </div>
-                          <span className="w-6 h-6 rounded-full bg-[#6E0D18] text-[#F7D070] text-xs font-bold flex items-center justify-center">
-                            ‹
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => navigateTo('emp_evaluate')}
-                          className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] p-3 text-center shadow-sm hover:border-[#C88A1E] transition flex flex-col items-center justify-between gap-2"
-                        >
-                          <UserCheck className="w-7 h-7 text-[#8E1422]" />
-                          <div className="space-y-0.5">
-                            <div className="text-xs font-extrabold text-[#3A1214] leading-tight">
-                              تقييم الموظفين اليومي
-                            </div>
-                            <div className="text-[10px] text-[#6E4B35] leading-tight">
-                              حضور وتقييم الموظفين
+                              مسار ثانوي للأرشيف القديم
                             </div>
                           </div>
                           <span className="w-6 h-6 rounded-full bg-[#6E0D18] text-[#F7D070] text-xs font-bold flex items-center justify-center">
@@ -1260,19 +1296,30 @@ export default function App() {
                   <section className="rounded-2xl bg-gradient-to-b from-[#FFFDF8] to-[#F8EED8] border border-[#E6C78B] px-2 py-3.5 shadow-sm grid grid-cols-3 divide-x divide-x-reverse divide-[#E2C285] text-center">
                     <div className="px-2">
                       <div className="text-lg font-extrabold text-[#8E1422]">
-                        {user.role === 'supervisor' ? user.assignedSections?.length ?? 0 : 19}
+                        {user.role === 'supervisor'
+                          ? homeDashboard?.kpis.totalActiveDepartments ?? user.assignedSections?.length ?? 0
+                          : homeDashboard
+                            ? homeDashboard.kpis.totalActiveDepartments
+                            : '—'}
                       </div>
                       <div className="text-[11px] font-semibold text-[#5E3A24]">
                         {user.role === 'supervisor' ? 'أقسامك المسندة' : 'قسماً تشغيلياً'}
                       </div>
                     </div>
                     <div className="px-2">
-                      <div className="text-lg font-extrabold text-[#8E1422]">171</div>
-                      <div className="text-[11px] font-semibold text-[#5E3A24]">مجموع التقييمات</div>
+                      <div className="text-lg font-extrabold text-[#8E1422]">
+                        {homeDashboard ? homeDashboard.kpis.submittedReportsCount : '—'}
+                      </div>
+                      <div className="text-[11px] font-semibold text-[#5E3A24]">تقييمات الموظفين</div>
                     </div>
                     <div className="px-2">
-                      <div className="text-lg font-extrabold text-[#8E1422]">100%</div>
-                      <div className="text-[11px] font-semibold text-[#5E3A24]">مستوى الالتزام</div>
+                      <div className="text-lg font-extrabold text-[#8E1422]">
+                        {homeDashboard?.kpis.facilityAveragePercentage !== null &&
+                        homeDashboard?.kpis.facilityAveragePercentage !== undefined
+                          ? `${homeDashboard.kpis.facilityAveragePercentage}%`
+                          : '—'}
+                      </div>
+                      <div className="text-[11px] font-semibold text-[#5E3A24]">متوسط الأداء الفعلي</div>
                     </div>
                   </section>
 
@@ -1288,7 +1335,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() =>
-                      navigateTo(user.role === 'hr' ? 'emp_incentives' : 'evaluate')
+                      navigateTo(user.role === 'hr' ? 'emp_incentives' : 'emp_evaluate')
                     }
                     className="w-full rounded-full bg-gradient-to-b from-[#A31929] via-[#7E101D] to-[#560811] text-white border-2 border-[#E5B856] py-3 px-6 shadow-md hover:brightness-105 active:scale-[0.99] transition flex items-center justify-center gap-3"
                   >
@@ -1297,7 +1344,7 @@ export default function App() {
                     </span>
                     <span className="text-right leading-tight">
                       <span className="block text-base font-extrabold">
-                        {user.role === 'hr' ? 'مراجعة ترشيحات الحوافز' : 'إبدأ التقييم الآن'}
+                        {user.role === 'hr' ? 'مراجعة ترشيحات الحوافز' : 'إبدأ تقييم الموظفين الآن'}
                       </span>
                       <span className="block text-[11px] text-[#F7D070]">بخطوات بسيطة وسريعة</span>
                     </span>
@@ -1320,7 +1367,7 @@ export default function App() {
                   onStartEvaluation={(deptId) => {
                     setEvalDeptId(deptId);
                     setEditingReportId(null);
-                    setActiveView('evaluate');
+                    setActiveView('emp_evaluate');
                   }}
                   onOpenCorrectiveActions={() => setActiveView('actions')}
                   onOpenReports={() => setActiveView('reports')}
@@ -1379,6 +1426,7 @@ export default function App() {
                     setActiveView('evaluate');
                   }}
                   onCreateCorrectiveActionFromReport={(report) => {
+                    setPrefillEmployeeAction(null);
                     setPrefillActionReport(report);
                     setActiveView('actions');
                   }}
@@ -1389,15 +1437,36 @@ export default function App() {
                 <CorrectiveActionsView
                   user={user}
                   prefillFromReport={prefillActionReport}
-                  onClearPrefill={() => setPrefillActionReport(null)}
+                  prefillFromEmployeeEvaluation={prefillEmployeeAction}
+                  onClearPrefill={() => {
+                    setPrefillActionReport(null);
+                    setPrefillEmployeeAction(null);
+                  }}
                 />
               )}
 
               {activeView === 'emp_evaluate' && user.role !== 'hr' && (
-                <EmployeeEvaluationView user={user} />
+                <EmployeeEvaluationView
+                  user={user}
+                  initialDepartmentId={evalDeptId}
+                  onCreateCorrectiveAction={(prefill) => {
+                    setPrefillActionReport(null);
+                    setPrefillEmployeeAction(prefill);
+                    setActiveView('actions');
+                  }}
+                />
               )}
 
-              {activeView === 'emp_reports' && <EmployeeReportsView user={user} />}
+              {activeView === 'emp_reports' && (
+                <EmployeeReportsView
+                  user={user}
+                  onCreateCorrectiveAction={(prefill) => {
+                    setPrefillActionReport(null);
+                    setPrefillEmployeeAction(prefill);
+                    setActiveView('actions');
+                  }}
+                />
+              )}
 
               {activeView === 'emp_incentives' && user.role !== 'supervisor' && (
                 <EmployeeIncentivesView user={user} />
