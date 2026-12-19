@@ -1,17 +1,34 @@
 import React, { useEffect, useState } from 'react';
 
 export const SplashScreen: React.FC = () => {
-  const [visible, setVisible] = useState(true);
+  const [visible, setVisible] = useState(() => {
+    try {
+      if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('almathaq_splash_shown') === '1') {
+        return false;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return true;
+  });
   const [fading, setFading] = useState(false);
 
   useEffect(() => {
-    const fadeTimer = setTimeout(() => setFading(true), 550);
-    const hideTimer = setTimeout(() => setVisible(false), 850);
+    if (!visible) return;
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('almathaq_splash_shown', '1');
+      }
+    } catch {
+      // ignore storage errors
+    }
+    const fadeTimer = setTimeout(() => setFading(true), 450);
+    const hideTimer = setTimeout(() => setVisible(false), 750);
     return () => {
       clearTimeout(fadeTimer);
       clearTimeout(hideTimer);
     };
-  }, []);
+  }, [visible]);
 
   if (!visible) return null;
 

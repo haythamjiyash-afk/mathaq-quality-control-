@@ -71,6 +71,7 @@ const DEV_BUILTIN_ACCOUNTS: AccountOption[] =
 
 interface LoginViewProps {
   bootstrapped: boolean;
+  needsCredentialRecovery?: boolean;
   accounts: AccountOption[];
   serverError?: string | null;
   onRetryServerCheck?: () => Promise<void> | void;
@@ -103,6 +104,7 @@ function normalizeAccountKey(u: string): string {
 
 export const LoginView: React.FC<LoginViewProps> = ({
   bootstrapped,
+  needsCredentialRecovery = false,
   accounts,
   serverError = null,
   onRetryServerCheck,
@@ -433,6 +435,29 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     className="w-full min-h-[46px] rounded-xl bg-[#761622] hover:bg-[#5E1019] active:scale-[0.99] py-3 text-sm font-bold text-[#FFF9EE] shadow-md shadow-[#5E1019]/25 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C88A1E]"
                   >
                     إعادة فحص الاتصال بالخادم
+                  </button>
+                )}
+              </div>
+            ) : needsCredentialRecovery ? (
+              <div className="space-y-4 text-center">
+                <h1 className="text-xl font-extrabold font-display text-[#2A140B]">
+                  يلزم استعادة قاعدة البيانات
+                </h1>
+                <div className="rounded-xl border border-amber-300 bg-amber-50/95 px-3.5 py-3 text-xs font-semibold text-amber-900 leading-relaxed">
+                  تم رصد نقص في بيانات اعتماد الحسابات داخل قاعدة البيانات الحالية. تم إيقاف شاشة
+                  الإعداد الأولي لحماية البيانات والحسابات من الاستبدال؛ يرجى استعادة النسخة
+                  الاحتياطية السليمة أو مراجعة مدير النظام.
+                </div>
+                {onRetryServerCheck && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      onRetryServerCheck();
+                    }}
+                    className="w-full min-h-[46px] rounded-xl bg-[#761622] hover:bg-[#5E1019] active:scale-[0.99] py-3 text-sm font-bold text-[#FFF9EE] shadow-md shadow-[#5E1019]/25 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C88A1E]"
+                  >
+                    إعادة فحص حالة الخادم
                   </button>
                 )}
               </div>

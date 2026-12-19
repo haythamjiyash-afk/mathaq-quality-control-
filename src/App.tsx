@@ -541,6 +541,7 @@ class AppErrorBoundary extends React.Component<
 export default function App() {
   const [initializing, setInitializing] = useState(true);
   const [bootstrapped, setBootstrapped] = useState(true);
+  const [needsCredentialRecovery, setNeedsCredentialRecovery] = useState(false);
   const [accounts, setAccounts] = useState<
     Array<{ username: string; fullName: string; role: UserRole }>
   >([]);
@@ -573,18 +574,42 @@ export default function App() {
     try {
       const statusRes = await fetchAuthStatus();
       setBootstrapped(statusRes.bootstrapped);
+      setNeedsCredentialRecovery(Boolean(statusRes.needsCredentialRecovery));
       setAccounts(statusRes.accounts);
+
+      if (statusRes.dbReady === false) {
+        setUser(null);
+        setAuthServerError(
+          'تعذر التحقق من سلامة قاعدة البيانات الحالية. تم إيقاف الدخول لحماية البيانات، يرجى مراجعة مدير النظام أو استعادة النسخة الاحتياطية.'
+        );
+        return;
+      }
+
+      if (statusRes.needsCredentialRecovery) {
+        setUser(null);
+        return;
+      }
 
       try {
         const meRes = await apiRequest<{ user?: AuthUser }>('/api/auth/me');
         setUser(meRes?.user ? attachUserSectionScope(meRes.user) : null);
-      } catch {
+      } catch (meErr: any) {
         setUser(null);
+        // Only treat 401/403 as a normal unauthenticated/expired session.
+        // Network failures or 5xx errors should be surfaced instead of looking like first-time setup.
+        const status = typeof meErr?.status === 'number' ? meErr.status : 0;
+        if (status !== 401 && status !== 403) {
+          setAuthServerError(
+            meErr?.message ||
+              'تعذر التحقق من الجلسة الحالية بسبب مشكلة في الخادم، يرجى إعادة المحاولة.'
+          );
+        }
       }
     } catch (err: any) {
       setUser(null);
       setAccounts([]);
       setBootstrapped(true);
+      setNeedsCredentialRecovery(false);
       setAuthServerError(
         err?.message || 'تعذر الاتصال بخادم المصادقة، يرجى التحقق من تشغيل خادم الإنتاج والمحاولة مرة أخرى.'
       );
@@ -792,11 +817,12 @@ export default function App() {
 
       {initializing ? (
         <div className="min-h-screen flex items-center justify-center bg-[#FAF3E3] text-sm font-semibold text-[#5E3A24]">
-          جاري تهيئة إنتاج المذاق — فريق الإنتاج...
+          جاري التحقق من الجلسة والاتصال بالخادم...
         </div>
       ) : !user ? (
         <LoginView
           bootstrapped={bootstrapped}
+          needsCredentialRecovery={needsCredentialRecovery}
           accounts={accounts}
           serverError={authServerError}
           onRetryServerCheck={checkSession}

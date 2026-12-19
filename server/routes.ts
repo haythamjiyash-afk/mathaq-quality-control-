@@ -38,6 +38,7 @@ import {
 } from './auth.js';
 import {
   db,
+  getDatabaseHealth,
   getSystemSettings,
   nextActionCode,
   nextReportNumber,
@@ -157,21 +158,52 @@ function findDuplicateSubmittedEvaluation(params: {
 // ============================================================================
 
 apiRouter.get('/health', (_req, res) => {
-  res.json({ ok: true, timestamp: new Date().toISOString() });
+  const health = getDatabaseHealth();
+  res.status(health.ok ? 200 : 503).json({
+    ok: health.ok,
+    timestamp: new Date().toISOString(),
+    database: {
+      integrity: health.integrity,
+      foreignKeyErrors: health.foreignKeyErrors,
+      dbExistedOnBoot: health.dbExistedOnBoot,
+      dbMode: health.dbMode,
+      bootstrapped: health.bootstrapped,
+      needsCredentialRecovery: health.needsCredentialRecovery,
+      missingCredentialsCount: health.missingCredentialsCount,
+      counts: health.counts,
+      storageWarning: health.storageWarning,
+    },
+  });
 });
 
 apiRouter.get('/auth/status', (_req, res) => {
-  const bootstrapped = isSystemBootstrapped();
+  const health = getDatabaseHealth();
+  const bootstrapped = isSystemBootstrapped() || health.bootstrapped;
   const accounts = db
     .prepare(
       `SELECT username, full_name as fullName, role FROM users WHERE is_active = 1 ORDER BY
        CASE role WHEN 'admin' THEN 1 WHEN 'production_manager' THEN 2 WHEN 'hr' THEN 3 ELSE 4 END, id ASC`
     )
     .all() as Array<{ username: string; fullName: string; role: UserRole }>;
-  res.json({ bootstrapped, accounts });
+  res.json({
+    bootstrapped,
+    accounts,
+    dbReady: health.integrity === 'ok' && health.foreignKeyErrors === 0,
+    needsCredentialRecovery: health.needsCredentialRecovery,
+    storageWarning: health.storageWarning,
+  });
 });
 
 apiRouter.post('/auth/bootstrap', (req, res) => {
+  const health = getDatabaseHealth();
+  if (health.needsCredentialRecovery) {
+    res.status(409).json({
+      error:
+        'توجد بيانات تشغيلية أو آثار تفعيل سابقة مع نقص في بيانات اعتماد الحسابات. تم إيقاف التفعيل الأولي لحماية البيانات؛ يرجى استعادة النسخة الاحتياطية السليمة.',
+      code: 'CREDENTIAL_RECOVERY_REQUIRED',
+    });
+    return;
+  }
   if (isSystemBootstrapped()) {
     res.status(409).json({ error: 'تم تفعيل النظام مسبقًا. يرجى تسجيل الدخول.' });
     return;

@@ -325,3 +325,181 @@ export function exportFoodSafetyViolationsToExcel(
   XLSX.writeFile(wb, fileName);
 }
 
+const EMP_ATTENDANCE_AR: Record<string, string> = {
+  present: 'حاضر وعمل',
+  absent: 'غائب',
+  on_leave: 'إجازة',
+  excused_absence: 'غياب بعذر',
+  unexcused_absence: 'غياب دون عذر',
+  permission: 'استئذان',
+};
+
+export interface EmployeeExcelExportInput {
+  targetDate: string;
+  monthlyStart?: string;
+  monthlyEnd?: string;
+  monthlyRows: Array<{
+    employee: {
+      employeeCode: string;
+      fullName: string;
+      departmentName?: string;
+      supervisorName?: string;
+      fixedShift?: string;
+    };
+    evaluatedDaysCount: number;
+    presentDaysCount: number;
+    absentDaysCount: number;
+    leaveDaysCount: number;
+    permissionDaysCount?: number;
+    attendanceRegularityPct: number | null;
+    averagePoints: number | null;
+    averagePercentage: number | null;
+    previousAveragePercentage: number | null;
+    deltaPercentage: number | null;
+    trendLabel: string;
+    ratingLabel: string | null;
+  }>;
+  dailyRows: Array<{
+    employee: {
+      employeeCode: string;
+      fullName: string;
+      departmentName?: string;
+      supervisorName?: string;
+    };
+    attendance: {
+      attendanceStatus: string;
+      absenceReason?: string | null;
+    } | null;
+    evaluation: {
+      evaluationNumber: string;
+      workDate: string;
+      totalPoints: number;
+      maxPoints: number;
+      percentage: number;
+      ratingLabel: string | null;
+      evaluatedByName?: string | null;
+      generalNotes?: string | null;
+      revisionCount?: number;
+    } | null;
+  }>;
+}
+
+export function exportEmployeeReportsToExcel(
+  input: EmployeeExcelExportInput,
+  fileName?: string
+): void {
+  const monthLabel = (input.monthlyEnd || input.targetDate).slice(0, 7);
+  const resolvedName =
+    fileName || `تقرير_تقييمات_الموظفين_${monthLabel}.xlsx`;
+
+  const empRows = input.monthlyRows.map((r) => ({
+    'الرقم الوظيفي': r.employee.employeeCode,
+    'اسم الموظف': r.employee.fullName,
+    'القسم': r.employee.departmentName || '—',
+    'المشرف': r.employee.supervisorName || '—',
+    'الوردية': r.employee.fixedShift || '—',
+    'أيام التقييم': r.evaluatedDaysCount,
+    'أيام الحضور': r.presentDaysCount,
+    'أيام الغياب': r.absentDaysCount,
+    'أيام الإجازة': r.leaveDaysCount,
+    'أيام الاستئذان': r.permissionDaysCount ?? 0,
+    'نسبة الانتظام %': r.attendanceRegularityPct ?? '—',
+    'متوسط النقاط': r.averagePoints ?? '—',
+    'النسبة الشهرية %': r.averagePercentage ?? '—',
+    'نسبة الشهر السابق %': r.previousAveragePercentage ?? '—',
+    'الفرق %': r.deltaPercentage ?? '—',
+    'الاتجاه': r.trendLabel || '—',
+    'التقدير': r.ratingLabel || '—',
+  }));
+
+  // Aggregate monthly department summary
+  const deptMap = new Map<
+    string,
+    {
+      employees: number;
+      evaluatedDays: number;
+      presentDays: number;
+      absentDays: number;
+      leaveDays: number;
+      permissionDays: number;
+      pctSum: number;
+      pctCount: number;
+    }
+  >();
+  for (const r of input.monthlyRows) {
+    const deptName = r.employee.departmentName || 'غير محدد';
+    const cur = deptMap.get(deptName) || {
+      employees: 0,
+      evaluatedDays: 0,
+      presentDays: 0,
+      absentDays: 0,
+      leaveDays: 0,
+      permissionDays: 0,
+      pctSum: 0,
+      pctCount: 0,
+    };
+    cur.employees += 1;
+    cur.evaluatedDays += r.evaluatedDaysCount;
+    cur.presentDays += r.presentDaysCount;
+    cur.absentDays += r.absentDaysCount;
+    cur.leaveDays += r.leaveDaysCount;
+    cur.permissionDays += r.permissionDaysCount ?? 0;
+    if (r.averagePercentage !== null) {
+      cur.pctSum += r.averagePercentage;
+      cur.pctCount += 1;
+    }
+    deptMap.set(deptName, cur);
+  }
+  const deptRows = Array.from(deptMap.entries()).map(([deptName, s]) => ({
+    'القسم': deptName,
+    'الفترة': input.monthlyStart && input.monthlyEnd ? `${input.monthlyStart} إلى ${input.monthlyEnd}` : monthLabel,
+    'عدد الموظفين': s.employees,
+    'إجمالي أيام التقييم': s.evaluatedDays,
+    'إجمالي الحضور': s.presentDays,
+    'إجمالي الغياب': s.absentDays,
+    'إجمالي الإجازات': s.leaveDays,
+    'إجمالي الاستئذان': s.permissionDays,
+    'متوسط أداء القسم %':
+      s.pctCount > 0 ? Math.round((s.pctSum / s.pctCount) * 100) / 100 : '—',
+  }));
+
+  const dailySheetRows = input.dailyRows.map((d) => ({
+    'التاريخ': d.evaluation?.workDate || input.targetDate,
+    'الرقم الوظيفي': d.employee.employeeCode,
+    'اسم الموظف': d.employee.fullName,
+    'القسم': d.employee.departmentName || '—',
+    'حالة الحضور': d.attendance
+      ? EMP_ATTENDANCE_AR[d.attendance.attendanceStatus] || d.attendance.attendanceStatus
+      : 'غير مسجل',
+    'سبب الغياب / الاستئذان': d.attendance?.absenceReason || '—',
+    'رقم التقييم': d.evaluation?.evaluationNumber || '—',
+    'النقاط': d.evaluation ? `${d.evaluation.totalPoints} / ${d.evaluation.maxPoints}` : '—',
+    'النسبة %': d.evaluation ? d.evaluation.percentage : '—',
+    'التقدير': d.evaluation?.ratingLabel || '—',
+    'عدد التعديلات': d.evaluation?.revisionCount ?? 0,
+    'المُقيِّم': d.evaluation?.evaluatedByName || '—',
+    'ملاحظات': d.evaluation?.generalNotes || '',
+  }));
+
+  const wb = XLSX.utils.book_new();
+  wb.Workbook = { Views: [{ RTL: true }] };
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(empRows.length ? empRows : [{ ملاحظة: 'لا توجد بيانات شهرية ضمن النطاق المحدد' }]),
+    'ملخص الموظفين الشهري'
+  );
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(deptRows.length ? deptRows : [{ ملاحظة: 'لا توجد بيانات أقسام ضمن النطاق المحدد' }]),
+    'ملخص الأقسام الشهري'
+  );
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(dailySheetRows.length ? dailySheetRows : [{ ملاحظة: 'لا توجد تقييمات يومية مسجلة' }]),
+    'تفاصيل اليوم المحدد'
+  );
+  XLSX.writeFile(wb, resolvedName);
+}
+
+
+

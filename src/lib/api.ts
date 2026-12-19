@@ -3261,10 +3261,16 @@ export async function apiRequest<T>(
 export async function fetchAuthStatus(runtimeOptions: AuthRuntimeOptions = {}): Promise<{
   bootstrapped: boolean;
   accounts: Array<{ username: string; fullName: string; role: any }>;
+  dbReady?: boolean;
+  needsCredentialRecovery?: boolean;
+  storageWarning?: string | null;
 }> {
   const res = await apiRequest<{
     bootstrapped?: boolean;
     accounts?: Array<{ username: string; fullName: string; role: any }>;
+    dbReady?: boolean;
+    needsCredentialRecovery?: boolean;
+    storageWarning?: string | null;
   }>('/api/auth/status', {}, runtimeOptions);
 
   if (!res || typeof res.bootstrapped !== 'boolean' || !Array.isArray(res.accounts)) {
@@ -3274,6 +3280,9 @@ export async function fetchAuthStatus(runtimeOptions: AuthRuntimeOptions = {}): 
   return {
     bootstrapped: res.bootstrapped,
     accounts: res.accounts,
+    dbReady: typeof res.dbReady === 'boolean' ? res.dbReady : true,
+    needsCredentialRecovery: Boolean(res.needsCredentialRecovery),
+    storageWarning: typeof res.storageWarning === 'string' ? res.storageWarning : null,
   };
 }
 

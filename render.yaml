@@ -1,0 +1,26 @@
+# Dormant Render Blueprint for permanent PostgreSQL (Neon) hosting.
+# Do NOT deploy until cutover is explicitly approved and secrets are set in Render Dashboard.
+services:
+  - type: web
+    name: almathaq-ops
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: frankfurt
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_URL
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: PG_EXPECTED_ENDPOINT_MASK
+        sync: false # Set to ep-ancient-****-p20c for test-migration stage
+      - key: ALLOW_IFRAME_EMBED
+        value: "false"

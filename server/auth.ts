@@ -248,7 +248,24 @@ export function isSystemBootstrapped(): boolean {
       `SELECT 1 AS ok FROM audit_logs WHERE action IN ('BOOTSTRAP_SYSTEM', 'RESTORE_BACKUP', 'LOGIN') LIMIT 1`
     )
     .get() as { ok: number } | undefined;
-  return Boolean(auditEvidence?.ok === 1);
+  if (auditEvidence?.ok === 1) {
+    return true;
+  }
+
+  // Never allow re-bootstrap if real business records already exist in the database.
+  const businessTables = ['employees', 'employee_evaluations', 'employee_attendance', 'reports'];
+  for (const table of businessTables) {
+    try {
+      const row = db.prepare(`SELECT 1 AS ok FROM ${table} LIMIT 1`).get() as { ok: number } | undefined;
+      if (row?.ok === 1) {
+        return true;
+      }
+    } catch {
+      // Table may not exist yet in older test fixtures
+    }
+  }
+
+  return false;
 }
 
 export function revokeAllSessions(): void {

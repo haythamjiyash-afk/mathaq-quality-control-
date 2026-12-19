@@ -3,7 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
-import { initDatabase } from './server/db.js';
+import { closeDatabase, initDatabase, verifyDatabaseStartupState } from './server/db.js';
 import { apiRouter } from './server/routes.js';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -11,6 +11,21 @@ const isProd = process.env.NODE_ENV === 'production';
 
 async function startServer() {
   initDatabase();
+  const dbHealth = verifyDatabaseStartupState();
+  console.log(
+    `[DB] mode=${dbHealth.dbMode} file=${dbHealth.dbFileName} existed=${dbHealth.dbExistedOnBoot} ` +
+      `integrity=${dbHealth.integrity} fkErrors=${dbHealth.foreignKeyErrors} bootstrapped=${dbHealth.bootstrapped} ` +
+      `users=${dbHealth.counts.users} missingCreds=${dbHealth.missingCredentialsCount} ` +
+      `employees=${dbHealth.counts.employees} evals=${dbHealth.counts.employeeEvaluations} reports=${dbHealth.counts.reports}`
+  );
+  if (dbHealth.needsCredentialRecovery) {
+    console.warn(
+      '[DB WARNING] Existing data or prior bootstrap detected, but one or more user accounts are missing password credentials. Restore the intact database backup.'
+    );
+  }
+  if (dbHealth.storageWarning) {
+    console.warn(`[DB WARNING] ${dbHealth.storageWarning}`);
+  }
 
   const app = express();
   app.set('trust proxy', 1);
@@ -138,6 +153,29 @@ async function startServer() {
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Almathaq Operational Control Server running on http://0.0.0.0:${PORT}`);
   });
+
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[Server] Received ${signal}. Flushing SQLite WAL and shutting down...`);
+    const forceTimer = setTimeout(() => {
+      closeDatabase();
+      process.exit(0);
+    }, 5000);
+    forceTimer.unref?.();
+    httpServer.close(() => {
+      closeDatabase();
+      clearTimeout(forceTimer);
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('[Startup Fatal]', err instanceof Error ? err.message : err);
+  process.exit(1);
+});

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
+  Download,
   Eye,
   FileBarChart2,
   Info,
@@ -20,6 +21,7 @@ import type {
 } from '../../shared/types';
 import type { EmployeeEvaluationActionPrefill } from '../App';
 import { apiRequest } from '../lib/api';
+import { exportEmployeeReportsToExcel } from '../lib/exportUtils';
 
 interface EmployeeReportsViewProps {
   user: AuthUser;
@@ -279,6 +281,25 @@ export const EmployeeReportsView: React.FC<EmployeeReportsViewProps> = ({
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            disabled={!data || (data.monthlyRows.length === 0 && data.dailyRows.length === 0)}
+            onClick={() => {
+              if (!data) return;
+              exportEmployeeReportsToExcel({
+                targetDate: data.targetDate,
+                monthlyStart: data.periods?.monthly?.currentStart,
+                monthlyEnd: data.periods?.monthly?.currentEnd,
+                monthlyRows: data.monthlyRows,
+                dailyRows: data.dailyRows,
+              });
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#2E6A42] hover:bg-[#245435] disabled:opacity-50 disabled:cursor-not-allowed px-3.5 py-2 font-bold text-white shadow-xs transition-colors"
+          >
+            <Download className="w-4 h-4" />
+            <span>تصدير Excel</span>
+          </button>
         </div>
       </div>
 

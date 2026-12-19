@@ -10,13 +10,39 @@ import type { FoodSafetyPolicyConfig, SystemSettings } from '../shared/types.js'
 import { INITIAL_SUPERVISORS_AND_DEPARTMENTS } from './seedData.js';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+const CONFIGURED_DB_PATH = Boolean(process.env.ALMATHAQ_DB_PATH?.trim());
+export const DB_PATH = CONFIGURED_DB_PATH
+  ? path.resolve(process.env.ALMATHAQ_DB_PATH!.trim())
+  : path.join(DATA_DIR, 'almathaq.db');
+
+export interface DatabasePathGuardOptions {
+  requireExistingDb?: boolean;
+  allowCreate?: boolean;
 }
 
-const DB_PATH = process.env.ALMATHAQ_DB_PATH
-  ? path.resolve(process.env.ALMATHAQ_DB_PATH)
-  : path.join(DATA_DIR, 'almathaq.db');
+export function shouldRequireExistingDb(options?: DatabasePathGuardOptions): boolean {
+  if (typeof options?.requireExistingDb === 'boolean') return options.requireExistingDb;
+  if (process.env.ALMATHAQ_REQUIRE_EXISTING_DB === 'true') return true;
+  if (options?.allowCreate === true || process.env.ALMATHAQ_ALLOW_DB_CREATE === 'true') return false;
+  return process.env.NODE_ENV === 'production' && CONFIGURED_DB_PATH;
+}
+
+export function assertDatabaseFileAvailable(targetPath: string, options?: DatabasePathGuardOptions): boolean {
+  const exists = fs.existsSync(targetPath);
+  if (!exists && shouldRequireExistingDb(options)) {
+    throw new Error(
+      `DATABASE_MISSING: Database file "${path.basename(targetPath)}" does not exist at the configured path. ` +
+        `Refusing to silently create an empty database. Restore your backup or set ALMATHAQ_ALLOW_DB_CREATE=true for explicit first-time setup.`
+    );
+  }
+  return exists;
+}
+
+const DB_EXISTED_BEFORE_OPEN = assertDatabaseFileAvailable(DB_PATH);
+
+if (!CONFIGURED_DB_PATH && !fs.existsSync(DATA_DIR)) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+}
 const dbParentDir = path.dirname(DB_PATH);
 if (!fs.existsSync(dbParentDir)) {
   fs.mkdirSync(dbParentDir, { recursive: true });
@@ -87,12 +113,213 @@ function createSqliteWrapper(filename: string) {
         }
       };
     },
+    checkpoint(mode: 'PASSIVE' | 'FULL' | 'RESTART' | 'TRUNCATE' = 'TRUNCATE') {
+      try {
+        raw.exec(`PRAGMA wal_checkpoint(${mode})`);
+      } catch {
+        // ignore checkpoint error during shutdown/readonly
+      }
+    },
+    close() {
+      try {
+        raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      } catch {
+        // ignore checkpoint error during shutdown
+      }
+      raw.close();
+    },
   };
 }
 
 export const db = createSqliteWrapper(DB_PATH);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+db.pragma('busy_timeout = 5000');
+
+export interface DatabaseHealthSummary {
+  ok: boolean;
+  integrity: string;
+  foreignKeyErrors: number;
+  dbExistedOnBoot: boolean;
+  dbMode: 'configured_path' | 'default_data_dir';
+  dbFileName: string;
+  bootstrapped: boolean;
+  needsCredentialRecovery: boolean;
+  missingCredentialsCount: number;
+  counts: {
+    users: number;
+    departments: number;
+    employees: number;
+    employeeEvaluations: number;
+    employeeAttendance: number;
+    reports: number;
+    sessions: number;
+    auditLogs: number;
+  };
+  storageWarning: string | null;
+}
+
+function safeTableCount(tableName: string): number {
+  const allowedTables = new Set([
+    'users',
+    'departments',
+    'employees',
+    'employee_evaluations',
+    'employee_attendance',
+    'reports',
+    'sessions',
+    'audit_logs',
+  ]);
+  if (!allowedTables.has(tableName)) return 0;
+  try {
+    const row = db.prepare(`SELECT COUNT(*) AS cnt FROM ${tableName}`).get() as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
+function detectEphemeralStorageWarning(): string | null {
+  try {
+    if (fs.existsSync('/proc/mounts')) {
+      const mounts = fs.readFileSync('/proc/mounts', 'utf8');
+      const rootMount = mounts.split('\n').find((line) => line.split(' ')[1] === '/');
+      if (rootMount && rootMount.split(' ')[2] === 'overlay') {
+        const dbResolved = path.resolve(DB_PATH);
+        const insideWorkspace = dbResolved.startsWith(path.resolve(process.cwd()));
+        if (insideWorkspace) {
+          return 'Database is stored inside an ephemeral container filesystem (overlay). Data may be lost on container rebuild or reset.';
+        }
+      }
+    }
+  } catch {
+    // ignore mount inspection errors
+  }
+  return null;
+}
+
+export function getDatabaseHealth(): DatabaseHealthSummary {
+  let integrity = 'error';
+  try {
+    const integrityRow = db.prepare('PRAGMA integrity_check').get() as { integrity_check?: string } | undefined;
+    integrity = String(integrityRow?.integrity_check ?? 'error');
+  } catch {
+    integrity = 'error';
+  }
+
+  let foreignKeyErrors = 0;
+  try {
+    const fkRows = db.prepare('PRAGMA foreign_key_check').all();
+    foreignKeyErrors = fkRows.length;
+  } catch {
+    foreignKeyErrors = -1;
+  }
+
+  const users = safeTableCount('users');
+  const departments = safeTableCount('departments');
+  const employees = safeTableCount('employees');
+  const employeeEvaluations = safeTableCount('employee_evaluations');
+  const employeeAttendance = safeTableCount('employee_attendance');
+  const reports = safeTableCount('reports');
+  const sessions = safeTableCount('sessions');
+  const auditLogs = safeTableCount('audit_logs');
+
+  let missingCredentialsCount = 0;
+  let adminMissingCreds = false;
+  try {
+    const missingRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM users WHERE password_hash = '' OR password_salt = ''`
+      )
+      .get() as { cnt?: number } | undefined;
+    missingCredentialsCount = Number(missingRow?.cnt ?? 0);
+
+    const adminMissingRow = db
+      .prepare(
+        `SELECT 1 AS ok FROM users WHERE role = 'admin' AND (password_hash = '' OR password_salt = '') LIMIT 1`
+      )
+      .get() as { ok?: number } | undefined;
+    adminMissingCreds = adminMissingRow?.ok === 1;
+  } catch {
+    missingCredentialsCount = 0;
+  }
+
+  let bootstrapLocked = false;
+  try {
+    const lockRow = db
+      .prepare(`SELECT value_json FROM system_settings WHERE key = 'bootstrap_locked' LIMIT 1`)
+      .get() as { value_json?: string } | undefined;
+    bootstrapLocked = lockRow?.value_json === 'true';
+  } catch {
+    bootstrapLocked = false;
+  }
+
+  let hasBootstrapAudit = false;
+  try {
+    const auditRow = db
+      .prepare(
+        `SELECT 1 AS ok FROM audit_logs WHERE action IN ('BOOTSTRAP_SYSTEM', 'RESTORE_BACKUP', 'LOGIN') LIMIT 1`
+      )
+      .get() as { ok?: number } | undefined;
+    hasBootstrapAudit = auditRow?.ok === 1;
+  } catch {
+    hasBootstrapAudit = false;
+  }
+
+  const hasBusinessData = employees > 0 || employeeEvaluations > 0 || employeeAttendance > 0 || reports > 0;
+  const anyUserWithCreds = users > missingCredentialsCount;
+  const envPasscodeSet = Boolean(process.env.ADMIN_PASSCODE?.trim());
+
+  const bootstrapped =
+    envPasscodeSet || bootstrapLocked || anyUserWithCreds || hasBootstrapAudit || hasBusinessData;
+
+  const needsCredentialRecovery =
+    missingCredentialsCount > 0 &&
+    !envPasscodeSet &&
+    (hasBusinessData || hasBootstrapAudit || bootstrapLocked || (adminMissingCreds && anyUserWithCreds));
+
+  const storageWarning = detectEphemeralStorageWarning();
+  const ok = integrity === 'ok' && foreignKeyErrors === 0 && !needsCredentialRecovery;
+
+  return {
+    ok,
+    integrity,
+    foreignKeyErrors,
+    dbExistedOnBoot: DB_EXISTED_BEFORE_OPEN,
+    dbMode: CONFIGURED_DB_PATH ? 'configured_path' : 'default_data_dir',
+    dbFileName: path.basename(DB_PATH),
+    bootstrapped,
+    needsCredentialRecovery,
+    missingCredentialsCount,
+    counts: {
+      users,
+      departments,
+      employees,
+      employeeEvaluations,
+      employeeAttendance,
+      reports,
+      sessions,
+      auditLogs,
+    },
+    storageWarning,
+  };
+}
+
+export function verifyDatabaseStartupState(): DatabaseHealthSummary {
+  const health = getDatabaseHealth();
+  if (health.integrity !== 'ok') {
+    throw new Error(`DATABASE_INTEGRITY_FAILED: PRAGMA integrity_check returned "${health.integrity}".`);
+  }
+  return health;
+}
+
+export function checkpointDatabase(): void {
+  db.checkpoint('PASSIVE');
+}
+
+export function closeDatabase(): void {
+  db.close();
+}
 
 export function initDatabase(): void {
   db.exec(`

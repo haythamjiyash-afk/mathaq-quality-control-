@@ -46,6 +46,28 @@ jobs:
           npm run lint
           ./node_modules/.bin/tsx --test tests/authProductionStrict.test.ts
 
+      - name: Validate production HTTPS API base URL
+        env:
+          API_BASE_URL: ${{ inputs.api_base_url || secrets.VITE_API_BASE_URL || vars.VITE_API_BASE_URL || '' }}
+        run: |
+          if [ -z "$API_BASE_URL" ]; then
+            echo "::error::Missing VITE_API_BASE_URL. Provide an HTTPS backend URL via workflow input or repository secrets/vars."
+            exit 1
+          fi
+          case "$API_BASE_URL" in
+            https://localhost*|https://127.0.0.1*|https://10.0.2.2*)
+              echo "::error::VITE_API_BASE_URL must point to your public HTTPS server, not localhost or emulator address."
+              exit 1
+              ;;
+            https://*)
+              echo "Validated HTTPS backend origin."
+              ;;
+            *)
+              echo "::error::VITE_API_BASE_URL must start with https://"
+              exit 1
+              ;;
+          esac
+
       - name: Build web bundle for Capacitor
         env:
           VITE_BASE_PATH: /
