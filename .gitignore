@@ -8,6 +8,7 @@ coverage/
 # OS & Logs
 .DS_Store
 *.log
+*.zip
 
 # Tooling & Workspace Metadata
 .aistudio/

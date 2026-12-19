@@ -2,7 +2,7 @@
 # Do NOT deploy until cutover is explicitly approved and secrets are set in Render Dashboard.
 services:
   - type: web
-    name: almathaq-ops
+    name: mathaq-quality-control
     runtime: docker
     dockerfilePath: ./Dockerfile
     plan: free

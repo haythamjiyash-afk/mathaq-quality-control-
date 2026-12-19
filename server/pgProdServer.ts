@@ -253,13 +253,40 @@ export async function startPgProductionServer() {
     throw new Error('DATABASE_URL is required to start the PostgreSQL production server.');
   }
 
-  if (isProd && (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.trim().length < 32)) {
+  let parsedDbUrl: URL;
+  try {
+    parsedDbUrl = new URL(databaseUrl);
+  } catch {
+    throw new Error('DATABASE_URL is not a valid PostgreSQL connection URL.');
+  }
+  if (parsedDbUrl.protocol !== 'postgres:' && parsedDbUrl.protocol !== 'postgresql:') {
+    throw new Error('DATABASE_URL must use the postgresql:// or postgres:// protocol.');
+  }
+  const sslMode = (parsedDbUrl.searchParams.get('sslmode') || '').trim().toLowerCase();
+  if (sslMode && !['require', 'verify-ca', 'verify-full'].includes(sslMode)) {
+    throw new Error(
+      `DATABASE_URL uses insecure sslmode="${sslMode}". Use sslmode=verify-full for Neon PostgreSQL.`
+    );
+  }
+
+  const sessionSecret = process.env.SESSION_SECRET?.trim() || '';
+  if (isProd && sessionSecret.length < 32) {
+    throw new Error(
+      'SESSION_SECRET must be set to a strong random value of at least 32 characters in production.'
+    );
+  }
+  if (!isProd && sessionSecret.length < 32) {
     console.warn(
       '[SECURITY WARNING] SESSION_SECRET is unset or shorter than 32 chars. Configure a strong random SESSION_SECRET in production.'
     );
   }
 
-  const expectedMask = process.env.PG_EXPECTED_ENDPOINT_MASK?.trim();
+  const expectedMask = process.env.PG_EXPECTED_ENDPOINT_MASK?.trim() || '';
+  if (isProd && !expectedMask) {
+    throw new Error(
+      'PG_EXPECTED_ENDPOINT_MASK is required in production to prevent connecting to the wrong Neon branch.'
+    );
+  }
   if (expectedMask) {
     assertExpectedEndpointMask(databaseUrl, expectedMask);
   }
